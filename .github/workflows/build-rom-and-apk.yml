@@ -32,12 +32,17 @@ jobs:
           java-version: 17
 
       - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK 28.2, CMake 3.22.1, Platform 35 & Build-Tools 35.0.0
         run: |
-          sdkmanager "platforms;android-35" "platforms;android-33" "build-tools;35.0.0" "cmake;3.22.1" "ndk;28.2.13676358"
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SM="$(find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "$SM" ]; then
+            ANDROID_HOME="$SDK" bash third_party/wayondroid/scripts/ci/setup-android-sdk.sh
+            SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SM" --licenses >/dev/null || true
+          "$SM" --install "platforms;android-35" "platforms;android-33" "build-tools;35.0.0" "cmake;3.22.1" "ndk;28.2.13676358"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK" > local.properties
 
       - name: Build guest HAL daemons, RRO overlay & native engine
         run: |
