@@ -31,6 +31,7 @@ import app.nestbox.host.HostInfo
 import app.nestbox.engine.VmState
 import app.nestbox.settings.AppSettings
 import app.nestbox.vm.Catalog
+import app.nestbox.vm.HardwareProfile
 import app.nestbox.vm.Snapshot
 import app.nestbox.vm.SpoofProfile
 import app.nestbox.vm.VmConfig
@@ -72,6 +73,8 @@ sealed interface UiEvent {
     data object AskNotifications : UiEvent
     /** Storage, to save boot logs and use the shared folder in /sdcard/Nestbox. */
     data object AskStorage : UiEvent
+    /** Runtime permissions required for host Camera, GPS, Wi-Fi SSID, or SIM sharing. */
+    data class AskPermissions(val perms: List<String>) : UiEvent
 }
 
 data class SharedFile(val icon: String, val name: String, val meta: String)
@@ -111,8 +114,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val draft: StateFlow<WizardDraft> = _draft.asStateFlow()
     val wizardStep = MutableStateFlow(0)
 
-    // Spoof editor
+    // Spoof & hardware bridge editor
     val spoofDraft = MutableStateFlow(SpoofProfile())
+    val hwDraft = MutableStateFlow(HardwareProfile())
 
     /** Machine whose display should open, set by a notification tap. */
     val openVm = MutableStateFlow<String?>(null)
@@ -420,18 +424,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Spoof
     fun openSpoof(id: String) {
-        spoofDraft.value = repo.get(id)?.spoof ?: SpoofProfile()
+        val vm = repo.get(id)
+        spoofDraft.value = vm?.spoof ?: SpoofProfile()
+        hwDraft.value = vm?.hardware ?: HardwareProfile()
     }
 
     fun applySpoof(id: String) {
         val p = spoofDraft.value
+        val hw = hwDraft.value
         val place = Catalog.place(p.place)
         val profile = p.copy(lat = place.lat, lng = place.lng)
-        repo.update(id) { it.copy(spoof = profile) }
+        repo.update(id) { it.copy(spoof = profile, hardware = hw) }
+        requestMissingHwPermissions(hw)
         showToast("Profile applied · reopen apps to refresh")
-        // A running machine takes the region and location now; device identity at its next start.
+        // A running machine takes the region, location, and hardware bridge updates now; device identity at its next start.
         val vm = repo.get(id) ?: return
-        if (status(vm) == VmStatus.Running) viewModelScope.launch { engine.applySpoof(id, profile) }
+        if (status(vm) == VmStatus.Running) {
+            viewModelScope.launch {
+                engine.applySpoof(id, profile)
+                engine.applyHardware(id, hw)
+            }
+        }
+    }
+
+    private fun requestMissingHwPermissions(hw: HardwareProfile) {
+        val needed = ArrayList<String>()
+        if (hw.cameraMode == "host_back" || hw.cameraMode == "host_front") needed += Manifest.permission.CAMERA
+        if (hw.locationMode == "host_gps" || hw.locationMode == "auto" || hw.wifiMode == "host_mirror") {
+            needed += Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        if (hw.simMode == "host_share") {
+            needed += Manifest.permission.READ_PHONE_STATE
+            if (Build.VERSION.SDK_INT >= 33) needed += Manifest.permission.READ_PHONE_NUMBERS
+        }
+        val missing = needed.distinct().filter {
+            ContextCompat.checkSelfPermission(app, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) _events.tryEmit(UiEvent.AskPermissions(missing))
     }
 
     /** Reads the shared folder (machines see it live as /sdcard/Host). */

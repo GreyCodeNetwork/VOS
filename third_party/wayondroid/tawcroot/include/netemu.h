@@ -3,8 +3,9 @@
 #include <ucontext.h>
 #include "dispatch.h"
 
-/* The fake eth0's index; lo is 1. */
+/* The fake eth0 and wlan0 indices; lo is 1. */
 #define TAWCROOT_NETEMU_ETH_INDEX 2
+#define TAWCROOT_NETEMU_WLAN_INDEX 3
 
 /* After --init: reset the link table, populate the fake /sys/class/net
  * and /proc/sys/net and bind them, and stack the traps netemu needs. */

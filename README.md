@@ -103,7 +103,7 @@ NestBox runs full virtual Android machines inside a normal app, in the style of 
    On HyperOS, accept the security scan prompt.
 3. Open NestBox and follow the Xiaomi setup below.
 
-The app id is `app.nbox`. Debug builds are signed with a debug key, so updates install over each other.
+The app id is `io.greycode.vos`. Debug builds are signed with a debug key, so updates install over each other.
 
 ## 🛠 First-time setup
 
@@ -206,7 +206,7 @@ The bundled engine `.so` binaries live in `app/src/main/jniLibs/arm64-v8a/` and 
 <summary><b>A machine fails to start</b></summary>
 
 NestBox saves a folder to `/sdcard/Nestbox/logs/<machine>-<time>/` (or
-`Android/data/app.nbox/files/logs` without storage permission) with the guest's logcat, crash
+`Android/data/io.greycode.vos/files/logs` without storage permission) with the guest's logcat, crash
 reports, kernel log and engine logs. Open an issue and attach it.
 </details>
 

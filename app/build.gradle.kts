@@ -10,8 +10,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        // Kept from 0.7 so updates install over existing machines
-        applicationId = "app.nbox"
+        applicationId = "io.greycode.vos"
         minSdk = 29
         // 28: legacy storage for the shared folder (/sdcard/Nestbox) and boot logs, and the engine may
         // run guest programs from app storage, which Android blocks for apps targeting 29+.

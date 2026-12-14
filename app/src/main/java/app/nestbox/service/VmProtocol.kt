@@ -25,11 +25,12 @@ object VmProtocol {
 
     const val OP_INSTALL = "install"
     const val OP_SPOOF = "spoof"
+    const val OP_HARDWARE = "hardware"
     const val OP_SYNC = "sync"
 
     // Intents
-    const val ACTION_START = "app.nestbox.action.START"
-    const val ACTION_STOP = "app.nestbox.action.STOP"
+    const val ACTION_START = "io.greycode.vos.action.START"
+    const val ACTION_STOP = "io.greycode.vos.action.STOP"
     const val EXTRA_VM = "vm"           // VmConfig JSON
     const val EXTRA_VM_ID = "vmId"
     const val EXTRA_GPU = "gpu"

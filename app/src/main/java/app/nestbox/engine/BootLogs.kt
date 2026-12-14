@@ -10,7 +10,7 @@ import java.util.Locale
 
 /**
  * Saves everything needed to diagnose a failed boot to /sdcard/Nestbox/logs/<machine>-<time>/,
- * so no adb is needed. Falls back to Android/data/app.nbox/files/logs without storage permission.
+ * so no adb is needed. Falls back to Android/data/io.greycode.vos/files/logs without storage permission.
  */
 object BootLogs {
     fun save(context: Context, machine: String, texts: Map<String, String>, files: Map<String, File>): String? {

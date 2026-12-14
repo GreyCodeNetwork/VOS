@@ -22,6 +22,37 @@ data class SpoofProfile(
 )
 
 @Serializable
+data class HardwareProfile(
+    /** "simulated" | "host_share" | "off" */
+    val simMode: String = "simulated",
+    val simPhoneNumber: String = "+919876500001",
+    val simIccid: String = "8991872000000000001",
+    val simImsi: String = "405872000000001",
+    val simImei: String = "358240051111110",
+    val simNetworkType: String = "LTE",
+    val simSignalDbm: Int = -75,
+    /** "host_back" | "host_front" | "stream" | "off" */
+    val cameraMode: String = "host_back",
+    val cameraStreamUri: String = "",
+    val cameraWidth: Int = 1280,
+    val cameraHeight: Int = 720,
+    val cameraFps: Int = 30,
+    /** "host_mirror" | "simulated" | "off" */
+    val wifiMode: String = "host_mirror",
+    val wifiSsid: String = "NestBox-WiFi",
+    val wifiBssid: String = "02:00:00:57:44:10",
+    val wifiRssi: Int = -48,
+    val wifiFreqMhz: Int = 5180,
+    /** "auto" | "host_gps" | "spoof" | "off" */
+    val locationMode: String = "auto",
+    /** "host" | "simulated" | "off" */
+    val sensorMode: String = "host",
+    val bluetoothEnabled: Boolean = false,
+    val bluetoothName: String = "NestBox",
+    val clipboardSync: Boolean = true,
+)
+
+@Serializable
 data class Snapshot(val name: String, @SerialName("when") val time: String, val size: String)
 
 /** Stored as filesDir/vms/<id>/config.json. */
@@ -45,6 +76,7 @@ data class VmConfig(
     val keepAlive: Boolean,
     val shared: Boolean = true,
     val spoof: SpoofProfile = SpoofProfile(),
+    val hardware: HardwareProfile = HardwareProfile(),
     val snapshots: List<Snapshot> = emptyList(),
     /** Last status the app saw. Running here at app start means the machine was alive before. */
     val lastStatus: VmStatus = VmStatus.Stopped,

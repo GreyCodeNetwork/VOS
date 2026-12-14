@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import app.nestbox.bridge.Spoof
+import app.nestbox.bridge.hw.HwBridgeServer
 import app.nestbox.engine.BootLogs
 import app.nestbox.engine.ProcUtil
 import app.nestbox.engine.VmEngine
@@ -13,6 +14,7 @@ import app.nestbox.engine.rom.RomStore
 import app.nestbox.host.HostInfo
 import app.nestbox.settings.AppSettings
 import app.nestbox.vm.Catalog
+import app.nestbox.vm.HardwareProfile
 import app.nestbox.vm.Health
 import app.nestbox.vm.SpoofProfile
 import app.nestbox.vm.VmConfig
@@ -54,6 +56,7 @@ class ModernEngine(
     private val log = ArrayList<String>()
     private var vm: VmConfig? = null
     private var helper: HelperLink? = null
+    private var hwBridge: HwBridgeServer? = null
     private var display = 0L
     private var surface: Surface? = null
     private var viewW = 0
@@ -153,6 +156,8 @@ class ModernEngine(
             val rom = Catalog.rom(vm.romId)
             val gpu = settings.gpuAcceleration && rom.sdk >= 33
             val vkHwui = gpu && settings.skiaVulkan
+            hwBridge?.stop()
+            hwBridge = HwBridgeServer(context, host, scope, vm).also { it.start() }
             GuestProps.writeOverlay(guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir, context.assets, vkHwui, host.hostSim())
             if (vm.root) line("[nestbox] root on (su)", 0.46f)
             if (vm.shared) line("[nestbox] shared folder: /sdcard/Nestbox ↔ /sdcard/Host", 0.46f)
@@ -276,9 +281,21 @@ class ModernEngine(
         val vkHwui = settings.gpuAcceleration && rom.sdk >= 33 && settings.skiaVulkan
         val sim = host.hostSim()
         GuestProps.writeOverlay(guestDir(vmId), rom, settings.lowMemory, vm!!, context.applicationInfo.nativeLibraryDir, context.assets, vkHwui, sim)
+        hwBridge?.updateConfig(vm!!)
         if (state.value !is VmState.Running) return@runCatching
         sh(Spoof.liveCommands(spoof, sim).joinToString("; "), 20_000)
         startLocation(spoof)
+    }
+
+    override suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = runCatching {
+        val v = vm ?: throw IOException("The machine is not running")
+        val updated = v.copy(hardware = hardware)
+        vm = updated
+        val rom = Catalog.rom(updated.romId)
+        val vkHwui = settings.gpuAcceleration && rom.sdk >= 33 && settings.skiaVulkan
+        val sim = host.hostSim()
+        GuestProps.writeOverlay(guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir, context.assets, vkHwui, sim)
+        hwBridge?.updateConfig(updated)
     }
 
     private var locationJob: Job? = null
@@ -400,6 +417,8 @@ class ModernEngine(
             line(if (dir != null) "[nestbox] logs saved to $dir" else "[nestbox] could not save logs", 1f)
         }
         state.value = VmState.Failed(message, dir, synchronized(log) { log.toList() })
+        hwBridge?.stop()
+        hwBridge = null
         runCatching { helper?.request("kill", v?.id.orEmpty(), timeoutMs = 10_000) }
         closeDisplay()
     }
@@ -488,6 +507,8 @@ class ModernEngine(
         watchdog?.cancel()
         locationJob?.cancel()
         batteryJob?.cancel()
+        hwBridge?.stop()
+        hwBridge = null
         // Powered off while still starting (a stuck boot): keep the logs that show where it hung.
         val v = vm
         if (v != null && state.value is VmState.Booting && settings.saveBootLogs) {

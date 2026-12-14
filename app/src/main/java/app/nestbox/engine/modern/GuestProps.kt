@@ -65,7 +65,18 @@ object GuestProps {
     ) {
         guest.mkdirs()
         val extra = if (skiaVulkan) listOf("debug.hwui.renderer=skiavk") else emptyList()
-        val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + extra
+        val hwProps = listOf(
+            "ro.nestbox.vm_id=${vm.id}",
+            "ro.nestbox.hw_socket=nestbox-hw-${vm.id}",
+            "ro.radio.noril=no",
+            "telephony.lteOnGsmDevice=1",
+            "persist.nestbox.sim.mode=${vm.hardware.simMode}",
+            "persist.nestbox.camera.mode=${vm.hardware.cameraMode}",
+            "persist.nestbox.wifi.mode=${vm.hardware.wifiMode}",
+            "persist.nestbox.location.mode=${vm.hardware.locationMode}",
+            "persist.nestbox.sensors.mode=${vm.hardware.sensorMode}",
+        )
+        val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + hwProps + extra
         File(guest, "nestbox.prop").writeText(props.joinToString(NL, postfix = NL))
         val remove = rom.remove + (if (vm.root) emptyList() else listOf(SU))
         File(guest, "nestbox.remove").writeText(remove.joinToString(NL, postfix = NL))
@@ -74,7 +85,8 @@ object GuestProps {
 
         val files = File(guest, "nestbox.files")
         files.deleteRecursively()
-        // assets/guest/<rom id>/ mirrors the guest: files a ROM needs on top of its images
+        // assets/guest/common/ holds shared hardware bridge daemons; assets/guest/<rom id>/ can override them
+        if (assets.list("guest/common").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/common", files)
         if (assets.list("guest/${rom.id}").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/${rom.id}", files)
         val nbsu = File(libDir, "libnbsu.so")
         if (nbsu.isFile) {

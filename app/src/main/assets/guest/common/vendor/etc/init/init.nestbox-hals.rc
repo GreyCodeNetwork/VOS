@@ -1,0 +1,15 @@
+# NestBox Hardware Bridge Guest Services
+# Staged into /vendor/etc/init/ by Hybrid Overlay
+
+service nestbox-hwd /vendor/bin/nestbox-hwd
+    class main
+    user root
+    group root radio wifi inet camera gps
+    onrestart restart nestbox-hwd
+
+service vendor.ril-daemon /vendor/bin/nestbox-rild
+    class main
+    user radio
+    group radio cache inet misc audio log readproc wakelock
+    capabilities BLOCK_SUSPEND NET_ADMIN NET_RAW
+    onrestart restart vendor.ril-daemon

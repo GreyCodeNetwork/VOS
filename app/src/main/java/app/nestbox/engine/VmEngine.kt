@@ -2,6 +2,7 @@ package app.nestbox.engine
 
 import android.view.MotionEvent
 import android.view.Surface
+import app.nestbox.vm.HardwareProfile
 import app.nestbox.vm.Health
 import app.nestbox.vm.SpoofProfile
 import app.nestbox.vm.VmConfig
@@ -41,6 +42,8 @@ interface VmEngine {
     suspend fun installApk(vmId: String, apks: List<File>): Result<String>
     /** Applies a spoof profile to the running guest; the rest applies from the next start. */
     suspend fun applySpoof(vmId: String, spoof: SpoofProfile): Result<Unit> = Result.success(Unit)
+    /** Updates virtual hardware bridge settings (SIM share, Camera, Wi-Fi, GNSS, Sensors). */
+    suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = Result.success(Unit)
     /** Brings the shared folder up to date (the engine shares it live, so nothing to copy). */
     suspend fun syncShared(vmId: String): Result<Unit> = Result.success(Unit)
     /**

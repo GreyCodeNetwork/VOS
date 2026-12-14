@@ -72,7 +72,7 @@
 #define NE_OPER_UP 6
 
 #define NE_MAGIC 0x4e455431u
-#define NE_LINKS 2
+#define NE_LINKS 3
 #define NE_ADDRS 32
 #define NE_SUBS 64
 #define NE_MAX_IOV 16
@@ -110,6 +110,7 @@ struct ne_ifreq {
 _Static_assert(sizeof(struct ne_ifreq) == 40, "struct ifreq is 40 bytes");
 
 static const uint8_t eth_mac[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x01 };
+static const uint8_t wlan_mac[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x10 };
 
 static int enabled(void)
 {
@@ -120,7 +121,7 @@ static void defaults(struct ne_state *s)
 {
 	memset(s, 0, sizeof *s);
 	s->magic = NE_MAGIC;
-	struct ne_link *lo = &s->link[0], *eth = &s->link[1];
+	struct ne_link *lo = &s->link[0], *eth = &s->link[1], *wlan = &s->link[2];
 	lo->index = 1;
 	lo->flags = NE_IFF_UP | NE_IFF_LOOPBACK | NE_IFF_RUNNING | NE_IFF_LOWER_UP;
 	lo->mtu = 65536;
@@ -132,6 +133,12 @@ static void defaults(struct ne_state *s)
 	eth->type = NE_ARPHRD_ETHER;
 	memcpy(eth->mac, eth_mac, 6);
 	memcpy(eth->name, "eth0", 5);
+	wlan->index = TAWCROOT_NETEMU_WLAN_INDEX;
+	wlan->flags = NE_IFF_BROADCAST | NE_IFF_MULTICAST;
+	wlan->mtu = 1500;
+	wlan->type = NE_ARPHRD_ETHER;
+	memcpy(wlan->mac, wlan_mac, 6);
+	memcpy(wlan->name, "wlan0", 6);
 	struct ne_addr *a = &s->addr[0];
 	a->index = 1; a->family = NE_INET; a->prefix = 8; a->scope = RT_SCOPE_HOST;
 	a->used = 1; a->flags = IFA_F_PERMANENT;
@@ -931,8 +938,9 @@ long tawcroot_netemu_setsockopt(const tawcroot_syscall_args *a, ucontext_t *uc)
 				return TAWC_EFAULT;
 			int32_t index;
 			memcpy(&index, dev, 4);
-			if (opt == NE_SO_BINDTODEVICE ? tawc_streq(dev, "eth0")
-						     : index == TAWCROOT_NETEMU_ETH_INDEX)
+			if (opt == NE_SO_BINDTODEVICE ? (tawc_streq(dev, "eth0") || tawc_streq(dev, "wlan0"))
+						     : (index == TAWCROOT_NETEMU_ETH_INDEX ||
+							index == TAWCROOT_NETEMU_WLAN_INDEX))
 				return 0;
 			long r = TAWC_RAW(TAWC_SYS_setsockopt, a->a, a->b, a->c, a->d, a->e, 0);
 			return r < 0 ? 0 : r;
@@ -1165,6 +1173,13 @@ static const char *const sys_eth[] = {
 	"tx_queue_len", "1000", "dev_id", "0x0", "dev_port", "0", "addr_assign_type", "3",
 	"speed", "1000", "duplex", "full", "uevent", "INTERFACE=eth0\nIFINDEX=2", 0
 };
+static const char *const sys_wlan[] = {
+	"ifindex", "3", "iflink", "3", "address", "02:00:00:57:44:10",
+	"broadcast", "ff:ff:ff:ff:ff:ff", "mtu", "1500", "flags", "0x1003",
+	"operstate", "up", "carrier", "1", "type", "1", "addr_len", "6",
+	"tx_queue_len", "1000", "dev_id", "0x0", "dev_port", "0", "addr_assign_type", "3",
+	"uevent", "DEVTYPE=wlan\nINTERFACE=wlan0\nIFINDEX=3", 0
+};
 static const char *const conf4[] = {
 	"forwarding", "0", "mc_forwarding", "0", "rp_filter", "0", "accept_redirects", "1",
 	"send_redirects", "1", "accept_local", "0", "arp_ignore", "0", "arp_announce", "0",
@@ -1191,11 +1206,13 @@ static const char *const proc_top[] = {
 
 static long populate(int root)
 {
-	static const char *const ifs[] = { "all", "default", "lo", "eth0" };
+	static const char *const ifs[] = { "all", "default", "lo", "eth0", "wlan0" };
 	long e = put_list(root, "sys/lo", sys_lo);
 	if (!e) e = put_list(root, "sys/eth0", sys_eth);
+	if (!e) e = put_list(root, "sys/wlan0", sys_wlan);
+	if (!e) e = put_in_dir(root, "sys/wlan0/wireless", "link", "0");
 	char dir[64];
-	for (int i = 0; !e && i < 4; ++i) {
+	for (int i = 0; !e && i < 5; ++i) {
 		static const char *const roots[] = { "proc/ipv4/conf/", "proc/ipv6/conf/",
 						     "proc/ipv4/neigh/", "proc/ipv6/neigh/" };
 		for (int k = 0; !e && k < 4; ++k) {

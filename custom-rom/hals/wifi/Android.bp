@@ -1,0 +1,19 @@
+cc_binary {
+    name: "android.hardware.wifi-service.nestbox",
+    relative_install_path: "hw",
+    vendor: true,
+    init_rc: ["android.hardware.wifi-service.nestbox.rc"],
+    vintf_fragments: ["android.hardware.wifi-service.nestbox.xml"],
+    srcs: [
+        "nestbox_wifi_hal.cpp",
+        "../common/nb_hw_client.cpp",
+    ],
+    local_include_dirs: ["../../protocol"],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "libutils",
+        "android.hardware.wifi-V1-ndk",
+    ],
+}

@@ -86,22 +86,23 @@ static const char *ifname(struct nlmsghdr *h)
 	return "";
 }
 
-/* Dump links: 1 if lo is index 1 and eth0 index 2, ending in DONE. */
+/* Dump links: 1 if lo is index 1, eth0 index 2, and wlan0 index 3, ending in DONE. */
 static int dump_links(int fd)
 {
 	struct rtgenmsg g = { AF_UNSPEC };
 	if (request(fd, RTM_GETLINK, NLM_F_DUMP, &g, sizeof g)) return 0;
-	int lo = 0, eth = 0;
+	int lo = 0, eth = 0, wlan = 0;
 	for (;;) {
 		char buf[8192] __attribute__((aligned(4)));
 		ssize_t n = receive(fd, buf, sizeof buf, 0, 0);
 		if (n <= 0) return 0;
 		for (struct nlmsghdr *h = (struct nlmsghdr *)buf; NLMSG_OK(h, (size_t)n); h = NLMSG_NEXT(h, n)) {
-			if (h->nlmsg_type == NLMSG_DONE) return lo && eth;
+			if (h->nlmsg_type == NLMSG_DONE) return lo && eth && wlan;
 			if (h->nlmsg_type != RTM_NEWLINK) return 0;
 			struct ifinfomsg *ifi = NLMSG_DATA(h);
 			if (!strcmp(ifname(h), "lo") && ifi->ifi_index == 1) lo = 1;
 			if (!strcmp(ifname(h), "eth0") && ifi->ifi_index == 2) eth = 1;
+			if (!strcmp(ifname(h), "wlan0") && ifi->ifi_index == 3) wlan = 1;
 		}
 	}
 }
@@ -157,12 +158,13 @@ static int eth_addr(int fd, char *out)
 int main(void)
 {
 	DIR *d = opendir("/sys/class/net");
-	int lo = 0, eth = 0;
+	int lo = 0, eth = 0, wlan = 0;
 	for (struct dirent *e; d && (e = readdir(d));) {
 		if (!strcmp(e->d_name, "lo")) lo = 1;
 		if (!strcmp(e->d_name, "eth0")) eth = 1;
+		if (!strcmp(e->d_name, "wlan0")) wlan = 1;
 	}
-	if (!d || !lo || !eth) return 1;
+	if (!d || !lo || !eth || !wlan) return 1;
 	closedir(d);
 
 	int nl = nl_socket(0);
@@ -218,6 +220,7 @@ int main(void)
 	int mark = 42;
 	if (setsockopt(inet, SOL_SOCKET, SO_MARK, &mark, sizeof mark)) return 14;
 	if (setsockopt(inet, SOL_SOCKET, SO_BINDTODEVICE, "eth0", 5)) return 15;
+	if (setsockopt(inet, SOL_SOCKET, SO_BINDTODEVICE, "wlan0", 6)) return 15;
 	struct sockaddr_in local = { .sin_family = AF_INET };
 	inet_pton(AF_INET, "10.0.2.15", &local.sin_addr);
 	if (bind(inet, (struct sockaddr *)&local, sizeof local)) return 16;

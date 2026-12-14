@@ -55,10 +55,12 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     val vms by vm.vms.collectAsStateWithLifecycle()
     val v = vms.firstOrNull { it.id == id } ?: return
     val sp by vm.spoofDraft.collectAsStateWithLifecycle()
+    val hw by vm.hwDraft.collectAsStateWithLifecycle()
     val rg = Catalog.region(sp.region)
     val sim = Spoof.resolvedSim(sp, vm.host.hostSim())
     val place = Catalog.place(sp.place)
     val edit = { change: (app.nestbox.vm.SpoofProfile) -> app.nestbox.vm.SpoofProfile -> vm.spoofDraft.value = change(vm.spoofDraft.value) }
+    val editHw = { change: (app.nestbox.vm.HardwareProfile) -> app.nestbox.vm.HardwareProfile -> vm.hwDraft.value = change(vm.hwDraft.value) }
 
     Column(
         Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState())
@@ -143,12 +145,62 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 padV = 14.dp, onClick = { edit { it.copy(joystick = !it.joystick) } },
             ) { NbToggle(sp.joystick) }
         }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("SIM bridge mode")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("simulated" to "Simulated", "host_share" to "Host SIM share", "off" to "Off").forEach { (k, label) ->
+                    ChoiceChip(label, hw.simMode == k) {
+                        editHw { it.copy(simMode = k) }
+                        edit { it.copy(simulateSim = k != "off") }
+                    }
+                }
+            }
+            if (hw.simMode == "simulated") {
+                SimField("Phone number", hw.simPhoneNumber, Modifier.fillMaxWidth(), KeyboardType.Phone) { txt ->
+                    editHw { it.copy(simPhoneNumber = txt) }
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("Virtual camera")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("host_back" to "Host back", "host_front" to "Host front", "stream" to "Custom stream", "off" to "Off").forEach { (k, label) ->
+                    ChoiceChip(label, hw.cameraMode == k) { editHw { it.copy(cameraMode = k) } }
+                }
+            }
+            if (hw.cameraMode == "stream") {
+                SimField("Video file or RTSP/HTTP stream URL", hw.cameraStreamUri, Modifier.fillMaxWidth()) { txt ->
+                    editHw { it.copy(cameraStreamUri = txt) }
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("Wi-Fi · GNSS · Sensors")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("host_mirror" to "Wi-Fi: Host", "simulated" to "Wi-Fi: Sim", "off" to "Wi-Fi: Off").forEach { (k, label) ->
+                    ChoiceChip(label, hw.wifiMode == k) { editHw { it.copy(wifiMode = k) } }
+                }
+            }
+            if (hw.wifiMode == "simulated") {
+                SimField("Simulated SSID", hw.wifiSsid, Modifier.fillMaxWidth()) { txt -> editHw { it.copy(wifiSsid = txt) } }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("auto" to "GPS: Auto", "host_gps" to "GPS: Host", "spoof" to "GPS: Spoof", "off" to "GPS: Off").forEach { (k, label) ->
+                    ChoiceChip(label, hw.locationMode == k) { editHw { it.copy(locationMode = k) } }
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("host" to "Sensors: Host", "simulated" to "Sensors: Sim", "off" to "Sensors: Off").forEach { (k, label) ->
+                    ChoiceChip(label, hw.sensorMode == k) { editHw { it.copy(sensorMode = k) } }
+                }
+            }
+        }
         PrimaryButton("Apply to machine") {
             vm.applySpoof(v.id)
             nav.popBackStack()
         }
         Text(
-            "SIM carrier properties and mock GPS apply directly. Wi-Fi, Camera, Bluetooth, and host sensor passthrough require hardware HALs / Zygisk modules not bundled in the guest image (guest network uses virtual Ethernet).",
+            "SIM carrier properties and mock GPS apply directly on stock .vrom images. Full Camera2, Wi-Fi (wlan0), RIL/Telephony, and non-mock GNSS HAL passthrough use NestBox's custom HALs and Custom ROM (see docs/CUSTOM_ROM.md).",
             style = ui(Nb.T11, 400, Nb.Text3).copy(lineHeight = Nb.T11 * 1.45),
             modifier = Modifier.padding(horizontal = 4.dp),
         )

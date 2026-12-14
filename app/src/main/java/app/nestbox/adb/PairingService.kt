@@ -123,8 +123,8 @@ class PairingService : Service() {
     companion object {
         private const val NOTIFICATION_ID = 900
         private const val KEY_CODE = "code"
-        private const val ACTION_CODE = "app.nestbox.action.PAIR_CODE"
-        private const val ACTION_CANCEL = "app.nestbox.action.PAIR_CANCEL"
+        private const val ACTION_CODE = "io.greycode.vos.action.PAIR_CODE"
+        private const val ACTION_CANCEL = "io.greycode.vos.action.PAIR_CANCEL"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, PairingService::class.java))

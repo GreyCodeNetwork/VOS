@@ -1,0 +1,6 @@
+service vendor.camera-provider-nestbox /vendor/bin/hw/android.hardware.camera.provider-service.nestbox
+    class hal
+    user cameraserver
+    group audio camera input drmrpc inet
+    ioprio rt 4
+    capabilities SYS_NICE

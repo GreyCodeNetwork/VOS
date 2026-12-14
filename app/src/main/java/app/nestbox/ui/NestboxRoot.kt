@@ -56,12 +56,14 @@ fun NestboxRoot(vm: AppViewModel = viewModel()) {
     val toast by vm.toast.collectAsStateWithLifecycle()
     val openVm by vm.openVm.collectAsStateWithLifecycle()
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val askMultiple = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     LaunchedEffect(Unit) {
         vm.events.collect { e ->
             when (e) {
                 UiEvent.AskNotifications ->
                     if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 UiEvent.AskStorage -> askNotifications.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                is UiEvent.AskPermissions -> askMultiple.launch(e.perms.toTypedArray())
             }
         }
     }

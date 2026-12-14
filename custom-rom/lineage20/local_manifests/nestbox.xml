@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+    <!-- Waydroid container trees (LineageOS 20 / Android 13) -->
+    <remote name="waydroid" fetch="https://github.com/waydroid/" />
+
+    <project path="device/waydroid/waydroid" name="android_device_waydroid_waydroid" remote="waydroid" revision="lineage-20.0" />
+    <project path="vendor/waydroid" name="android_vendor_waydroid" remote="waydroid" revision="lineage-20.0" />
+    <project path="hardware/waydroid" name="android_hardware_waydroid" remote="waydroid" revision="lineage-20.0" />
+</manifest>

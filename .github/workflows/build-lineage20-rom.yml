@@ -1,0 +1,46 @@
+name: Build Full LineageOS 20 ROM (Self-Hosted / Large Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: "Self-hosted or large runner label (>= 350 GB disk, 32 GB RAM)"
+        type: string
+        default: "self-hosted"
+      release_tag:
+        description: "GitHub Release tag for the built .vrom"
+        type: string
+        default: "lineage20-custom-vrom"
+
+permissions:
+  contents: write
+
+jobs:
+  build-lineage20:
+    runs-on: ${{ github.event.inputs.runner_label }}
+    steps:
+      - name: Checkout NestBox
+        uses: actions/checkout@v4
+
+      - name: Check build host disk & tools
+        run: |
+          df -h
+          free -h
+          command -v repo git-lfs python3
+
+      - name: Sync & Build LineageOS 20 Custom ROM
+        run: |
+          mkdir -p "$HOME/lineage20"
+          cd "$HOME/lineage20"
+          if [ ! -d .repo ]; then
+            repo init -u https://github.com/LineageOS/android.git -b lineage-20.0 --git-lfs
+          fi
+          bash "$GITHUB_WORKSPACE/custom-rom/lineage20/build_rom.sh" \
+            "$HOME/lineage20" "$GITHUB_WORKSPACE/NestBox-Lineage20-Custom.vrom"
+
+      - name: Publish Full Custom VROM Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag }}
+          name: "NestBox Full LineageOS 20 Custom ROM"
+          files: NestBox-Lineage20-Custom.vrom

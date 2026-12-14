@@ -1,0 +1,19 @@
+cc_binary {
+    name: "android.hardware.gnss-service.nestbox",
+    relative_install_path: "hw",
+    vendor: true,
+    init_rc: ["android.hardware.gnss-service.nestbox.rc"],
+    vintf_fragments: ["android.hardware.gnss-service.nestbox.xml"],
+    srcs: [
+        "nestbox_gnss_hal.cpp",
+        "../common/nb_hw_client.cpp",
+    ],
+    local_include_dirs: ["../../protocol"],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "libutils",
+        "android.hardware.gnss-V2-ndk",
+    ],
+}

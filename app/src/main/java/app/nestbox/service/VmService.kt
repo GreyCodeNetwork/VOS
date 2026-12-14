@@ -91,6 +91,7 @@ abstract class VmService : Service() {
         val op = data.getString("op")
         val files = data.getStringArrayList("files").orEmpty()
         val spoofJson = data.getString("spoof")
+        val hwJson = data.getString("hardware")
         scope.launch {
             val id = vm?.id
             val e = engine
@@ -101,6 +102,12 @@ abstract class VmService : Service() {
                     .mapCatching { p ->
                         vm = vm?.copy(spoof = p)
                         e.applySpoof(id, p).getOrThrow()
+                        ""
+                    }
+                op == VmProtocol.OP_HARDWARE -> runCatching { json.decodeFromString(app.nestbox.vm.HardwareProfile.serializer(), hwJson!!) }
+                    .mapCatching { h ->
+                        vm = vm?.copy(hardware = h)
+                        e.applyHardware(id, h).getOrThrow()
                         ""
                     }
                 op == VmProtocol.OP_SYNC -> e.syncShared(id).map { "" }

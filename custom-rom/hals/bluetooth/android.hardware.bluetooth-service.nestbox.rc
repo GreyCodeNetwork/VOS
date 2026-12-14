@@ -1,0 +1,5 @@
+service vendor.bluetooth-nestbox /vendor/bin/hw/android.hardware.bluetooth-service.nestbox
+    class hal
+    user bluetooth
+    group bluetooth net_bt net_bt_admin
+    capabilities BLOCK_SUSPEND NET_ADMIN

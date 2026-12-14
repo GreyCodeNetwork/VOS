@@ -1,5 +1,6 @@
 .gradle/
 build/
+custom-rom/out/
 /local.properties
 /.idea/
 *.iml
