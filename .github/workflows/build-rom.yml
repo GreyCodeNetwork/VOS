@@ -1,0 +1,108 @@
+name: Build Custom ROM (VROM Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Base ROM source"
+        type: choice
+        options:
+          - wayondroid-a13gapps
+          - waydroid-ota
+        default: "wayondroid-a13gapps"
+      arch:
+        description: "Waydroid OTA architecture (when source = waydroid-ota)"
+        type: choice
+        options:
+          - arm64
+          - arm
+          - x86_64
+          - x86
+        default: "arm64"
+      system_type:
+        description: "Waydroid OTA system channel (when source = waydroid-ota)"
+        type: choice
+        options:
+          - GAPPS
+          - VANILLA
+          - FOSS
+        default: "GAPPS"
+      vendor_type:
+        description: "Waydroid OTA vendor channel (when source = waydroid-ota)"
+        type: choice
+        options:
+          - MAINLINE
+          - HALIUM_11
+          - HALIUM_12
+        default: "MAINLINE"
+      output_name:
+        description: "Output .vrom filename"
+        type: string
+        default: "NestBox-Custom-a13gapps.vrom"
+      release_tag:
+        description: "GitHub Release tag for the generated .vrom"
+        type: string
+        default: "custom-rom-latest"
+
+permissions:
+  contents: write
+
+jobs:
+  build-rom:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (for apksigner)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK & NDK (HAL build tools only)
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SM="$(find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "$SM" ]; then
+            ANDROID_HOME="$SDK" bash third_party/wayondroid/scripts/ci/setup-android-sdk.sh
+            SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SM" --licenses >/dev/null || true
+          "$SM" --install "platforms;android-33" "build-tools;35.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+
+      - name: Install e2fsprogs & free runner disk space
+        run: |
+          sudo apt-get update && sudo apt-get install -y e2fsprogs curl
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost || true
+
+      - name: Build guest HALs & repack Custom VROM
+        run: |
+          mkdir -p /tmp/vrom
+          OUT="/tmp/vrom/${{ github.event.inputs.output_name || 'NestBox-Custom-a13gapps.vrom' }}"
+          if [ "${{ github.event.inputs.source || 'wayondroid-a13gapps' }}" = "waydroid-ota" ]; then
+            python3 custom-rom/repack_vrom.py \
+              --waydroid-ota \
+              --arch "${{ github.event.inputs.arch || 'arm64' }}" \
+              --system-type "${{ github.event.inputs.system_type || 'GAPPS' }}" \
+              --vendor-type "${{ github.event.inputs.vendor_type || 'MAINLINE' }}" \
+              --build-hals --sdk "$ANDROID_HOME" \
+              -o "$OUT"
+            rm -rf build/rom-cache
+          else
+            curl -fL -o /tmp/vrom/base.vrom \
+              "https://github.com/yoro1836/wayondroid/releases/download/rom-GAPPS/waydroid-lineage20-gapps.vrom"
+            python3 custom-rom/repack_vrom.py \
+              --build-hals --sdk "$ANDROID_HOME" \
+              --delete-input /tmp/vrom/base.vrom "$OUT"
+          fi
+          python3 custom-rom/repack_vrom.py --inspect "$OUT"
+          ls -lh "$OUT"
+
+      - name: Publish Custom VROM Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag || 'custom-rom-latest' }}
+          name: "NestBox Custom ROM"
+          files: /tmp/vrom/${{ github.event.inputs.output_name || 'NestBox-Custom-a13gapps.vrom' }}
