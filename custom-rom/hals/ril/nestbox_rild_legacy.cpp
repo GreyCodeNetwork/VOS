@@ -206,9 +206,13 @@ std::string handle_crsm(const std::string& args, const SimState& sim) {
 }
 
 int rat_of(const SimState& sim) {
-    if (sim.net_type == "NR") return 19;  // 5G NR / NG-RAN
-    if (sim.net_type == "LTE") return 7;  // E-UTRAN
-    return 2;                             // UTRAN
+    // Vendor libreference-ril passes the AT+CREG/+CGREG/<AcT> value directly into
+    // RIL_VoiceRegistrationState / RIL_DataRegistrationState as RIL_RadioTechnology:
+    // 14 = RADIO_TECH_LTE, 20 = RADIO_TECH_NR, 3 = RADIO_TECH_UMTS, 2 = RADIO_TECH_EDGE.
+    if (sim.net_type == "NR") return 20;
+    if (sim.net_type == "LTE") return 14;
+    if (sim.net_type == "GSM") return 2;
+    return 3;
 }
 
 std::string process_at_line(const std::string& raw, int& cops_fmt) {
@@ -259,10 +263,21 @@ std::string process_at_line(const std::string& raw, int& cops_fmt) {
     if (upper == "AT+CIMI") return sim.ready ? (sim.imsi + "\r\nOK\r\n") : "+CME ERROR: 10\r\n";
     if (upper == "AT+CGSN") return sim.imei + "\r\nOK\r\n";
     if (upper == "AT+CSQ") {
-        int rssi = (sim.signal_dbm + 113) / 2;
+        // libreference-ril parses 14 ints into RIL_SignalStrength_v10:
+        // gw_ss, gw_ber, cdma_dbm, cdma_ecio, evdo_dbm, evdo_ecio, evdo_snr,
+        // lte_ss, lte_rsrp (positive 44..140), lte_rsrq (3..20), lte_rssnr (0.1 dB), lte_cqi, lte_ta, tdscdma_rscp.
+        int dbm = sim.signal_dbm;
+        if (dbm > -44) dbm = -44;
+        if (dbm < -140) dbm = -140;
+        int rssi = (dbm + 113) / 2;
         if (rssi < 0) rssi = 0;
         if (rssi > 31) rssi = 31;
-        return "+CSQ: " + std::to_string(rssi) + ",99\r\nOK\r\n";
+        const int lte_rsrp = -dbm;
+        char csq[160];
+        snprintf(csq, sizeof(csq),
+                 "+CSQ: %d,99,2147483647,2147483647,2147483647,2147483647,2147483647,%d,%d,8,150,12,2147483647,2147483647\r\nOK\r\n",
+                 rssi, rssi, lte_rsrp);
+        return std::string(csq);
     }
     if (upper == "AT+CREG?") {
         return sim.ready ? ("+CREG: 2,1,\"0001\",\"00000001\"," + std::to_string(rat) + "\r\nOK\r\n")
@@ -281,7 +296,10 @@ std::string process_at_line(const std::string& raw, int& cops_fmt) {
     if (upper == "AT+COPS=3,1") { cops_fmt = 1; return "OK\r\n"; }
     if (upper == "AT+COPS=3,2") { cops_fmt = 2; return "OK\r\n"; }
     if (upper.rfind("AT+CRSM=", 0) == 0) return handle_crsm(line.substr(8), sim);
-    if (upper == "AT+CTEC?") return "+CTEC: 4,\"80\"\r\nOK\r\n";
+    // Reject CTEC so reference-ril takes GSM/UMTS/LTE path cleanly instead of CDMA AT+WNAM.
+    if (upper == "AT+CTEC?" || upper == "AT+CTEC=?" || upper.rfind("AT+CTEC=", 0) == 0) {
+        return "+CME ERROR: 4\r\n";
+    }
     if (upper == "AT+CGACT?") return "+CGACT: 1,1\r\nOK\r\n";
     if (upper == "AT+CGDCONT?") return "+CGDCONT: 1,\"IP\",\"internet\",\"10.0.2.15\",0,0\r\nOK\r\n";
     if (upper == "AT+CLCC") return "OK\r\n";

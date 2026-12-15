@@ -60,6 +60,19 @@ class HwBridgeServer(
 
     fun socketName(): String = "nestbox-hw-${vm.id}"
 
+    fun currentLocationCoords(): Pair<Double, Double>? {
+        val cur = vm
+        val hw = cur.hardware
+        val spoof = cur.spoof
+        if (hw.locationMode == "off") return null
+        if (hw.locationMode == "spoof" || (hw.locationMode == "auto" && spoof.lat != null && spoof.lng != null)) {
+            val lat = spoof.lat ?: return null
+            val lng = spoof.lng ?: return null
+            return lat to lng
+        }
+        return gnss.hostCoordinates()
+    }
+
     fun start() {
         if (serverSocket != null) return
         gnss.startHostUpdates()

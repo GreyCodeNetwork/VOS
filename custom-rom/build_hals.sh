@@ -33,6 +33,34 @@ CXX_FLAGS=(-std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -I"$HERE/pr
     -ldl -pthread
 "$BIN/llvm-strip" "$OUT/nestbox-rild"
 
+"$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
+    -o "$OUT/nestbox-gnss" \
+    "$HERE/hals/gnss/nestbox_gnss_ndk.cpp" \
+    "$HERE/hals/common/nb_hw_client.cpp" \
+    -lbinder_ndk -ldl -llog -pthread
+"$BIN/llvm-strip" "$OUT/nestbox-gnss"
+
+"$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
+    -o "$OUT/nestbox-sensors" \
+    "$HERE/hals/sensors/nestbox_sensors_ndk.cpp" \
+    "$HERE/hals/common/nb_hw_client.cpp" \
+    -lbinder_ndk -ldl -llog -pthread
+"$BIN/llvm-strip" "$OUT/nestbox-sensors"
+
+"$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
+    -o "$OUT/nestbox-camera" \
+    "$HERE/hals/camera/nestbox_camera_ndk.cpp" \
+    "$HERE/hals/common/nb_hw_client.cpp" \
+    -lbinder_ndk -ldl -llog -pthread
+"$BIN/llvm-strip" "$OUT/nestbox-camera"
+
+"$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
+    -o "$OUT/nestbox-supplicant" \
+    "$HERE/hals/wifi/nestbox_supplicant_ndk.cpp" \
+    "$HERE/hals/common/nb_hw_client.cpp" \
+    -lbinder_ndk -ldl -llog -pthread
+"$BIN/llvm-strip" "$OUT/nestbox-supplicant"
+
 # Build static RRO overlay APK (sets config_num_physical_slots=1, config_voice_capable=true, etc.)
 RRO_OUT="$OUT/rro"
 rm -rf "$RRO_OUT"
@@ -56,14 +84,30 @@ mkdir -p "$STAGE/vendor/bin" "$STAGE/vendor/etc/init" "$STAGE/vendor/etc/vintf/m
          "$STAGE/vendor/etc/permissions" "$STAGE/system/product/overlay"
 cp "$OUT/nestbox-hwd" "$STAGE/vendor/bin/nestbox-hwd"
 cp "$OUT/nestbox-rild" "$STAGE/vendor/bin/nestbox-rild"
+cp "$OUT/nestbox-gnss" "$STAGE/vendor/bin/nestbox-gnss"
+cp "$OUT/nestbox-sensors" "$STAGE/vendor/bin/nestbox-sensors"
+cp "$OUT/nestbox-camera" "$STAGE/vendor/bin/nestbox-camera"
+cp "$OUT/nestbox-supplicant" "$STAGE/vendor/bin/nestbox-supplicant"
 cp "$OUT/NestboxFrameworkOverlay.apk" "$STAGE/system/product/overlay/NestboxFrameworkOverlay.apk"
 cp "$HERE/overlay/vendor/etc/init/init.nestbox-hals.rc" "$STAGE/vendor/etc/init/init.nestbox-hals.rc"
+cp "$HERE/overlay/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc" "$STAGE/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc"
 cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-ril.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-ril.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-gnss.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-gnss.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-sensors.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-sensors.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-camera.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-camera.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-wifi.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-wifi.xml"
 cp "$HERE/overlay/vendor/etc/permissions/android.hardware.telephony.gsm.xml" "$STAGE/vendor/etc/permissions/android.hardware.telephony.gsm.xml"
-chmod 755 "$STAGE/vendor/bin/nestbox-hwd" "$STAGE/vendor/bin/nestbox-rild"
+chmod 755 "$STAGE/vendor/bin/nestbox-hwd" "$STAGE/vendor/bin/nestbox-rild" \
+          "$STAGE/vendor/bin/nestbox-gnss" "$STAGE/vendor/bin/nestbox-sensors" \
+          "$STAGE/vendor/bin/nestbox-camera" "$STAGE/vendor/bin/nestbox-supplicant"
 chmod 644 "$STAGE/system/product/overlay/NestboxFrameworkOverlay.apk" \
           "$STAGE/vendor/etc/init/init.nestbox-hals.rc" \
+          "$STAGE/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc" \
           "$STAGE/vendor/etc/vintf/manifest/nestbox-ril.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/nestbox-gnss.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/nestbox-sensors.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/nestbox-camera.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/nestbox-wifi.xml" \
           "$STAGE/vendor/etc/permissions/android.hardware.telephony.gsm.xml"
 
-echo "Built and staged nestbox-hwd + nestbox-rild + NestboxFrameworkOverlay.apk ($(stat -c %s "$STAGE/system/product/overlay/NestboxFrameworkOverlay.apk") bytes)"
+echo "Built and staged all 6 guest HAL binaries + NestboxFrameworkOverlay.apk ($(stat -c %s "$STAGE/system/product/overlay/NestboxFrameworkOverlay.apk") bytes)"

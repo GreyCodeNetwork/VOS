@@ -294,6 +294,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val vm = repo.get(id) ?: return
         floating.value = false
         ballOpen.value = false
+        requestMissingHwPermissions(vm.hardware)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) _events.tryEmit(UiEvent.AskNotifications)

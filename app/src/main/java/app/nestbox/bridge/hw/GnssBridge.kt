@@ -41,19 +41,37 @@ class GnssBridge(private val context: Context) {
         val lm = context.getSystemService(LocationManager::class.java) ?: return
         val t = HandlerThread("nestbox-gnss").apply { start() }
         thread = t
-        val l = LocationListener { loc -> lastHostLocation = loc }
+        val l = LocationListener { loc -> updateBestHostLocation(loc) }
         listener = l
         @SuppressLint("MissingPermission")
         runCatching {
-            val provider = if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                LocationManager.GPS_PROVIDER
-            } else {
-                LocationManager.NETWORK_PROVIDER
+            val providers = listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER,
+            ).filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
+            for (p in providers) {
+                runCatching { lm.getLastKnownLocation(p) }.getOrNull()?.let { updateBestHostLocation(it) }
+                runCatching { lm.requestLocationUpdates(p, 1000L, 0f, l, t.looper) }
             }
-            lastHostLocation = lm.getLastKnownLocation(provider)
-            lm.requestLocationUpdates(provider, 1000L, 0f, l, t.looper)
         }
     }
+
+    private fun updateBestHostLocation(candidate: Location) {
+        val cur = lastHostLocation
+        if (cur == null) {
+            lastHostLocation = candidate
+            return
+        }
+        val newer = candidate.time >= cur.time - 2_000L
+        val candidateIsGps = candidate.provider == LocationManager.GPS_PROVIDER
+        val curIsGps = cur.provider == LocationManager.GPS_PROVIDER
+        if ((candidateIsGps && newer) || (!curIsGps && newer) || candidate.time - cur.time > 15_000L) {
+            lastHostLocation = candidate
+        }
+    }
+
+    fun hostCoordinates(): Pair<Double, Double>? = lastHostLocation?.let { it.latitude to it.longitude }
 
     fun stop() {
         val l = listener

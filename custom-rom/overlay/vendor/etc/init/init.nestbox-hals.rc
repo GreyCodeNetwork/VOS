@@ -13,3 +13,21 @@ service vendor.ril-daemon /vendor/bin/nestbox-rild
     group radio cache inet misc audio log readproc wakelock
     capabilities BLOCK_SUSPEND NET_ADMIN NET_RAW
     onrestart restart vendor.ril-daemon
+
+service nestbox-gnss /vendor/bin/nestbox-gnss
+    class hal
+    user gps
+    group system gps inet
+    onrestart restart nestbox-gnss
+
+service nestbox-camera /vendor/bin/nestbox-camera
+    class hal
+    user cameraserver
+    group camera system inet graphics
+    onrestart restart nestbox-camera
+
+service wpa_supplicant /vendor/bin/nestbox-supplicant
+    class main
+    user wifi
+    group wifi inet
+    onrestart restart wpa_supplicant

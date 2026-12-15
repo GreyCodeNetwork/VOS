@@ -296,6 +296,7 @@ class ModernEngine(
         val sim = host.hostSim()
         GuestProps.writeOverlay(guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir, context.assets, vkHwui, sim)
         hwBridge?.updateConfig(updated)
+        if (state.value is VmState.Running) startLocation(updated.spoof)
     }
 
     private var locationJob: Job? = null
@@ -334,17 +335,22 @@ class ModernEngine(
         locationJob?.cancel()
         val v = vm ?: return
         if (Catalog.rom(v.romId).sdk < 31) return
-        val lat = p.lat
-        val lng = p.lng
+        val hw = v.hardware
         val providers = listOf("gps", "network")
-        if (lat == null || lng == null) {
+        if (hw.locationMode == "off") {
             locationJob = scope.launch {
                 runCatching { sh(providers.joinToString("; ") { "nb-runas 2000 cmd location providers remove-test-provider $it" }, 15_000) }
             }
             return
         }
-        val at = String.format(Locale.ROOT, "%.6f,%.6f", lat, lng)
         locationJob = scope.launch {
+            // If native nestbox-gnss HAL is running, it supplies non-mock hardware GPS fixes via NB_CH_GNSS.
+            // Keep test-provider injection only when native GNSS isn't active or for network-provider compatibility.
+            val hasNativeGnss = runCatching { sh("[ \"$(getprop init.svc.nestbox-gnss)\" = \"running\" ] && echo Y", 5_000) }.getOrDefault("").contains("Y")
+            if (hasNativeGnss) {
+                runCatching { sh("cmd location set-location-enabled true", 10_000) }
+                return@launch
+            }
             val setup = listOf("appops set com.android.shell android:mock_location allow", "cmd location set-location-enabled true") +
                 providers.flatMap {
                     listOf(
@@ -353,10 +359,16 @@ class ModernEngine(
                     )
                 }
             runCatching { sh(setup.joinToString("; "), 20_000) }
-            val update = providers.joinToString("; ") { "nb-runas 2000 cmd location providers set-test-provider-location $it --location $at --accuracy 5" }
             while (isActive && state.value is VmState.Running) {
-                runCatching { sh(update, 10_000) }
-                delay(5_000)
+                val coords = hwBridge?.currentLocationCoords() ?: (p.lat?.let { lat -> p.lng?.let { lng -> lat to lng } })
+                if (coords != null) {
+                    val at = String.format(Locale.ROOT, "%.6f,%.6f", coords.first, coords.second)
+                    val update = providers.joinToString("; ") {
+                        "nb-runas 2000 cmd location providers set-test-provider-location $it --location $at --accuracy 5"
+                    }
+                    runCatching { sh(update, 10_000) }
+                }
+                delay(4_000)
             }
         }
     }
