@@ -8,7 +8,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.wifi.SupplicantState
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -55,36 +54,33 @@ class WifiBridge(private val context: Context) {
 
     private val seq = AtomicInteger(0)
     @Volatile
-    private var callbackHostWifi: HostWifi? = null
+    private var cachedHostWifi: HostWifi? = null
+    @Volatile
+    private var cachedWifiNetHandle: Long = -1L
     @Volatile
     private var cachedScans: List<WifiApSnapshot> = emptyList()
-    @Volatile
-    private var scansLoaded = false
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     fun startMonitor() {
         if (wifiCallback != null) return
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
-        val cb = if (Build.VERSION.SDK_INT >= 31) {
-            object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
-                    val info = caps.transportInfo as? WifiInfo ?: return
-                    extractHostWifi(info)?.let { callbackHostWifi = it }
-                }
-
-                override fun onLost(network: Network) {
-                    val net = cm.activeNetwork
-                    val caps = net?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
-                    if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
-                        callbackHostWifi = null
-                    }
+        // Plain NetworkCallback (without FLAG_INCLUDE_LOCATION_INFO) avoids continuous
+        // per-RSSI-change OP_FINE_LOCATION attribution in SystemUI while still detecting
+        // Wi-Fi connect/switch/disconnect transitions via networkHandle changes.
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (network.networkHandle != cachedWifiNetHandle) {
+                    cachedWifiNetHandle = -1L
+                    cachedHostWifi = null
                 }
             }
-        } else {
-            object : ConnectivityManager.NetworkCallback() {
-                override fun onLost(network: Network) {
-                    callbackHostWifi = null
+
+            override fun onLost(network: Network) {
+                val net = cm.activeNetwork
+                val caps = net?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
+                    cachedWifiNetHandle = -1L
+                    cachedHostWifi = null
                 }
             }
         }
@@ -97,9 +93,9 @@ class WifiBridge(private val context: Context) {
     fun stopMonitor() {
         val cb = wifiCallback ?: return
         wifiCallback = null
-        callbackHostWifi = null
+        cachedWifiNetHandle = -1L
+        cachedHostWifi = null
         cachedScans = emptyList()
-        scansLoaded = false
         runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
     }
 
@@ -149,11 +145,8 @@ class WifiBridge(private val context: Context) {
             }
             else -> {
                 val cur = readHostWifi()
-                val scanned = if (refreshScans || !scansLoaded) {
-                    readHostScanResults().also {
-                        cachedScans = it
-                        scansLoaded = true
-                    }
+                val scanned = if (refreshScans) {
+                    readHostScanResults().also { cachedScans = it }
                 } else {
                     cachedScans
                 }
@@ -325,7 +318,7 @@ class WifiBridge(private val context: Context) {
         val wm = context.getSystemService(WifiManager::class.java)
         val cm = context.getSystemService(ConnectivityManager::class.java)
         var wifiConnected = false
-        var capInfo: WifiInfo? = null
+        var wifiHandle = -1L
 
         if (cm != null) {
             val nets = buildList {
@@ -337,39 +330,39 @@ class WifiBridge(private val context: Context) {
                 val caps = cm.getNetworkCapabilities(net) ?: continue
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
                     wifiConnected = true
-                    if (Build.VERSION.SDK_INT >= 29 && caps.transportInfo is WifiInfo) {
-                        capInfo = caps.transportInfo as WifiInfo
-                    }
+                    wifiHandle = net.networkHandle
                     break
                 }
             }
         }
 
-        if (wifiConnected) {
-            (callbackHostWifi ?: extractHostWifi(capInfo))?.let { return@runCatching it }
+        if (!wifiConnected) {
+            cachedWifiNetHandle = -1L
+            cachedHostWifi = null
+            return@runCatching null
+        }
+
+        // Reuse cached SSID/BSSID while on the same host Wi-Fi networkHandle so we do NOT
+        // call wm.connectionInfo every 4s (which triggers host OP_FINE_LOCATION indicator).
+        if (wifiHandle != -1L && wifiHandle == cachedWifiNetHandle && cachedHostWifi != null) {
+            return@runCatching cachedHostWifi
         }
 
         @Suppress("DEPRECATION")
         val wmInfo = wm?.connectionInfo
-        val supConnected = wm != null && wm.isWifiEnabled && wmInfo != null &&
-            wmInfo.supplicantState == SupplicantState.COMPLETED && wmInfo.networkId != -1
-        if (!wifiConnected && !supConnected) {
-            callbackHostWifi = null
-            return@runCatching null
-        }
-
-        val direct = callbackHostWifi ?: extractHostWifi(capInfo) ?: extractHostWifi(wmInfo)
-        if (direct != null) return@runCatching direct
-
-        val info = wmInfo ?: capInfo ?: return@runCatching null
-        val bssid = info.bssid?.takeIf { it.isNotBlank() && it != "02:00:00:00:00:00" } ?: "02:00:00:57:44:10"
-        HostWifi(
+        val direct = extractHostWifi(wmInfo)
+        val resolved = direct ?: HostWifi(
             ssid = "Host-WiFi",
-            bssid = bssid,
-            rssi = info.rssi.coerceIn(-100, -20),
-            freqMhz = info.frequency.takeIf { it > 2400 } ?: 5180,
-            linkSpeedMbps = info.linkSpeed.takeIf { it > 0 } ?: 433,
+            bssid = wmInfo?.bssid?.takeIf { it.isNotBlank() && it != "02:00:00:00:00:00" } ?: "02:00:00:57:44:10",
+            rssi = (wmInfo?.rssi ?: -50).coerceIn(-100, -20),
+            freqMhz = wmInfo?.frequency?.takeIf { it > 2400 } ?: 5180,
+            linkSpeedMbps = wmInfo?.linkSpeed?.takeIf { it > 0 } ?: 433,
         )
+        if (wifiHandle != -1L) {
+            cachedWifiNetHandle = wifiHandle
+            cachedHostWifi = resolved
+        }
+        resolved
     }.getOrNull()
 
     @SuppressLint("MissingPermission")

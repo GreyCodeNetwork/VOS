@@ -79,7 +79,7 @@ class HwBridgeServer(
     }
 
     fun syncWifiNow(): WifiBridge.WifiStateSnapshot {
-        val s = wifi.writeNetemuState(tawcrootDir, vm.hardware)
+        val s = wifi.writeNetemuState(tawcrootDir, vm.hardware, refreshScans = false)
         lastWifiKey = Triple(s.mode, s.connected, s.activeSsid)
         return s
     }
@@ -127,7 +127,7 @@ class HwBridgeServer(
         vm = updated
         camera.updateProfile(updated.hardware)
         syncGnssHostPolling()
-        val wifiSnap = wifi.writeNetemuState(tawcrootDir, updated.hardware)
+        val wifiSnap = wifi.writeNetemuState(tawcrootDir, updated.hardware, refreshScans = false)
         lastWifiKey = Triple(wifiSnap.mode, wifiSnap.connected, wifiSnap.activeSsid)
         val simPayload = sim.stateJson(updated.spoof, updated.hardware).encodeToByteArray()
         val wifiPayload = wifi.stateJson(wifiSnap).encodeToByteArray()
