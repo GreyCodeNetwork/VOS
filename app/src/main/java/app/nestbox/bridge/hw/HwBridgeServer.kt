@@ -84,9 +84,13 @@ class HwBridgeServer(
         return s
     }
 
+    private fun syncGnssHostPolling() {
+        val wantHost = serverSocket != null && shouldPollHostLocation(vm, clients.any { it.gnssActive })
+        if (wantHost) gnss.startHostUpdates() else gnss.stop()
+    }
+
     fun start() {
         if (serverSocket != null) return
-        gnss.startHostUpdates()
         wifi.startMonitor()
         syncWifiNow()
         val srv = LocalServerSocket(socketName())
@@ -101,7 +105,7 @@ class HwBridgeServer(
             while (isActive) {
                 delay(4_000)
                 val cur = vm
-                val s = wifi.writeNetemuState(tawcrootDir, cur.hardware)
+                val s = wifi.writeNetemuState(tawcrootDir, cur.hardware, refreshScans = false)
                 val key = Triple(s.mode, s.connected, s.activeSsid)
                 if (key != lastWifiKey) {
                     lastWifiKey = key
@@ -122,6 +126,7 @@ class HwBridgeServer(
     fun updateConfig(updated: VmConfig) {
         vm = updated
         camera.updateProfile(updated.hardware)
+        syncGnssHostPolling()
         val wifiSnap = wifi.writeNetemuState(tawcrootDir, updated.hardware)
         lastWifiKey = Triple(wifiSnap.mode, wifiSnap.connected, wifiSnap.activeSsid)
         val simPayload = sim.stateJson(updated.spoof, updated.hardware).encodeToByteArray()
@@ -166,7 +171,9 @@ class HwBridgeServer(
             }
         } catch (_: Exception) {
         } finally {
+            session.gnssActive = false
             clients.remove(session)
+            syncGnssHostPolling()
             runCatching { socket.close() }
         }
     }
@@ -228,10 +235,11 @@ class HwBridgeServer(
             }
 
             HwProtocol.CH_WIFI -> {
-                val snap = wifi.writeNetemuState(tawcrootDir, cur.hardware)
+                val refreshScans = f.op == HwProtocol.OP_WIFI_SCAN
+                val snap = wifi.writeNetemuState(tawcrootDir, cur.hardware, refreshScans = refreshScans)
                 when (f.op) {
                     HwProtocol.OP_WIFI_GET_STATE -> replyJson(session, f, wifi.stateJson(snap))
-                    HwProtocol.OP_WIFI_SCAN -> replyJson(session, f, wifi.scanJson(cur.hardware))
+                    HwProtocol.OP_WIFI_SCAN -> replyJson(session, f, wifi.scanJson(cur.hardware, refreshScans = true))
                     else -> replyJson(session, f, wifi.stateJson(snap))
                 }
             }
@@ -240,11 +248,13 @@ class HwBridgeServer(
                 HwProtocol.OP_GNSS_START -> {
                     session.gnssActive = true
                     session.gnssIntervalMs = (obj?.get("intervalMs")?.jsonPrimitive?.intOrNull ?: 1000).coerceIn(250, 10_000)
+                    syncGnssHostPolling()
                     ensureGnssPushLoop()
                     replyJson(session, f, """{"ok":true}""")
                 }
                 HwProtocol.OP_GNSS_STOP -> {
                     session.gnssActive = false
+                    syncGnssHostPolling()
                     replyJson(session, f, """{"ok":true}""")
                 }
                 HwProtocol.OP_GNSS_GET_FIX -> replyJson(session, f, gnss.fixJson(cur.spoof, cur.hardware))
@@ -340,4 +350,15 @@ class HwBridgeServer(
         put("bluetoothEnabled", vm.hardware.bluetoothEnabled)
         put("clipboardSync", vm.hardware.clipboardSync)
     }.toString()
+
+    companion object {
+        fun usesHostLocation(v: VmConfig): Boolean = when (v.hardware.locationMode) {
+            "host_gps" -> true
+            "auto" -> v.spoof.lat == null || v.spoof.lng == null
+            else -> false
+        }
+
+        fun shouldPollHostLocation(v: VmConfig, hasActiveGnssClient: Boolean): Boolean =
+            hasActiveGnssClient && usesHostLocation(v)
+    }
 }

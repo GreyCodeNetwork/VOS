@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -21,8 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -33,7 +30,7 @@ import app.nestbox.ui.components.ChoiceChip
 import app.nestbox.ui.components.InfoRow
 import app.nestbox.ui.components.KeyValueRow
 import app.nestbox.ui.components.ListCard
-import app.nestbox.ui.components.NbIcon
+import app.nestbox.ui.components.LocationMapCard
 import app.nestbox.ui.components.NbIcons
 import app.nestbox.ui.components.NbToggle
 import app.nestbox.ui.components.PrimaryButton
@@ -48,6 +45,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardType
 import app.nestbox.bridge.Spoof
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -58,7 +56,14 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     val hw by vm.hwDraft.collectAsStateWithLifecycle()
     val rg = Catalog.region(sp.region)
     val sim = Spoof.resolvedSim(sp, vm.host.hostSim())
-    val place = Catalog.place(sp.place)
+    val catalogPlace = Catalog.places.firstOrNull { it.name == sp.place }
+    val activeLat = sp.lat ?: catalogPlace?.lat
+    val activeLng = sp.lng ?: catalogPlace?.lng
+    val coordsLabel = if (activeLat != null && activeLng != null) {
+        String.format(Locale.ROOT, "%.4f, %.4f", activeLat, activeLng)
+    } else {
+        "device GPS"
+    }
     val edit = { change: (app.nestbox.vm.SpoofProfile) -> app.nestbox.vm.SpoofProfile -> vm.spoofDraft.value = change(vm.spoofDraft.value) }
     val editHw = { change: (app.nestbox.vm.HardwareProfile) -> app.nestbox.vm.HardwareProfile -> vm.hwDraft.value = change(vm.hwDraft.value) }
 
@@ -68,32 +73,21 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         BackBar(title = "Spoof profile", trailing = v.name) { nav.popBackStack() }
-        // Map placeholder (phase 6: real map with long-press to drop a pin)
-        Box(
-            Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(Nb.R24)).background(Nb.MapBg)
-                .drawBehind {
-                    val step = 24.dp.toPx()
-                    var y = step - 1f
-                    while (y < size.height) { drawLine(Nb.MapLine, Offset(0f, y), Offset(size.width, y), 1.dp.toPx()); y += step }
-                    var x = step - 1f
-                    while (x < size.width) { drawLine(Nb.MapLine, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx()); x += step }
-                },
-        ) {
-            Box(Modifier.align(Alignment.Center).offset(y = (-20).dp)) { NbIcon(NbIcons.Pin, 40.dp, Nb.Accent) }
-            Text(
-                place.coords, style = mono(Nb.T11_5, 400, Nb.Text),
-                modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(10.dp))
-                    .background(Nb.CoordsChip).padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-            Text(
-                "map · long-press to drop pin", style = mono(Nb.T10_5, 400, Nb.Text4),
-                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-            )
-        }
+        LocationMapCard(
+            placeLabel = sp.place,
+            coordsLabel = coordsLabel,
+            selectedLat = activeLat,
+            selectedLng = activeLng,
+            onSelectLocation = { label, lat, lng ->
+                edit { it.copy(place = label, lat = lat, lng = lng) }
+            },
+        )
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionLabel("Location")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Catalog.places.forEach { p -> ChoiceChip(p.name, p.name == sp.place) { edit { it.copy(place = p.name) } } }
+                Catalog.places.forEach { p ->
+                    ChoiceChip(p.name, p.name == sp.place) { edit { it.copy(place = p.name, lat = p.lat, lng = p.lng) } }
+                }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

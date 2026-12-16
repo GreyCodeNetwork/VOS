@@ -56,6 +56,10 @@ class WifiBridge(private val context: Context) {
     private val seq = AtomicInteger(0)
     @Volatile
     private var callbackHostWifi: HostWifi? = null
+    @Volatile
+    private var cachedScans: List<WifiApSnapshot> = emptyList()
+    @Volatile
+    private var scansLoaded = false
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     fun startMonitor() {
@@ -94,10 +98,12 @@ class WifiBridge(private val context: Context) {
         val cb = wifiCallback ?: return
         wifiCallback = null
         callbackHostWifi = null
+        cachedScans = emptyList()
+        scansLoaded = false
         runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
     }
 
-    fun snapshot(hw: HardwareProfile): WifiStateSnapshot {
+    fun snapshot(hw: HardwareProfile, refreshScans: Boolean = true): WifiStateSnapshot {
         return when (hw.wifiMode) {
             "off" -> WifiStateSnapshot(
                 enabled = false,
@@ -143,7 +149,14 @@ class WifiBridge(private val context: Context) {
             }
             else -> {
                 val cur = readHostWifi()
-                val scanned = readHostScanResults()
+                val scanned = if (refreshScans || !scansLoaded) {
+                    readHostScanResults().also {
+                        cachedScans = it
+                        scansLoaded = true
+                    }
+                } else {
+                    cachedScans
+                }
                 val combined = ArrayList<WifiApSnapshot>(16)
                 if (cur != null) {
                     // Mark host's currently-connected AP open inside the guest bridge so Android can
@@ -205,8 +218,8 @@ class WifiBridge(private val context: Context) {
         }.toString()
     }
 
-    fun scanJson(hw: HardwareProfile): String {
-        val s = snapshot(hw)
+    fun scanJson(hw: HardwareProfile, refreshScans: Boolean = true): String {
+        val s = snapshot(hw, refreshScans = refreshScans)
         if (!s.enabled) return """{"aps":[]}"""
         return buildJsonObject {
             put("aps", buildJsonArray {
@@ -225,8 +238,8 @@ class WifiBridge(private val context: Context) {
     }
 
     /** Writes <tawcroot>/nestbox-wifi.dat so tawcroot netemu nl80211 reflects live scan/connection state. */
-    fun writeNetemuState(tawcrootDir: File?, hw: HardwareProfile): WifiStateSnapshot {
-        val s = snapshot(hw)
+    fun writeNetemuState(tawcrootDir: File?, hw: HardwareProfile, refreshScans: Boolean = true): WifiStateSnapshot {
+        val s = snapshot(hw, refreshScans = refreshScans)
         val dir = tawcrootDir ?: return s
         runCatching {
             dir.mkdirs()
@@ -332,6 +345,10 @@ class WifiBridge(private val context: Context) {
             }
         }
 
+        if (wifiConnected) {
+            (callbackHostWifi ?: extractHostWifi(capInfo))?.let { return@runCatching it }
+        }
+
         @Suppress("DEPRECATION")
         val wmInfo = wm?.connectionInfo
         val supConnected = wm != null && wm.isWifiEnabled && wmInfo != null &&
@@ -341,8 +358,7 @@ class WifiBridge(private val context: Context) {
             return@runCatching null
         }
 
-        // Prefer unredacted WifiInfo (wm.connectionInfo, then FLAG_INCLUDE_LOCATION_INFO callback, then capInfo).
-        val direct = extractHostWifi(wmInfo) ?: callbackHostWifi ?: extractHostWifi(capInfo)
+        val direct = callbackHostWifi ?: extractHostWifi(capInfo) ?: extractHostWifi(wmInfo)
         if (direct != null) return@runCatching direct
 
         val info = wmInfo ?: capInfo ?: return@runCatching null

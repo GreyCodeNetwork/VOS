@@ -227,8 +227,10 @@ void gnss_worker_loop() {
         }
         const bool active = g_gnss.running.load();
         if (active && !was_running) {
+            ALOGI("Sending NB_OP_GNSS_START");
             client.send(NB_CH_GNSS, NB_OP_GNSS_START, "{\"intervalMs\":1000}");
         } else if (!active && was_running) {
+            ALOGI("Sending NB_OP_GNSS_STOP");
             client.send(NB_CH_GNSS, NB_OP_GNSS_STOP, "{}");
         }
         was_running = active;
@@ -278,6 +280,7 @@ binder_status_t gnss_on_transact(AIBinder*, transaction_code_t code, const AParc
             return nestbox::aidl::write_ok(out);
         }
         case TX_CLOSE: {
+            ALOGI("IGnss::close");
             g_gnss.running = false;
             emit_status(4); // STATUS_ENGINE_OFF
             std::lock_guard<std::mutex> lock(g_gnss.cb_mu);
@@ -288,11 +291,13 @@ binder_status_t gnss_on_transact(AIBinder*, transaction_code_t code, const AParc
             return nestbox::aidl::write_ok(out);
         }
         case TX_START: {
+            ALOGI("IGnss::start");
             g_gnss.running = true;
             std::thread([] { emit_status(1); /* STATUS_SESSION_BEGIN */ }).detach();
             return nestbox::aidl::write_ok(out);
         }
         case TX_STOP: {
+            ALOGI("IGnss::stop");
             g_gnss.running = false;
             std::thread([] { emit_status(2); /* STATUS_SESSION_END */ }).detach();
             return nestbox::aidl::write_ok(out);

@@ -488,8 +488,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun applySpoof(id: String) {
         val p = spoofDraft.value
         val hw = hwDraft.value
-        val place = Catalog.place(p.place)
-        val profile = p.copy(lat = place.lat, lng = place.lng)
+        val catalogPlace = Catalog.places.firstOrNull { it.name == p.place }
+        val profile = if (catalogPlace != null) {
+            p.copy(lat = catalogPlace.lat, lng = catalogPlace.lng)
+        } else {
+            p
+        }
         repo.update(id) { it.copy(spoof = profile, hardware = hw) }
         requestMissingHwPermissions(hw)
         showToast("Profile applied · reopen apps to refresh")

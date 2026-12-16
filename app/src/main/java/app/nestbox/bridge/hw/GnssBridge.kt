@@ -33,6 +33,7 @@ class GnssBridge(private val context: Context) {
     @Volatile
     private var lastHostLocation: Location? = null
 
+    @Synchronized
     fun startHostUpdates() {
         if (thread != null) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) !=
@@ -73,6 +74,9 @@ class GnssBridge(private val context: Context) {
 
     fun hostCoordinates(): Pair<Double, Double>? = lastHostLocation?.let { it.latitude to it.longitude }
 
+    fun isHostPollingActive(): Boolean = listener != null
+
+    @Synchronized
     fun stop() {
         val l = listener
         listener = null
@@ -81,6 +85,7 @@ class GnssBridge(private val context: Context) {
         }
         thread?.quitSafely()
         thread = null
+        lastHostLocation = null
     }
 
     fun fixJson(spoof: SpoofProfile, hw: HardwareProfile): String {
