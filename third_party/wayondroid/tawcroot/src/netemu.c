@@ -761,7 +761,7 @@ static int wifi_file_load(struct ne_wifi_file *wf)
 {
 	TAWCROOT_PATH_SCRATCH_AUTO(s);
 	char *path = s->buf[0];
-	if (store_file(path, "/nestbox-wifi.dat") < 0) return 0;
+	if (store_file(path, "/vos-wifi.dat") < 0) return 0;
 	long fd = tawc_openat(AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
 	if (fd < 0) return 0;
 	long n = tawc_read((int)fd, wf, sizeof *wf);
@@ -780,11 +780,11 @@ static void wifi_default_fill(struct ne_wifi_file *wf)
 	wf->ap_count = 1;
 	static const uint8_t def_bssid[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x10 };
 	memcpy(wf->aps[0].bssid, def_bssid, 6);
-	wf->aps[0].ssid_len = 12;
+	wf->aps[0].ssid_len = 8;
 	wf->aps[0].flags = NE_WIFI_FLAG_CONNECTED;
 	wf->aps[0].freq_mhz = 5180;
 	wf->aps[0].rssi_dbm = -48;
-	memcpy(wf->aps[0].ssid, "NestBox-WiFi", 12);
+	memcpy(wf->aps[0].ssid, "VOS-WiFi", 8);
 }
 
 static void emit_mlme_connect(struct ne_state *s, const uint8_t *bssid)

@@ -1,11 +1,11 @@
 cc_binary {
-    name: "android.hardware.camera.provider-service.nestbox",
+    name: "android.hardware.camera.provider-service.vos",
     relative_install_path: "hw",
     vendor: true,
-    init_rc: ["android.hardware.camera.provider-service.nestbox.rc"],
-    vintf_fragments: ["android.hardware.camera.provider-service.nestbox.xml"],
+    init_rc: ["android.hardware.camera.provider-service.vos.rc"],
+    vintf_fragments: ["android.hardware.camera.provider-service.vos.xml"],
     srcs: [
-        "nestbox_camera_hal.cpp",
+        "vos_camera_hal.cpp",
         "../common/nb_hw_client.cpp",
     ],
     local_include_dirs: ["../../protocol"],

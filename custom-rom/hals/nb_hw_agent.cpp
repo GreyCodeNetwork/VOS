@@ -1,13 +1,13 @@
 /*
- * nestbox-hwd: Unified Guest Hardware Bridge Daemon
+ * vos-hwd: Unified Guest Hardware Bridge Daemon
  *
- * Runs inside the guest container (started by init.nestbox-hals.rc) and connects to
- * NestBox's HwBridgeServer over the host-guest socket (ro.nestbox.hw_socket).
+ * Runs inside the guest container (started by init.vos-hals.rc) and connects to
+ * VOS's HwBridgeServer over the host-guest socket (ro.vos.hw_socket).
  *
  * Responsibilities in Hybrid Overlay mode (on existing Waydroid .vrom) and Custom ROM mode:
- * - Syncs SIM/carrier/IMEI/IMSI/signal state from NB_CH_SIM into guest properties & /run/nestbox/sim.json
- * - Syncs Wi-Fi connection/scan state from NB_CH_WIFI into /run/nestbox/wifi.json
- * - Syncs GNSS fix/NMEA snapshots from NB_CH_GNSS into /run/nestbox/gnss.json
+ * - Syncs SIM/carrier/IMEI/IMSI/signal state from NB_CH_SIM into guest properties & /run/vos/sim.json
+ * - Syncs Wi-Fi connection/scan state from NB_CH_WIFI into /run/vos/wifi.json
+ * - Syncs GNSS fix/NMEA snapshots from NB_CH_GNSS into /run/vos/gnss.json
  * - Syncs sensor/clipboard updates from NB_CH_SENSORS & NB_CH_SYSTEM
  */
 
@@ -32,9 +32,9 @@ volatile sig_atomic_t g_stop = 0;
 void on_signal(int) { g_stop = 1; }
 
 void write_state_file(const char* name, const std::string& content) {
-    mkdir("/run/user/1000/nestbox", 0755);
-    const std::string tmp = std::string("/run/user/1000/nestbox/") + name + ".tmp";
-    const std::string dst = std::string("/run/user/1000/nestbox/") + name;
+    mkdir("/run/user/1000/vos", 0755);
+    const std::string tmp = std::string("/run/user/1000/vos/") + name + ".tmp";
+    const std::string dst = std::string("/run/user/1000/vos/") + name;
     const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return;
     size_t off = 0;
@@ -58,14 +58,14 @@ void set_prop(const char* key, const std::string& value) {
 
 void apply_sim_json(const std::string& json) {
     write_state_file("sim.json", json);
-    const std::string state = nestbox::json::str(json, "state");
+    const std::string state = vos::json::str(json, "state");
     if (state == "READY") {
-        const std::string mcc = nestbox::json::str(json, "mcc");
-        const std::string mnc = nestbox::json::str(json, "mnc");
+        const std::string mcc = vos::json::str(json, "mcc");
+        const std::string mnc = vos::json::str(json, "mnc");
         const std::string numeric = mcc + mnc;
-        const std::string carrier = nestbox::json::str(json, "carrier");
-        const std::string country = nestbox::json::str(json, "country");
-        const std::string net = nestbox::json::str(json, "networkType");
+        const std::string carrier = vos::json::str(json, "carrier");
+        const std::string country = vos::json::str(json, "country");
+        const std::string net = vos::json::str(json, "networkType");
         set_prop("gsm.sim.state", "READY");
         set_prop("gsm.sim.operator.numeric", numeric);
         set_prop("gsm.operator.numeric", numeric);
@@ -80,7 +80,7 @@ void apply_sim_json(const std::string& json) {
     }
 }
 
-void dispatch_frame(const nestbox::hw::Frame& f) {
+void dispatch_frame(const vos::hw::Frame& f) {
     const std::string body(f.payload.begin(), f.payload.end());
     switch (f.hdr.channel) {
     case NB_CH_SIM:
@@ -108,12 +108,12 @@ int main(int argc, char** argv) {
     signal(SIGINT, on_signal);
 
     if (argc > 1 && std::strcmp(argv[1], "--oneshot") == 0) {
-        nestbox::hw::Client c;
+        vos::hw::Client c;
         if (!c.connect("agent")) {
-            fprintf(stderr, "nestbox-hwd: failed to connect to host bridge\n");
+            fprintf(stderr, "vos-hwd: failed to connect to host bridge\n");
             return 1;
         }
-        nestbox::hw::Frame reply;
+        vos::hw::Frame reply;
         if (c.request(NB_CH_SIM, NB_OP_SIM_GET_STATE, "{}", reply)) {
             printf("SIM: %.*s\n", (int)reply.payload.size(), reply.payload.data());
         }
@@ -127,27 +127,27 @@ int main(int argc, char** argv) {
     }
 
     while (!g_stop) {
-        nestbox::hw::Client client;
+        vos::hw::Client client;
         if (!client.connect("agent")) {
             sleep(2);
             continue;
         }
-        fprintf(stderr, "nestbox-hwd: connected to host hardware bridge\n");
+        fprintf(stderr, "vos-hwd: connected to host hardware bridge\n");
 
-        nestbox::hw::Frame reply;
+        vos::hw::Frame reply;
         if (client.request(NB_CH_SYSTEM, NB_OP_SYS_CONFIG, "{}", reply)) dispatch_frame(reply);
         if (client.request(NB_CH_SIM, NB_OP_SIM_GET_STATE, "{}", reply)) dispatch_frame(reply);
         if (client.request(NB_CH_WIFI, NB_OP_WIFI_GET_STATE, "{}", reply)) dispatch_frame(reply);
 
         while (!g_stop) {
-            nestbox::hw::Frame msg;
+            vos::hw::Frame msg;
             if (!client.recv(msg, 5000)) {
                 if (!client.send(NB_CH_SYSTEM, NB_OP_SYS_PING, "{}")) break;
                 continue;
             }
             dispatch_frame(msg);
         }
-        fprintf(stderr, "nestbox-hwd: disconnected, retrying...\n");
+        fprintf(stderr, "vos-hwd: disconnected, retrying...\n");
         sleep(1);
     }
     return 0;

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Wayondroid's rootless helper (GPL-3.0) for arm64 with NestBox's patch and stages it as
+# Builds Wayondroid's rootless helper (GPL-3.0) for arm64 with VOS's patch and stages it as
 # app/src/main/jniLibs/arm64-v8a/libvine_helper.so. Same CMake settings as Wayondroid's debug build.
 #
 # Usage: scripts/build_helper.sh <wayondroid-a45f80b-source> <android-sdk-dir>

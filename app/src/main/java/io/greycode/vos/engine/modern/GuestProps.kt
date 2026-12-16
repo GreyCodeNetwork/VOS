@@ -1,0 +1,220 @@
+package io.greycode.vos.engine.modern
+
+import android.system.Os
+import io.greycode.vos.bridge.SharedFolder
+import io.greycode.vos.bridge.Spoof
+import io.greycode.vos.vm.VmConfig
+import java.io.File
+
+/**
+ * VOS's own system properties for a Modern (Android 13) guest, kept in a marked block at the
+ * end of the guest's /product/etc/build.prop. The product partition loads last and Wayondroid's
+ * prep step does not rewrite it, so the block survives boots and wins over earlier values.
+ */
+object GuestProps {
+    private const val BEGIN = "# vos-begin"
+    private const val END = "# vos-end"
+
+    /** Android Go mode plus smaller app heaps and lighter app compilation. */
+    private val LOW_MEMORY = listOf(
+        "ro.config.low_ram=true",
+        "dalvik.vm.heapstartsize=4m",
+        "dalvik.vm.heapgrowthlimit=128m",
+        "dalvik.vm.heapsize=256m",
+        "dalvik.vm.heapminfree=512k",
+        "dalvik.vm.heapmaxfree=8m",
+        "dalvik.vm.dex2oat-threads=2",
+        "dalvik.vm.boot-dex2oat-threads=2",
+        "dalvik.vm.dex2oat-Xmx=256m",
+        "ro.config.max_starting_bg=2",
+    )
+
+    /** Full-RAM mode for 12+ GB devices: disables low_ram throttling and restores ART compiler threads. */
+    private val FULL_MEMORY = listOf(
+        "ro.config.low_ram=false",
+        "dalvik.vm.dex2oat-threads=4",
+        "dalvik.vm.boot-dex2oat-threads=4",
+        "dalvik.vm.dex2oat-Xmx=512m",
+    )
+
+    /** Run in the guest once it has booted (ActivityManager reads these live). */
+    val RUNTIME_COMMANDS = listOf(
+        listOf("device_config", "put", "activity_manager", "max_cached_processes", "8"),
+        listOf("device_config", "put", "activity_manager", "max_phantom_processes", "2147483647"),
+    )
+
+    /** Restores normal cached-process capacity when Low memory mode is off. */
+    val FULL_RUNTIME_COMMANDS = listOf(
+        listOf("device_config", "put", "activity_manager", "max_cached_processes", "32"),
+        listOf("device_config", "put", "activity_manager", "max_phantom_processes", "2147483647"),
+    )
+
+    fun release(sdk: Int) = when (sdk) { 29 -> "10"; 30 -> "11"; 31, 32 -> "12"; else -> "13" }
+
+    /**
+     * The machine's overlay, applied before every boot (the first one included) by VOS's build
+     * of the rootless helper (scripts/patch_helper.py):
+     * - vos.prop: system properties (low memory mode, the ROM's tuning, spoofing)
+     * - vos.remove: guest paths to delete (bloat apps; su when root is off)
+     * - vos.files/: files copied into the guest with their modes (su, nb-runas)
+     * - vos.shared: the phone folder mounted at the guest's /sdcard/Host
+     */
+    fun writeOverlay(
+        guest: File, rom: io.greycode.vos.vm.Catalog.Rom, lowMemory: Boolean, vm: VmConfig, libDir: String,
+        assets: android.content.res.AssetManager, skiaVulkan: Boolean = false, hostSim: Spoof.SimInfo? = null,
+        adbPort: Int = 5556, adbPublicKeyLine: String? = null,
+    ) {
+        guest.mkdirs()
+        val extra = if (skiaVulkan) listOf("debug.hwui.renderer=skiavk") else emptyList()
+        val hwProps = listOf(
+            "ro.vos.vm_id=${vm.id}",
+            "ro.vos.hw_socket=vos-hw-${vm.id}",
+            "ro.vos.adb_port=$adbPort",
+            "service.adb.tcp.port=$adbPort",
+            "persist.adb.tcp.port=$adbPort",
+            "ro.adb.secure=0",
+            "persist.sys.usb.config=adb",
+            "ro.radio.noril=no",
+            "ro.boot.qemu.wifi=1",
+            "telephony.lteOnGsmDevice=1",
+            "media.settings.xml=/system/etc/media_profiles.xml",
+            "debug.stagefright.c2inputsurface=-1",
+            "ro.setupwizard.rotation_locked=false",
+            "persist.vos.sim.mode=${vm.hardware.simMode}",
+            "persist.vos.camera.mode=${vm.hardware.cameraMode}",
+            "persist.vos.wifi.mode=${vm.hardware.wifiMode}",
+            "persist.vos.ethernet.enabled=${vm.hardware.ethernetEnabled}",
+            "persist.vos.location.mode=${vm.hardware.locationMode}",
+            "persist.vos.sensors.mode=${vm.hardware.sensorMode}",
+        )
+        val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + hwProps + extra
+        File(guest, "vos.prop").writeText(props.joinToString(NL, postfix = NL))
+        val remove = rom.remove +
+            "/system/product/overlay/VosConnectivityOverlay.apk" +
+            (if (vm.root) emptyList() else listOf(SU))
+        File(guest, "vos.remove").writeText(remove.joinToString(NL, postfix = NL))
+        // Left by the removed Android 10 port
+        File(guest, "vos.compat-q").delete()
+
+        val files = File(guest, "vos.files")
+        files.deleteRecursively()
+        // assets/guest/common/ holds shared hardware bridge daemons; assets/guest/<rom id>/ can override them
+        if (assets.list("guest/common").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/common", files)
+        if (assets.list("guest/${rom.id}").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/${rom.id}", files)
+        ensureSimApn(File(files, "system/etc/apns-conf.xml"), Spoof.resolvedSim(vm.spoof, hostSim))
+        stageGuestAdbFiles(files, adbPort, adbPublicKeyLine)
+        // Force TelephonyProvider.onCreate() to verify apns-conf.xml checksum against telephony.db on boot.
+        File(guest, "rootless/data/user_de/0/com.android.providers.telephony/shared_prefs/build-id.xml").delete()
+        val nbsu = File(libDir, "libnbsu.so")
+        if (nbsu.isFile) {
+            // nb-runas lets VOS's own root commands run as another user (location as shell).
+            install(nbsu, File(files, "system/bin/nb-runas"), 0b111_101_101)          // 0755
+            // tawcroot honours the setuid bit: su makes its caller root inside the guest only.
+            if (vm.root) install(nbsu, File(files, SU.removePrefix("/")), 0b100_111_101_101) // 04755
+        }
+
+        val shared = File(guest, "vos.shared")
+        if (vm.shared) {
+            val host = SharedFolder.hostDir()
+            if (host.isDirectory || host.mkdirs()) shared.writeText(host.absolutePath + NL) else shared.delete()
+        } else shared.delete()
+    }
+
+    private fun stageGuestAdbFiles(files: File, adbPort: Int, adbPublicKeyLine: String?) {
+        val initDir = File(files, "system/product/etc/init").apply { mkdirs() }
+        val keySetup = if (!adbPublicKeyLine.isNullOrBlank()) {
+            val keysFile = File(files, "system/product/etc/vos_adb_keys").apply {
+                parentFile?.mkdirs()
+                writeText(adbPublicKeyLine)
+            }
+            Os.chmod(keysFile.path, 0b110_100_100)
+            "    copy /system/product/etc/vos_adb_keys /data/misc/adb/adb_keys\n" +
+                "    chmod 0644 /data/misc/adb/adb_keys\n"
+        } else {
+            ""
+        }
+        val rcFile = File(initDir, "vos-adb.rc")
+        rcFile.writeText(
+            "# VOS guest ADB over TCP (port $adbPort)\n" +
+                "on post-fs-data\n" +
+                "    mkdir /data/misc/adb 0775 system shell\n" +
+                keySetup +
+                "\n" +
+                "on property:sys.boot_completed=1\n" +
+                "    setprop persist.adb.tcp.port $adbPort\n" +
+                "    setprop service.adb.tcp.port $adbPort\n" +
+                "    setprop sys.usb.config adb\n" +
+                "    restart adbd\n" +
+                "    exec_background - system system -- /system/bin/cmd window fixed-to-user-rotation disabled\n",
+        )
+        Os.chmod(rcFile.path, 0b110_100_100)
+    }
+
+    private const val SU = "/system/xbin/su"
+    private const val NL = "\n"
+
+    /** Copies an asset folder into [dst]; files under a bin/ folder get 0755, others 0644. */
+    private fun copyAssetTree(assets: android.content.res.AssetManager, path: String, dst: File) {
+        val children = assets.list(path).orEmpty()
+        if (children.isEmpty()) {
+            dst.parentFile?.mkdirs()
+            assets.open(path).use { i -> dst.outputStream().use { i.copyTo(it) } }
+            Os.chmod(dst.path, if ("/bin/" in path) 0b111_101_101 else 0b110_100_100)
+            return
+        }
+        for (c in children) copyAssetTree(assets, "$path/$c", File(dst, c))
+    }
+
+    /** Ensures the staged apns-conf.xml always contains an active default APN for [sim]. */
+    private fun ensureSimApn(file: File, sim: Spoof.SimInfo?) {
+        if (sim == null || !file.isFile) return
+        val xml = file.readText()
+        if (xml.contains("""mcc="${sim.mcc}"""") && xml.contains("""mnc="${sim.mnc}"""")) return
+        val carrierEsc = sim.carrier.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
+        val entry = """    <apn carrier="$carrierEsc" mcc="${sim.mcc}" mnc="${sim.mnc}" apn="internet" type="default,supl,mms,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />"""
+        val updated = xml.replace("</apns>", "$entry\n</apns>")
+        file.writeText(updated)
+        Os.chmod(file.path, 0b110_100_100)
+    }
+
+    private fun install(src: File, dst: File, mode: Int) {
+        dst.parentFile?.mkdirs()
+        src.copyTo(dst, overwrite = true)
+        Os.chmod(dst.path, mode)
+    }
+
+    /** Writes or removes the block. Returns false when the rootfs is not extracted yet. */
+    fun apply(rootfs: File, lowMemory: Boolean): Boolean {
+        if (!File(rootfs, "system/bin/init").exists()) return false
+        val prop = resolve(rootfs, "/product/etc/build.prop") ?: return false
+        val old = if (prop.isFile) prop.readText() else ""
+        val kept = old.replace(Regex("(?s)\\n?$BEGIN.*?$END\\n?"), "\n").trimEnd()
+        val lines = if (lowMemory) LOW_MEMORY else FULL_MEMORY
+        val block = "\n$BEGIN\n" + lines.joinToString("\n") + "\n$END\n"
+        val text = kept + block
+        if (text != old) {
+            prop.parentFile?.mkdirs()
+            prop.writeText(text)
+        }
+        return true
+    }
+
+    /** Resolves a guest path inside [rootfs], following guest symlinks (e.g. /product → /system/product). */
+    private fun resolve(rootfs: File, guestPath: String, depth: Int = 0): File? {
+        if (depth > 8) return null
+        var cur = rootfs
+        val parts = guestPath.trim('/').split('/')
+        for ((i, part) in parts.withIndex()) {
+            val next = File(cur, part)
+            val target = runCatching { Os.readlink(next.path) }.getOrNull()
+            if (target != null) {
+                val rest = parts.drop(i + 1).joinToString("/")
+                val guestTarget = if (target.startsWith("/")) target
+                else "/" + cur.relativeTo(rootfs).path.replace('\\', '/') + "/" + target
+                return resolve(rootfs, "$guestTarget/$rest".replace("//", "/"), depth + 1)
+            }
+            cur = next
+        }
+        return cur
+    }
+}

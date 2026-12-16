@@ -1,6 +1,6 @@
 # Android 12 engine (plan)
 
-Goal: an Android 12 machine that boots reliably and feels like VMOS / VM Master, using NestBox's
+Goal: an Android 12 machine that boots reliably and feels like VMOS / VM Master, using VOS's
 rootless engine (no root on the phone).
 
 ## Why a ROM of our own
@@ -9,7 +9,7 @@ VM Master is fast because it runs its own Android builds, made for running insid
 container patches, the phone's GPU, and a light system. Nobody publishes such a build for
 Android 12 on arm64 (Waydroid made images for Android 10, 11 and 13 only), and generic system
 images (GSIs) are phone builds that fail in a container one check at a time (see the removed
-Pixel Experience port). So NestBox builds its own: **LineageOS 19.1 (Android 12L), as a
+Pixel Experience port). So VOS builds its own: **LineageOS 19.1 (Android 12L), as a
 Waydroid-style container ROM**, packed as a `.vrom` the app already boots.
 
 ## Phases
@@ -23,7 +23,7 @@ Waydroid-style container ROM**, packed as a `.vrom` the app already boots.
    - Waydroid's framework and system patches (`vendor/waydroid/waydroid-patches`), rebased on 19.1
    Target: `lineage_waydroid_arm64_only-userdebug` (64-bit only, like these phones).
 3. **First boot, software graphics.** Build `system.img` + `vendor.img`, pack them as a `.vrom`
-   (zip with `manifest.json`, the images and their SHA-256), import it in NestBox. Fix boot
+   (zip with `manifest.json`, the images and their SHA-256), import it in VOS. Fix boot
    blockers in the ROM itself (init, SELinux, storage), not in the engine.
 4. **GPU.** Build ANGLE (`external/angle`) into the system and use Wayondroid's gfxstream Vulkan
    driver and gralloc, the same path that gives Android 13 hardware graphics here.

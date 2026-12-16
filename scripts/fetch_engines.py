@@ -3,7 +3,7 @@
 
 Engine = Wayondroid (github.com/yoro1836/wayondroid, GPL-3.0; tawcroot is MIT).
 
-libtawcroot.so and libvine_helper.so are NOT taken from the APK: NestBox builds them from
+libtawcroot.so and libvine_helper.so are NOT taken from the APK: VOS builds them from
 Wayondroid's source with its own patches (scripts/build_tawcroot.sh, scripts/build_helper.sh).
 
 Usage:  python -I scripts/fetch_engines.py [download-dir]
@@ -24,7 +24,7 @@ WAYONDROID = (
     "785ad82a1b135e7b85419c17b5098337a1f339847d8a837749d03474bda7207e",
 )
 
-# Wayondroid libraries Nestbox needs (its AndroidX helpers come from Nestbox's own dependencies).
+# Wayondroid libraries VOS needs (its AndroidX helpers come from VOS's own dependencies).
 WAYONDROID_LIBS = [
     "libbinderd.so", "libc++_shared.so", "libgfxstream_backend.so",
     "libvine_gralloc.so", "libvine_hal_service.so", "libvine_kumquat.so",

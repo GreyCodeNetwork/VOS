@@ -1,6 +1,6 @@
 /*
  * Minimal zero-dependency Baseline JPEG encoder (YCbCr 4:2:0) for NV21 frames.
- * Used by nestbox-camera to populate HAL_PIXEL_FORMAT_BLOB still capture buffers.
+ * Used by vos-camera to populate HAL_PIXEL_FORMAT_BLOB still capture buffers.
  */
 #pragma once
 
@@ -11,7 +11,7 @@
 #include <cstring>
 #include <vector>
 
-namespace nestbox::cam {
+namespace vos::cam {
 
 namespace detail {
 
@@ -382,4 +382,4 @@ inline bool encode_nv21_to_jpeg(const uint8_t* nv21, int fw, int fh,
     return true;
 }
 
-} // namespace nestbox::cam
+} // namespace vos::cam

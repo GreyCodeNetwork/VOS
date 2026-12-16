@@ -432,7 +432,7 @@ static long hide_host_pids(char *buf, long n)
 }
 
 
-/* Nestbox: entries of the caller's OWN fd directory that fstat cannot
+/* VOS: entries of the caller's OWN fd directory that fstat cannot
  * reach are dropped from the listing. HyperOS 3 shows every guest a
  * phantom fd 4 that fstat and readlink both reject; zygote's fd table
  * check aborts on it ("Unable to stat 4") before system_server forks.

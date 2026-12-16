@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds NestBox's standalone NDK guest daemons (nestbox-hwd + nestbox-rild) and
+# Builds VOS's standalone NDK guest daemons (vos-hwd + vos-rild) and
 # static RRO framework overlay APK, and stages everything into app/src/main/assets/guest/common/.
 #
 # Usage: bash custom-rom/build_hals.sh [android-sdk-dir]
@@ -21,45 +21,45 @@ mkdir -p "$OUT"
 CXX_FLAGS=(-std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -I"$HERE/protocol" -I"$HERE/hals/common" -Wl,-z,max-page-size=16384)
 
 "$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
-    -o "$OUT/nestbox-hwd" \
+    -o "$OUT/vos-hwd" \
     "$HERE/hals/nb_hw_agent.cpp" \
     "$HERE/hals/common/nb_hw_client.cpp"
-"$BIN/llvm-strip" "$OUT/nestbox-hwd"
+"$BIN/llvm-strip" "$OUT/vos-hwd"
 
 "$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
-    -o "$OUT/nestbox-rild" \
-    "$HERE/hals/ril/nestbox_rild_legacy.cpp" \
+    -o "$OUT/vos-rild" \
+    "$HERE/hals/ril/vos_rild_legacy.cpp" \
     "$HERE/hals/common/nb_hw_client.cpp" \
     -ldl -pthread
-"$BIN/llvm-strip" "$OUT/nestbox-rild"
+"$BIN/llvm-strip" "$OUT/vos-rild"
 
 "$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
-    -o "$OUT/nestbox-gnss" \
-    "$HERE/hals/gnss/nestbox_gnss_ndk.cpp" \
+    -o "$OUT/vos-gnss" \
+    "$HERE/hals/gnss/vos_gnss_ndk.cpp" \
     "$HERE/hals/common/nb_hw_client.cpp" \
     -lbinder_ndk -ldl -llog -pthread
-"$BIN/llvm-strip" "$OUT/nestbox-gnss"
+"$BIN/llvm-strip" "$OUT/vos-gnss"
 
 "$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
-    -o "$OUT/nestbox-sensors" \
-    "$HERE/hals/sensors/nestbox_sensors_ndk.cpp" \
+    -o "$OUT/vos-sensors" \
+    "$HERE/hals/sensors/vos_sensors_ndk.cpp" \
     "$HERE/hals/common/nb_hw_client.cpp" \
     -lbinder_ndk -ldl -llog -pthread
-"$BIN/llvm-strip" "$OUT/nestbox-sensors"
+"$BIN/llvm-strip" "$OUT/vos-sensors"
 
 "$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
-    -o "$OUT/nestbox-camera" \
-    "$HERE/hals/camera/nestbox_camera_ndk.cpp" \
+    -o "$OUT/vos-camera" \
+    "$HERE/hals/camera/vos_camera_ndk.cpp" \
     "$HERE/hals/common/nb_hw_client.cpp" \
     -lbinder_ndk -ldl -llog -pthread
-"$BIN/llvm-strip" "$OUT/nestbox-camera"
+"$BIN/llvm-strip" "$OUT/vos-camera"
 
 "$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
-    -o "$OUT/nestbox-supplicant" \
-    "$HERE/hals/wifi/nestbox_supplicant_ndk.cpp" \
+    -o "$OUT/vos-supplicant" \
+    "$HERE/hals/wifi/vos_supplicant_ndk.cpp" \
     "$HERE/hals/common/nb_hw_client.cpp" \
     -lbinder_ndk -ldl -llog -pthread
-"$BIN/llvm-strip" "$OUT/nestbox-supplicant"
+"$BIN/llvm-strip" "$OUT/vos-supplicant"
 
 # Build static RRO overlay APK (sets config_num_physical_slots=1, config_voice_capable=true, etc.)
 RRO_OUT="$OUT/rro"
@@ -74,45 +74,67 @@ mkdir -p "$RRO_OUT"
 "$BT/zipalign" -f 4 "$RRO_OUT/unsigned.apk" "$RRO_OUT/aligned.apk"
 KS="$ROOT/third_party/wayondroid/app/ci-debug.keystore"
 if [ -f "$KS" ]; then
-    "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --out "$OUT/NestboxFrameworkOverlay.apk" "$RRO_OUT/aligned.apk"
+    "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --out "$OUT/VosFrameworkOverlay.apk" "$RRO_OUT/aligned.apk"
 else
-    cp "$RRO_OUT/aligned.apk" "$OUT/NestboxFrameworkOverlay.apk"
+    cp "$RRO_OUT/aligned.apk" "$OUT/VosFrameworkOverlay.apk"
 fi
 
+# Build guest clipboard daemon JAR (vos-clip.jar)
+JAVAC="$(command -v javac || true)"
+if [ -z "$JAVAC" ] && [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
+    JAVAC="$JAVA_HOME/bin/javac"
+fi
+if [ -z "$JAVAC" ]; then
+    for cand in /home/googa/sdk/jdk-*/bin/javac /home/googa/android-studio/jbr/bin/javac /usr/lib/jvm/*/bin/javac; do
+        if [ -x "$cand" ]; then
+            JAVAC="$cand"
+            break
+        fi
+    done
+fi
+[ -n "$JAVAC" ] || { echo "javac not found; install JDK or set JAVA_HOME" >&2; exit 1; }
+CLIP_OUT="$OUT/clip"
+rm -rf "$CLIP_OUT"
+mkdir -p "$CLIP_OUT/classes"
+"$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$CLIP_OUT/classes" "$HERE/hals/clip/VosClip.java"
+"$BT/d8" --min-api 33 --lib "$ANDROID_JAR" --output "$OUT/vos-clip.jar" $(find "$CLIP_OUT/classes" -name '*.class')
+
 STAGE="$ROOT/app/src/main/assets/guest/common"
-rm -f "$STAGE/system/product/overlay/NestboxConnectivityOverlay.apk"
+rm -f "$STAGE/system/product/overlay/VosConnectivityOverlay.apk"
 mkdir -p "$STAGE/vendor/bin" "$STAGE/vendor/etc/init" "$STAGE/vendor/etc/vintf/manifest" \
-         "$STAGE/vendor/etc/permissions" "$STAGE/system/product/overlay" "$STAGE/system/etc"
-cp "$OUT/nestbox-hwd" "$STAGE/vendor/bin/nestbox-hwd"
-cp "$OUT/nestbox-rild" "$STAGE/vendor/bin/nestbox-rild"
-cp "$OUT/nestbox-gnss" "$STAGE/vendor/bin/nestbox-gnss"
-cp "$OUT/nestbox-sensors" "$STAGE/vendor/bin/nestbox-sensors"
-cp "$OUT/nestbox-camera" "$STAGE/vendor/bin/nestbox-camera"
-cp "$OUT/nestbox-supplicant" "$STAGE/vendor/bin/nestbox-supplicant"
-cp "$OUT/NestboxFrameworkOverlay.apk" "$STAGE/system/product/overlay/NestboxFrameworkOverlay.apk"
+         "$STAGE/vendor/etc/permissions" "$STAGE/system/product/overlay" "$STAGE/system/framework" "$STAGE/system/etc"
+cp "$OUT/vos-hwd" "$STAGE/vendor/bin/vos-hwd"
+cp "$OUT/vos-rild" "$STAGE/vendor/bin/vos-rild"
+cp "$OUT/vos-gnss" "$STAGE/vendor/bin/vos-gnss"
+cp "$OUT/vos-sensors" "$STAGE/vendor/bin/vos-sensors"
+cp "$OUT/vos-camera" "$STAGE/vendor/bin/vos-camera"
+cp "$OUT/vos-supplicant" "$STAGE/vendor/bin/vos-supplicant"
+cp "$OUT/vos-clip.jar" "$STAGE/system/framework/vos-clip.jar"
+cp "$OUT/VosFrameworkOverlay.apk" "$STAGE/system/product/overlay/VosFrameworkOverlay.apk"
 cp "$HERE/overlay/system/etc/apns-conf.xml" "$STAGE/system/etc/apns-conf.xml"
 cp "$HERE/overlay/system/etc/media_profiles.xml" "$STAGE/system/etc/media_profiles.xml"
-cp "$HERE/overlay/vendor/etc/init/init.nestbox-hals.rc" "$STAGE/vendor/etc/init/init.nestbox-hals.rc"
+cp "$HERE/overlay/vendor/etc/init/init.vos-hals.rc" "$STAGE/vendor/etc/init/init.vos-hals.rc"
 cp "$HERE/overlay/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc" "$STAGE/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc"
-cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-ril.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-ril.xml"
-cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-gnss.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-gnss.xml"
-cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-sensors.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-sensors.xml"
-cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-camera.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-camera.xml"
-cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-wifi.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-wifi.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-ril.xml" "$STAGE/vendor/etc/vintf/manifest/vos-ril.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-gnss.xml" "$STAGE/vendor/etc/vintf/manifest/vos-gnss.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-sensors.xml" "$STAGE/vendor/etc/vintf/manifest/vos-sensors.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-camera.xml" "$STAGE/vendor/etc/vintf/manifest/vos-camera.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-wifi.xml" "$STAGE/vendor/etc/vintf/manifest/vos-wifi.xml"
 cp "$HERE/overlay/vendor/etc/permissions/android.hardware.telephony.gsm.xml" "$STAGE/vendor/etc/permissions/android.hardware.telephony.gsm.xml"
-chmod 755 "$STAGE/vendor/bin/nestbox-hwd" "$STAGE/vendor/bin/nestbox-rild" \
-          "$STAGE/vendor/bin/nestbox-gnss" "$STAGE/vendor/bin/nestbox-sensors" \
-          "$STAGE/vendor/bin/nestbox-camera" "$STAGE/vendor/bin/nestbox-supplicant"
-chmod 644 "$STAGE/system/product/overlay/NestboxFrameworkOverlay.apk" \
+chmod 755 "$STAGE/vendor/bin/vos-hwd" "$STAGE/vendor/bin/vos-rild" \
+          "$STAGE/vendor/bin/vos-gnss" "$STAGE/vendor/bin/vos-sensors" \
+          "$STAGE/vendor/bin/vos-camera" "$STAGE/vendor/bin/vos-supplicant"
+chmod 644 "$STAGE/system/product/overlay/VosFrameworkOverlay.apk" \
+          "$STAGE/system/framework/vos-clip.jar" \
           "$STAGE/system/etc/apns-conf.xml" \
           "$STAGE/system/etc/media_profiles.xml" \
-          "$STAGE/vendor/etc/init/init.nestbox-hals.rc" \
+          "$STAGE/vendor/etc/init/init.vos-hals.rc" \
           "$STAGE/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc" \
-          "$STAGE/vendor/etc/vintf/manifest/nestbox-ril.xml" \
-          "$STAGE/vendor/etc/vintf/manifest/nestbox-gnss.xml" \
-          "$STAGE/vendor/etc/vintf/manifest/nestbox-sensors.xml" \
-          "$STAGE/vendor/etc/vintf/manifest/nestbox-camera.xml" \
-          "$STAGE/vendor/etc/vintf/manifest/nestbox-wifi.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/vos-ril.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/vos-gnss.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/vos-sensors.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/vos-camera.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/vos-wifi.xml" \
           "$STAGE/vendor/etc/permissions/android.hardware.telephony.gsm.xml"
 
-echo "Built and staged all 6 guest HAL binaries + NestboxFrameworkOverlay.apk ($(stat -c %s "$STAGE/system/product/overlay/NestboxFrameworkOverlay.apk") bytes)"
+echo "Built and staged all 6 guest HAL binaries + vos-clip.jar + VosFrameworkOverlay.apk ($(stat -c %s "$STAGE/system/product/overlay/VosFrameworkOverlay.apk") bytes)"

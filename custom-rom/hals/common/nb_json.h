@@ -1,12 +1,12 @@
 #pragma once
 /*
- * Minimal zero-dependency JSON field extractors for NestBox guest HALs.
+ * Minimal zero-dependency JSON field extractors for VOS guest HALs.
  */
 
 #include <cstdlib>
 #include <string>
 
-namespace nestbox::json {
+namespace vos::json {
 
 inline std::string str(const std::string& json, const char* key, const std::string& def = {}) {
     const std::string needle = std::string("\"") + key + "\"";
@@ -60,4 +60,4 @@ inline bool boolean(const std::string& json, const char* key, bool def = false) 
     return def;
 }
 
-} // namespace nestbox::json
+} // namespace vos::json

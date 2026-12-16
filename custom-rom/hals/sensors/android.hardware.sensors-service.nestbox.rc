@@ -1,4 +1,0 @@
-service vendor.sensors-nestbox /vendor/bin/hw/android.hardware.sensors-service.nestbox
-    class hal
-    user system
-    group system

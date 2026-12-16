@@ -1,6 +1,6 @@
 #pragma once
 
-#include "nestbox_hw_proto.h"
+#include "vos_hw_proto.h"
 
 #include <atomic>
 #include <cstdint>
@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace nestbox::hw {
+namespace vos::hw {
 
 struct Frame {
     NbHwHeader hdr{};
@@ -24,9 +24,9 @@ struct Frame {
 };
 
 /**
- * Thread-safe Unix socket client connecting a guest HAL/daemon to NestBox's HwBridgeServer.
- * Resolves abstract socket name from system property "ro.nestbox.hw_socket" (or env NB_HW_SOCKET),
- * falling back to "/run/user/1000/nestbox-hw.sock".
+ * Thread-safe Unix socket client connecting a guest HAL/daemon to VOS's HwBridgeServer.
+ * Resolves abstract socket name from system property "ro.vos.hw_socket" (or env NB_HW_SOCKET),
+ * falling back to "/run/user/1000/vos-hw.sock".
  */
 class Client {
 public:
@@ -63,4 +63,4 @@ private:
     std::mutex recv_mu_;
 };
 
-} // namespace nestbox::hw
+} // namespace vos::hw

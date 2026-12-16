@@ -425,8 +425,8 @@ static size_t abstract_prefix(char *out, size_t cap)
 static long prefix_abstract(const struct tawc_sockaddr_un *in, long path_bytes,
 			    struct tawc_sockaddr_un *out, long *out_len)
 {
-	/* NestBox host hardware bridge sockets carry the per-VM id ("nestbox-hw-<vmId>"). */
-	if (path_bytes >= 12 && memcmp(in->sun_path + 1, "nestbox-hw-", 11) == 0)
+	/* VOS host hardware bridge sockets carry the per-VM id ("vos-hw-<vmId>"). */
+	if (path_bytes >= 8 && memcmp(in->sun_path + 1, "vos-hw-", 7) == 0)
 		return 0;
 	char pfx[32];
 	size_t pl = abstract_prefix(pfx, sizeof pfx);

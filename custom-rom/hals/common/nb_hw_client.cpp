@@ -9,7 +9,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-namespace nestbox::hw {
+namespace vos::hw {
 
 Frame::~Frame() {
     if (fd >= 0) close(fd);
@@ -92,13 +92,13 @@ static bool read_all(int fd, void* buf, size_t len, int* out_fd) {
 bool Client::connect(const std::string& role) {
     disconnect();
 
-    std::string target = get_prop("ro.nestbox.hw_socket");
+    std::string target = get_prop("ro.vos.hw_socket");
     if (target.empty()) {
         if (const char* env = std::getenv("NB_HW_SOCKET")) target = env;
     }
     if (target.empty()) {
-        const std::string vm_id = get_prop("ro.nestbox.vm_id");
-        if (!vm_id.empty()) target = "nestbox-hw-" + vm_id;
+        const std::string vm_id = get_prop("ro.vos.vm_id");
+        if (!vm_id.empty()) target = "vos-hw-" + vm_id;
     }
 
     const int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -115,7 +115,7 @@ bool Client::connect(const std::string& role) {
         std::memcpy(sa.sun_path + 1, target.data(), n);
         addr_len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + n);
     } else {
-        const std::string path = target.empty() ? "/run/user/1000/nestbox-hw.sock" : target;
+        const std::string path = target.empty() ? "/run/user/1000/vos-hw.sock" : target;
         if (path.size() >= sizeof(sa.sun_path)) {
             close(s);
             return false;
@@ -224,4 +224,4 @@ bool Client::request(uint16_t channel, uint16_t op, const std::string& json_payl
     }
 }
 
-} // namespace nestbox::hw
+} // namespace vos::hw

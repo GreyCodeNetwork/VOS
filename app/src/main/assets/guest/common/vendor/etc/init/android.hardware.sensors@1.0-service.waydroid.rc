@@ -1,4 +1,4 @@
-service vendor.sensors-hal-1-0 /vendor/bin/nestbox-sensors
+service vendor.sensors-hal-1-0 /vendor/bin/vos-sensors
     class hal
     user system
     group system inet

@@ -1,5 +1,5 @@
 {
-  "about": "Every system NestBox can download, with sizes and SHA-256. The app's copy is app/src/main/java/app/nestbox/vm/Catalog.kt. scripts/rom/mirror_roms.py copies the files to this repository's 'roms' release, which the app falls back to.",
+  "about": "Every system VOS can download, with sizes and SHA-256. The app's copy is app/src/main/java/io/greycode/vos/vm/Catalog.kt. scripts/rom/mirror_roms.py copies the files to this repository's 'roms' release, which the app falls back to.",
   "roms": [
     {
       "id": "a13gapps",

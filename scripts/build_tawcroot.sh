@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Wayondroid's tawcroot (MIT) for arm64 with Nestbox's patch and stages it as
+# Builds Wayondroid's tawcroot (MIT) for arm64 with VOS's patch and stages it as
 # app/src/main/jniLibs/arm64-v8a/libtawcroot.so. Same flags as Wayondroid's tawcroot/build.sh.
 #
 # Usage: scripts/build_tawcroot.sh <wayondroid-source-dir> <ndk-dir>

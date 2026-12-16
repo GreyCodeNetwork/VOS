@@ -1,0 +1,6 @@
+service vendor.camera-provider-vos /vendor/bin/hw/android.hardware.camera.provider-service.vos
+    class hal
+    user cameraserver
+    group audio camera input drmrpc inet
+    ioprio rt 4
+    capabilities SYS_NICE

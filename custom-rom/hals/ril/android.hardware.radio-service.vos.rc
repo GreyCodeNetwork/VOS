@@ -1,0 +1,5 @@
+service vendor.radio-vos /vendor/bin/hw/android.hardware.radio-service.vos
+    class hal
+    user radio
+    group radio cache inet misc audio log readproc wakelock
+    capabilities BLOCK_SUSPEND NET_ADMIN NET_RAW

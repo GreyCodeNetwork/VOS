@@ -1,4 +1,4 @@
-"""Nestbox patch for tawcroot (Wayondroid a45f80b): hide dead entries from a process's own fd listing.
+"""VOS patch for tawcroot (Wayondroid a45f80b): hide dead entries from a process's own fd listing.
 
 On HyperOS 3 (Redmi Note 14 Pro+) every guest process lists an fd 4 in /proc/self/fd that
 neither fstat nor readlink can reach. Zygote's FileDescriptorTable aborts on it
@@ -14,7 +14,7 @@ s = open(path, encoding="utf-8").read()
 
 if "nb_drop_dead_fds" not in s:
     helpers = r'''
-/* Nestbox: entries of the caller's OWN fd directory that fstat cannot
+/* VOS: entries of the caller's OWN fd directory that fstat cannot
  * reach are dropped from the listing. HyperOS 3 shows every guest a
  * phantom fd 4 that fstat and readlink both reject; zygote's fd table
  * check aborts on it ("Unable to stat 4") before system_server forks.

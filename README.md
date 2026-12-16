@@ -1,21 +1,21 @@
 <div align="center">
 
-<img src="docs/logo.svg" alt="NestBox logo" width="112" />
+<img src="docs/logo.svg" alt="VOS logo" width="112" />
 
-# NestBox
+# VOS
 
 ### A second Android inside your phone — no root, no PC
 
-[![Latest release](https://img.shields.io/github/v/release/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS?include_prereleases&label=release&color=4C8DFF)](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/releases)
-[![Downloads](https://img.shields.io/github/downloads/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/total?color=4C8DFF)](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/releases)
+[![Latest release](https://img.shields.io/github/v/release/GreyCodeNetwork/VOS?include_prereleases&label=release&color=4C8DFF)](https://github.com/GreyCodeNetwork/VOS/releases)
+[![Downloads](https://img.shields.io/github/downloads/GreyCodeNetwork/VOS/total?color=4C8DFF)](https://github.com/GreyCodeNetwork/VOS/releases)
 [![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white)](#-device-compatibility)
 [![Guest](https://img.shields.io/badge/guest-LineageOS%2020%20%C2%B7%20Android%2013-1f2f4d)](#-engine)
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS?style=flat&logo=github&color=ffb300)](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/stargazers)
+[![Stars](https://img.shields.io/github/stars/GreyCodeNetwork/VOS?style=flat&logo=github&color=ffb300)](https://github.com/GreyCodeNetwork/VOS/stargazers)
 
 </div>
 
-NestBox runs full virtual Android machines inside a normal app, in the style of VMOS. It boots
+VOS runs full virtual Android machines inside a normal app, in the style of VMOS. It boots
 **LineageOS 20 (Android 13) with Google apps** on the phone's own GPU, and is tuned to survive Xiaomi's HyperOS, which closes background apps aggressively.
 
 > [!WARNING]
@@ -30,7 +30,7 @@ NestBox runs full virtual Android machines inside a normal app, in the style of 
 - [Device compatibility](#-device-compatibility)
 - [Download and install](#-download-and-install)
 - [First-time setup](#-first-time-setup)
-- [Using NestBox](#-using-nestbox)
+- [Using VOS](#-using-vos)
 - [Build from source](#-build-from-source)
 - [FAQ and troubleshooting](#-faq-and-troubleshooting)
 - [Roadmap](#-roadmap)
@@ -48,11 +48,11 @@ NestBox runs full virtual Android machines inside a normal app, in the style of 
 - **Lifts Android's 32-process limit by itself** through in-app Wireless debugging pairing, no PC
 - **Low memory mode** — Android Go settings, smaller app heaps and fewer cached apps
 - **Presets** instead of sliders: Battery (pauses when minimized), Balanced, Performance
-- **Boot logs saved automatically** to `/sdcard/Nestbox/logs` when a machine fails to start
+- **Boot logs saved automatically** to `/sdcard/VOS/logs` when a machine fails to start
 - **Download or import** systems, and delete machines to free their storage
 - **Root inside the machine** (the phone stays unrooted): `su` for apps and shells
 - **Transfer** — copy installed phone apps (split APKs too) or any APK into a machine, and a
-  shared folder: phone `/sdcard/Nestbox` ↔ guest `/sdcard/Host`
+  shared folder: phone `/sdcard/VOS` ↔ guest `/sdcard/Host`
 - **Spoof** — region (time zone, language, carrier), device model, and location (Android 12+)
 
 ## 📸 Screenshots
@@ -98,10 +98,10 @@ NestBox runs full virtual Android machines inside a normal app, in the style of 
 
 ## ⬇️ Download and install
 
-1. Download `NestBox-<version>-debug.apk` from [Releases](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS/releases).
+1. Download `VOS-<version>-debug.apk` from [Releases](https://github.com/GreyCodeNetwork/VOS/releases).
 2. Open it on the phone and allow installing from your browser or file manager.
    On HyperOS, accept the security scan prompt.
-3. Open NestBox and follow the Xiaomi setup below.
+3. Open VOS and follow the Xiaomi setup below.
 
 The app id is `io.greycode.vos`. Debug builds are signed with a debug key, so updates install over each other.
 
@@ -113,16 +113,16 @@ The **Xiaomi setup** screen opens on first launch. Tap **Fix** on each row:
 |---|---|
 | Autostart | Turn it on in the screen that opens |
 | Battery: No restrictions | Choose *No restrictions* |
-| Lock in Recents | Open Recents, long-press the NestBox card, tap the lock |
+| Lock in Recents | Open Recents, long-press the VOS card, tap the lock |
 | Floating windows | Allow *Display pop-up windows* |
 | Background process limit | See below |
 
 **Background process limit.** Android stops apps that run more than 32 processes, and a guest runs
-60 or more. NestBox turns the limit off through Wireless debugging on the phone itself:
+60 or more. VOS turns the limit off through Wireless debugging on the phone itself:
 
 1. Connect to Wi-Fi and tap **Open Wireless debugging**.
 2. Turn Wireless debugging on and tap **Pair device with pairing code**.
-3. Type the 6-digit code into the **NestBox notification**.
+3. Type the 6-digit code into the **VOS notification**.
 
 > [!TIP]
 > If HyperOS refuses the change, turn on **USB debugging (Security settings)** in Developer options
@@ -130,11 +130,11 @@ The **Xiaomi setup** screen opens on first launch. Tap **Fix** on each row:
 
 Allow notifications and storage when asked; storage is only used for boot logs.
 
-## 🚀 Using NestBox
+## 🚀 Using VOS
 
 - **New machine** → system → preset and resolution → features → **Create and start**.
 - The first start downloads and unpacks the system. To skip the download, copy the `.vrom` to the
-  phone's **Download** or **Nestbox/roms** folder first; NestBox finds it by size and checksum.
+  phone's **Download** or **VOS/roms** folder first; VOS finds it by size and checksum.
   The first Android 13 boot takes several minutes while it compiles apps; later boots are much faster.
 - **Inside a machine:** the phone's back gesture goes to the guest. **Tap with three fingers** (or
   press Home) to minimize.
@@ -143,11 +143,11 @@ Allow notifications and storage when asked; storage is only used for boot logs.
 
 **Transfer** (machine card › Transfer, machine running):
 - **Apps:** **Copy** installs a phone app in the machine; **Install APK from storage** takes any APK.
-- **Files:** put files in the phone's `/sdcard/Nestbox`; the guest sees them in `/sdcard/Host`.
+- **Files:** put files in the phone's `/sdcard/VOS`; the guest sees them in `/sdcard/Host`.
   The folder is shared live.
 
 **Root:** turn on **Root** on the machine card, then restart the machine. Apps get root with
-`su`, inside the machine only (NestBox's own `su`, set-uid inside the rootless runtime).
+`su`, inside the machine only (VOS's own `su`, set-uid inside the rootless runtime).
 
 **Spoof** (machine card › Spoof › Apply to machine): region and location apply right away on a
 running machine; the device model and the language apply from its next start. Location needs
@@ -168,8 +168,8 @@ on (Settings › Engine; applies from the machine's second start). The RAM shown
 ### Steps
 
 ```sh
-git clone https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS.git nestbox
-cd nestbox
+git clone https://github.com/GreyCodeNetwork/VOS.git vos
+cd vos
 echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 
 # Optional: re-fetch prebuilt Wayondroid engine libraries (already checked into jniLibs)
@@ -192,7 +192,7 @@ The bundled engine `.so` binaries live in `app/src/main/jniLibs/arm64-v8a/` and 
 - `engine/ServiceEngine` — starts one `VmService` process per machine (`:vm1`…`:vm4`) and talks to it over a `Messenger`; a heartbeat file detects HyperOS kills
 - `engine/modern` — drives Wayondroid's rootless helper (`libvine_helper.so --rootless`) over its line protocol; the display comes from `libvine_runtime.so`
 - `adb/` — Wireless debugging pairing with [libadb-android](https://github.com/MuntashirAkon/libadb-android) to lift the process limit
-- `scripts/patch_helper.py` — the per-boot overlay (`nestbox.prop`, `nestbox.remove`, `nestbox.files/`) and the shared folder mount
+- `scripts/patch_helper.py` — the per-boot overlay (`vos.prop`, `vos.remove`, `vos.files/`) and the shared folder mount
 - `bridge/` — app installs, spoofing and the shared folder
 - `scripts/rom/` — copies the system downloads to this repository's `roms` release; see [roms/catalog.json](roms/catalog.json)
 - `scripts/patch_tawcroot.py` — the HyperOS fix: entries a process cannot `fstat` are hidden from its own `/proc/self/fd` listing (zygote aborted with "Unable to stat 4"); unpatched, the build is byte-identical to upstream
@@ -205,7 +205,7 @@ The bundled engine `.so` binaries live in `app/src/main/jniLibs/arm64-v8a/` and 
 <details>
 <summary><b>A machine fails to start</b></summary>
 
-NestBox saves a folder to `/sdcard/Nestbox/logs/<machine>-<time>/` (or
+VOS saves a folder to `/sdcard/VOS/logs/<machine>-<time>/` (or
 `Android/data/io.greycode.vos/files/logs` without storage permission) with the guest's logcat, crash
 reports, kernel log and engine logs. Open an issue and attach it.
 </details>
@@ -250,7 +250,7 @@ Apps that check Play Integrity or detect virtual environments will not run in an
 
 ## 🙏 Credits and license
 
-NestBox is licensed under the **[GNU GPL v3.0](LICENSE)** because it builds on Wayondroid.
+VOS is licensed under the **[GNU GPL v3.0](LICENSE)** because it builds on Wayondroid.
 
 - [Wayondroid](https://github.com/yoro1836/wayondroid) — GPL-3.0; its tawcroot runtime is MIT
 - [Waydroid](https://waydro.id) and [LineageOS](https://lineageos.org) — the Android 13 system images
@@ -258,5 +258,5 @@ NestBox is licensed under the **[GNU GPL v3.0](LICENSE)** because it builds on W
 - Fonts: Roboto Flex and JetBrains Mono (SIL Open Font License)
 
 > [!CAUTION]
-> NestBox is a personal project, not affiliated with Xiaomi, VMOS, Waydroid, LineageOS or Google.
+> VOS is a personal project, not affiliated with Xiaomi, VMOS, Waydroid, LineageOS or Google.
 > Spoofing features may break the terms of some games and services; use them responsibly.

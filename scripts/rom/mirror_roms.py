@@ -1,6 +1,6 @@
 """Copy every download in roms/catalog.json to the GitHub release "roms" of this repository.
 
-NestBox falls back to these copies when the original host (SourceForge, upstream GitHub) fails;
+VOS falls back to these copies when the original host (SourceForge, upstream GitHub) fails;
 the app checks the same SHA-256 either way. Files already uploaded are skipped.
 
   GITHUB_TOKEN=... python -I scripts/rom/mirror_roms.py            # all files
@@ -23,7 +23,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(os.path.dirname(HERE))
 CACHE = os.path.join(REPO_DIR, "build", "rom-cache")
-REPO = "rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS"
+REPO = "GreyCodeNetwork/VOS"
 TAG = "roms"
 API = "https://api.github.com/repos/" + REPO
 
@@ -57,7 +57,7 @@ def release(tok):
             raise
     return call("POST", API + "/releases", tok, {
         "tag_name": TAG, "target_commitish": "main", "name": "ROM mirror", "prerelease": True,
-        "body": "Copies of the system images NestBox downloads, used when the original host is down. "
+        "body": "Copies of the system images VOS downloads, used when the original host is down. "
                 "See roms/catalog.json for sources and SHA-256.",
     })
 

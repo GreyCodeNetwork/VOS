@@ -1,0 +1,4 @@
+service vendor.sensors-vos /vendor/bin/hw/android.hardware.sensors-service.vos
+    class hal
+    user system
+    group system

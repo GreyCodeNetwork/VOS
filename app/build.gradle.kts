@@ -6,13 +6,13 @@ plugins {
 }
 
 android {
-    namespace = "app.nestbox"
+    namespace = "io.greycode.vos"
     compileSdk = 35
 
     defaultConfig {
         applicationId = "io.greycode.vos"
         minSdk = 29
-        // 28: legacy storage for the shared folder (/sdcard/Nestbox) and boot logs, and the engine may
+        // 28: legacy storage for the shared folder (/sdcard/VOS) and boot logs, and the engine may
         // run guest programs from app storage, which Android blocks for apps targeting 29+.
         targetSdk = 28
         versionCode = 16

@@ -1,12 +1,12 @@
-# Handoff: Nestbox — Android-on-Android VM manager (Xiaomi-optimized)
+# Handoff: VOS — Android-on-Android VM manager (Xiaomi-optimized)
 
 ## Overview
-Nestbox is a personal-use Android app that runs full virtual Android machines inside a normal app on Xiaomi phones (MIUI / HyperOS), **without rooting the phone**. It is a VirtualBox-style manager on top of a **Twoyi-based rootless container engine**, with a feature set matching VMOS Pro (root inside the VM, LSPosed, floating window, floating ball, file/app transfer, GPS/region spoofing, snapshots, export/import) plus Xiaomi-specific stability work.
+VOS is a personal-use Android app that runs full virtual Android machines inside a normal app on Xiaomi phones (MIUI / HyperOS), **without rooting the phone**. It is a VirtualBox-style manager on top of a **Twoyi-based rootless container engine**, with a feature set matching VMOS Pro (root inside the VM, LSPosed, floating window, floating ball, file/app transfer, GPS/region spoofing, snapshots, export/import) plus Xiaomi-specific stability work.
 
 Target device: Redmi Note 14 Pro+ (Snapdragon 7s Gen 3 SM7635, Adreno 810, 12 GB, Android 16, HyperOS 3). Must also work on MediaTek Xiaomi devices.
 
 ## About the Design Files
-`Nestbox VM Manager v2.dc.html` is a **design reference built in HTML** — a clickable prototype showing intended look, flows and behavior. It is **not production code**. Recreate it natively in **Kotlin + Jetpack Compose (Material 3)**. Open the HTML in a browser to click through every screen (the `startScreen` prop switches between first-run setup and home).
+`VOS VM Manager v2.dc.html` is a **design reference built in HTML** — a clickable prototype showing intended look, flows and behavior. It is **not production code**. Recreate it natively in **Kotlin + Jetpack Compose (Material 3)**. Open the HTML in a browser to click through every screen (the `startScreen` prop switches between first-run setup and home).
 
 ## Fidelity
 **High-fidelity.** Colors, type, spacing, radii and copy are final. Recreate the UI closely with Compose; use Material 3 components restyled to the tokens below.
@@ -69,7 +69,7 @@ Build `FakeEngine` FIRST so the whole UI works before native code compiles.
 - Root: Magisk su in Geek ROM; toggle = enable/disable su daemon on next boot.
 - LSPosed: preinstalled in Geek ROM; toggle.
 - Spoof: write `persist.sys.timezone`, locale, `gsm.sim.operator.numeric`, `gsm.sim.operator.iso-country`, `ro.product.model/brand/manufacturer` into guest props before boot; location via a guest-side location provider reading coordinates the host app pushes over the bridge socket (joystick updates ~1 Hz).
-- Bridge: guest adbd on `127.0.0.1:5556`. Use it for APK install (`pm install`), clipboard (`cmd clipboard`/service), file push/pull. Shared folder: bind-mount `/sdcard/Nestbox` → guest `/sdcard/Host`.
+- Bridge: guest adbd on `127.0.0.1:5556`. Use it for APK install (`pm install`), clipboard (`cmd clipboard`/service), file push/pull. Shared folder: bind-mount `/sdcard/VOS` → guest `/sdcard/Host`.
 
 ### Build phases (do in order)
 1. Scaffold Compose app + FakeEngine + all screens from this design.
@@ -89,13 +89,13 @@ Build `FakeEngine` FIRST so the whole UI works before native code compiles.
 All screens: dark background `#111318`, horizontal padding 16 px (setup 20 px), vertical gap between sections 16–20 px. Cards `#1b1f27`, radius 20–24 px. List rows inside a card separated by 1 px `#252a33` top border, padding 13–14 px.
 
 ### 2.1 Xiaomi setup (first run, also from home "tune" icon)
-- Eyebrow `NESTBOX · XIAOMI SETUP` — JetBrains Mono 12 px, `#4C8DFF`, letter-spacing .08em.
+- Eyebrow `VOS · XIAOMI SETUP` — JetBrains Mono 12 px, `#4C8DFF`, letter-spacing .08em.
 - Title "Prepare this phone" 28/600. Body "HyperOS closes background apps aggressively. These settings keep virtual machines running." 14 px `#9a9da3`, lh 1.5.
 - 5 rows (icon 22 px `#9a9da3`, title 15/500, sub mono 11 px):
   1. memory · Container engine · "Supported · arm64 · HyperOS 3.0" (auto check)
   2. restart_alt · Autostart · "Security › Permissions › Autostart"
   3. battery_saver · Battery: No restrictions · "App info › Battery saver"
-  4. lock · Lock in Recents · "Long-press Nestbox card › Lock"
+  4. lock · Lock in Recents · "Long-press VOS card › Lock"
   5. picture_in_picture · Floating windows · "Other permissions › Display pop-up"
 - Done = filled check_circle `#4C8DFF`, sub becomes "Allowed". Not done = pill button "Fix" (`#2b303a`, h36, 13/500).
 - Bottom button full width h52 pill `#4C8DFF` text `#00204d` 16/600: "Fix all" → "Continue" when all done.
@@ -142,7 +142,7 @@ Header: close/back, "New machine", "n / 4" mono. Progress: 4 bars h4 radius 2, a
 ### 2.6 Transfer
 - Segmented Apps / Files (container `#1b1f27` pill, active `#2f3a52`).
 - Apps: list of installed phone apps (icon 36 px radius 10, name, size, "Copy" → "Copied" in accent). Dashed button "Install APK from storage".
-- Files: shared folder card (Phone `/sdcard/Nestbox` ↔ Guest `/sdcard/Host`), recent files list, "Clipboard sync" toggle.
+- Files: shared folder card (Phone `/sdcard/VOS` ↔ Guest `/sdcard/Host`), recent files list, "Clipboard sync" toggle.
 
 ### 2.7 Running machine
 - Top bar: back, name, LIVE/BOOT pill (accent / amber).
@@ -186,8 +186,8 @@ Touch targets ≥ 44 px. Icons: **Material Symbols Rounded** (use `androidx.comp
 No images. Icons = Material Symbols Rounded. Guest screen, map and thumbnails are placeholders in the prototype.
 
 ## 6. Files
-- `Nestbox VM Manager v2.dc.html` — current design (open in browser; needs `support.js` and `android-frame.jsx` alongside)
-- `Nestbox VM Manager.dc.html` — earlier v1 (VM sliders concept, superseded)
+- `VOS VM Manager v2.dc.html` — current design (open in browser; needs `support.js` and `android-frame.jsx` alongside)
+- `VOS VM Manager.dc.html` — earlier v1 (VM sliders concept, superseded)
 
 ## 7. Risks
 - Twoyi ROM can't be built from source yet → 8.1 guest first; custom 10/12 is a separate big project.

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Rebuilds a Waydroid / Wayondroid ROM (.vrom, OTA zips, or .img files) with NestBox guest HALs.
+"""Rebuilds a Waydroid / Wayondroid ROM (.vrom, OTA zips, or .img files) with VOS guest HALs.
 
 Supports:
   1. Legacy .vrom repacking (used by CI):
        python3 custom-rom/repack_vrom.py <input.vrom> <output.vrom>
   2. Waydroid OTA zip inputs (local files or URLs from SourceForge / ota.waydro.id):
-       python3 custom-rom/repack_vrom.py --system-zip sys.zip --vendor-zip ven.zip -o NestBox.vrom --build-hals
+       python3 custom-rom/repack_vrom.py --system-zip sys.zip --vendor-zip ven.zip -o VOS.vrom --build-hals
   3. Direct Waydroid OTA download + rebuild:
-       python3 custom-rom/repack_vrom.py --waydroid-ota --arch arm64 --system-type GAPPS -o NestBox.vrom --build-hals
+       python3 custom-rom/repack_vrom.py --waydroid-ota --arch arm64 --system-type GAPPS -o VOS.vrom --build-hals
   4. Raw or sparse system.img / vendor.img inputs:
-       python3 custom-rom/repack_vrom.py --system-img system.img --vendor-img vendor.img -o NestBox.vrom
+       python3 custom-rom/repack_vrom.py --system-img system.img --vendor-img vendor.img -o VOS.vrom
   5. Building only the NDK guest HAL daemons + RRO overlay APK:
        python3 custom-rom/repack_vrom.py --build-only
   6. Inspecting a ROM (.vrom, OTA zips, or .img files) for existing HALs and properties:
@@ -101,7 +101,7 @@ def download_file(url: str, dest: Path, expected_sha256: str | None = None) -> P
         dest.unlink()
 
     log(f"Downloading {url}")
-    req = urllib.request.Request(url, headers={"User-Agent": "NestBox-RomBuilder/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "VOS-RomBuilder/1.0"})
     part = dest.with_suffix(dest.suffix + ".part")
     with urllib.request.urlopen(req) as resp, part.open("wb") as out:
         total = int(resp.headers.get("Content-Length") or 0)
@@ -126,7 +126,7 @@ def download_file(url: str, dest: Path, expected_sha256: str | None = None) -> P
 
 def fetch_waydroid_ota_entry(url: str, label: str) -> tuple[str, str | None, str]:
     log(f"Fetching Waydroid OTA manifest ({label}): {url}")
-    req = urllib.request.Request(url, headers={"User-Agent": "NestBox-RomBuilder/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "VOS-RomBuilder/1.0"})
     try:
         with urllib.request.urlopen(req) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -306,11 +306,11 @@ def find_build_tools(sdk: Path) -> tuple[Path, Path]:
 
 
 def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
-    """Compiles nestbox-hwd, nestbox-rild, and NestboxFrameworkOverlay.apk and stages them."""
+    """Compiles vos-hwd, vos-rild, and VosFrameworkOverlay.apk and stages them."""
     sdk = find_android_sdk(sdk_dir)
     clang, strip = find_ndk_clang(sdk)
     bt, android_jar = find_build_tools(sdk)
-    log(f"Building NestBox guest binaries with NDK {clang.parents[5].name} & build-tools {bt.name}")
+    log(f"Building VOS guest binaries with NDK {clang.parents[5].name} & build-tools {bt.name}")
 
     out_dir = CUSTOM_ROM_DIR / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -323,7 +323,7 @@ def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
         "-Wl,-z,max-page-size=16384",
     ]
 
-    hwd_out = out_dir / "nestbox-hwd"
+    hwd_out = out_dir / "vos-hwd"
     run([
         str(clang), *cxx_flags,
         "-o", str(hwd_out),
@@ -333,11 +333,11 @@ def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
     if strip.is_file():
         run([str(strip), str(hwd_out)])
 
-    rild_out = out_dir / "nestbox-rild"
+    rild_out = out_dir / "vos-rild"
     run([
         str(clang), *cxx_flags,
         "-o", str(rild_out),
-        str(CUSTOM_ROM_DIR / "hals/ril/nestbox_rild_legacy.cpp"),
+        str(CUSTOM_ROM_DIR / "hals/ril/vos_rild_legacy.cpp"),
         str(CUSTOM_ROM_DIR / "hals/common/nb_hw_client.cpp"),
         "-ldl", "-pthread",
     ])
@@ -345,10 +345,10 @@ def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
         run([str(strip), str(rild_out)])
 
     optional_ndk_hals = [
-        ("nestbox-gnss", CUSTOM_ROM_DIR / "hals/gnss/nestbox_gnss_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
-        ("nestbox-sensors", CUSTOM_ROM_DIR / "hals/sensors/nestbox_sensors_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
-        ("nestbox-camera", CUSTOM_ROM_DIR / "hals/camera/nestbox_camera_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
-        ("nestbox-supplicant", CUSTOM_ROM_DIR / "hals/wifi/nestbox_supplicant_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
+        ("vos-gnss", CUSTOM_ROM_DIR / "hals/gnss/vos_gnss_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
+        ("vos-sensors", CUSTOM_ROM_DIR / "hals/sensors/vos_sensors_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
+        ("vos-camera", CUSTOM_ROM_DIR / "hals/camera/vos_camera_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
+        ("vos-supplicant", CUSTOM_ROM_DIR / "hals/wifi/vos_supplicant_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
     ]
     built_optional: list[tuple[Path, Path, int]] = []
     for bin_name, src_cpp, extra_libs in optional_ndk_hals:
@@ -372,7 +372,7 @@ def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
     res_zip = rro_out / "res.zip"
     unsigned_apk = rro_out / "unsigned.apk"
     aligned_apk = rro_out / "aligned.apk"
-    final_apk = out_dir / "NestboxFrameworkOverlay.apk"
+    final_apk = out_dir / "VosFrameworkOverlay.apk"
 
     run([str(bt / "aapt2"), "compile", "--dir", str(CUSTOM_ROM_DIR / "overlay/rro/res"), "-o", str(res_zip)])
     run([
@@ -396,28 +396,28 @@ def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
 
     # Stage binaries, APK, and vendor config files into stage_dir
     targets: list[tuple[Path, Path, int]] = [
-        (hwd_out, stage_dir / "vendor/bin/nestbox-hwd", 0o755),
-        (rild_out, stage_dir / "vendor/bin/nestbox-rild", 0o755),
+        (hwd_out, stage_dir / "vendor/bin/vos-hwd", 0o755),
+        (rild_out, stage_dir / "vendor/bin/vos-rild", 0o755),
         *built_optional,
-        (final_apk, stage_dir / "system/product/overlay/NestboxFrameworkOverlay.apk", 0o644),
-        (CUSTOM_ROM_DIR / "overlay/vendor/etc/init/init.nestbox-hals.rc",
-         stage_dir / "vendor/etc/init/init.nestbox-hals.rc", 0o644),
-        (CUSTOM_ROM_DIR / "overlay/vendor/etc/vintf/manifest/nestbox-ril.xml",
-         stage_dir / "vendor/etc/vintf/manifest/nestbox-ril.xml", 0o644),
+        (final_apk, stage_dir / "system/product/overlay/VosFrameworkOverlay.apk", 0o644),
+        (CUSTOM_ROM_DIR / "overlay/vendor/etc/init/init.vos-hals.rc",
+         stage_dir / "vendor/etc/init/init.vos-hals.rc", 0o644),
+        (CUSTOM_ROM_DIR / "overlay/vendor/etc/vintf/manifest/vos-ril.xml",
+         stage_dir / "vendor/etc/vintf/manifest/vos-ril.xml", 0o644),
         (CUSTOM_ROM_DIR / "overlay/vendor/etc/permissions/android.hardware.telephony.gsm.xml",
          stage_dir / "vendor/etc/permissions/android.hardware.telephony.gsm.xml", 0o644),
     ]
     optional_configs = [
         ("overlay/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc",
          "vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc"),
-        ("overlay/vendor/etc/vintf/manifest/nestbox-gnss.xml",
-         "vendor/etc/vintf/manifest/nestbox-gnss.xml"),
-        ("overlay/vendor/etc/vintf/manifest/nestbox-sensors.xml",
-         "vendor/etc/vintf/manifest/nestbox-sensors.xml"),
-        ("overlay/vendor/etc/vintf/manifest/nestbox-camera.xml",
-         "vendor/etc/vintf/manifest/nestbox-camera.xml"),
-        ("overlay/vendor/etc/vintf/manifest/nestbox-wifi.xml",
-         "vendor/etc/vintf/manifest/nestbox-wifi.xml"),
+        ("overlay/vendor/etc/vintf/manifest/vos-gnss.xml",
+         "vendor/etc/vintf/manifest/vos-gnss.xml"),
+        ("overlay/vendor/etc/vintf/manifest/vos-sensors.xml",
+         "vendor/etc/vintf/manifest/vos-sensors.xml"),
+        ("overlay/vendor/etc/vintf/manifest/vos-camera.xml",
+         "vendor/etc/vintf/manifest/vos-camera.xml"),
+        ("overlay/vendor/etc/vintf/manifest/vos-wifi.xml",
+         "vendor/etc/vintf/manifest/vos-wifi.xml"),
     ]
     for src_rel, dst_rel in optional_configs:
         src_p = CUSTOM_ROM_DIR / src_rel
@@ -429,24 +429,24 @@ def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
         shutil.copy2(src, dst)
         os.chmod(dst, mode)
 
-    built_names = ["nestbox-hwd", "nestbox-rild"] + [p.name for p, _, _ in built_optional] + ["NestboxFrameworkOverlay.apk"]
+    built_names = ["vos-hwd", "vos-rild"] + [p.name for p, _, _ in built_optional] + ["VosFrameworkOverlay.apk"]
     log(f"Built & staged {' + '.join(built_names)} into {stage_dir}")
 
 
 def overlay_ready(overlay_dir: Path) -> bool:
     required = [
-        overlay_dir / "vendor/bin/nestbox-hwd",
-        overlay_dir / "vendor/bin/nestbox-rild",
-        overlay_dir / "system/product/overlay/NestboxFrameworkOverlay.apk",
+        overlay_dir / "vendor/bin/vos-hwd",
+        overlay_dir / "vendor/bin/vos-rild",
+        overlay_dir / "system/product/overlay/VosFrameworkOverlay.apk",
     ]
-    if (CUSTOM_ROM_DIR / "hals/gnss/nestbox_gnss_ndk.cpp").is_file():
-        required.append(overlay_dir / "vendor/bin/nestbox-gnss")
-    if (CUSTOM_ROM_DIR / "hals/sensors/nestbox_sensors_ndk.cpp").is_file():
-        required.append(overlay_dir / "vendor/bin/nestbox-sensors")
-    if (CUSTOM_ROM_DIR / "hals/camera/nestbox_camera_ndk.cpp").is_file():
-        required.append(overlay_dir / "vendor/bin/nestbox-camera")
-    if (CUSTOM_ROM_DIR / "hals/wifi/nestbox_supplicant_ndk.cpp").is_file():
-        required.append(overlay_dir / "vendor/bin/nestbox-supplicant")
+    if (CUSTOM_ROM_DIR / "hals/gnss/vos_gnss_ndk.cpp").is_file():
+        required.append(overlay_dir / "vendor/bin/vos-gnss")
+    if (CUSTOM_ROM_DIR / "hals/sensors/vos_sensors_ndk.cpp").is_file():
+        required.append(overlay_dir / "vendor/bin/vos-sensors")
+    if (CUSTOM_ROM_DIR / "hals/camera/vos_camera_ndk.cpp").is_file():
+        required.append(overlay_dir / "vendor/bin/vos-camera")
+    if (CUSTOM_ROM_DIR / "hals/wifi/vos_supplicant_ndk.cpp").is_file():
+        required.append(overlay_dir / "vendor/bin/vos-supplicant")
     return all(p.is_file() for p in required)
 
 
@@ -720,12 +720,12 @@ def inspect_rom(sys_img: Path, ven_img: Path | None, work: Path) -> None:
     sys_props: dict[str, str] = meta["sys_props"]  # type: ignore[assignment]
     ven_props: dict[str, str] = meta["ven_props"]  # type: ignore[assignment]
 
-    print("=== Waydroid / NestBox ROM Inspection ===")
+    print("=== Waydroid / VOS ROM Inspection ===")
     print(f"System-as-root (/system/bin/init): {meta['is_system_as_root']}")
     print(f"Android Version: {meta['android_version']} (API {meta['api_level']})")
     print(f"ABIs: {', '.join(meta['abis'])}")  # type: ignore[arg-type]
     print(f"System Fingerprint: {sys_props.get('ro.build.fingerprint', 'unknown')}")
-    print(f"NestBox RRO Overlay Present: {debugfs_path_exists(sys_img, 'system/product/overlay/NestboxFrameworkOverlay.apk')}")
+    print(f"VOS RRO Overlay Present: {debugfs_path_exists(sys_img, 'system/product/overlay/VosFrameworkOverlay.apk')}")
 
     if not ven_img:
         print("vendor.img: NOT PRESENT")
@@ -735,13 +735,13 @@ def inspect_rom(sys_img: Path, ven_img: Path | None, work: Path) -> None:
     print(f"ro.radio.noril: {ven_props.get('ro.radio.noril', '<unset>')}")
     print(f"telephony.lteOnGsmDevice: {ven_props.get('telephony.lteOnGsmDevice', '<unset>')}")
     print(f"sys.use_memfd: {ven_props.get('sys.use_memfd', '<unset>')}")
-    print(f"nestbox-hwd: {debugfs_path_exists(ven_img, 'bin/nestbox-hwd')}")
-    print(f"nestbox-rild: {debugfs_path_exists(ven_img, 'bin/nestbox-rild')}")
-    print(f"nestbox-gnss: {debugfs_path_exists(ven_img, 'bin/nestbox-gnss')}")
-    print(f"nestbox-sensors: {debugfs_path_exists(ven_img, 'bin/nestbox-sensors')}")
-    print(f"nestbox-camera: {debugfs_path_exists(ven_img, 'bin/nestbox-camera')}")
-    print(f"nestbox-supplicant: {debugfs_path_exists(ven_img, 'bin/nestbox-supplicant')}")
-    print(f"init.nestbox-hals.rc: {debugfs_path_exists(ven_img, 'etc/init/init.nestbox-hals.rc')}")
+    print(f"vos-hwd: {debugfs_path_exists(ven_img, 'bin/vos-hwd')}")
+    print(f"vos-rild: {debugfs_path_exists(ven_img, 'bin/vos-rild')}")
+    print(f"vos-gnss: {debugfs_path_exists(ven_img, 'bin/vos-gnss')}")
+    print(f"vos-sensors: {debugfs_path_exists(ven_img, 'bin/vos-sensors')}")
+    print(f"vos-camera: {debugfs_path_exists(ven_img, 'bin/vos-camera')}")
+    print(f"vos-supplicant: {debugfs_path_exists(ven_img, 'bin/vos-supplicant')}")
+    print(f"init.vos-hals.rc: {debugfs_path_exists(ven_img, 'etc/init/init.vos-hals.rc')}")
     print(f"init files (/vendor/etc/init): {', '.join(debugfs_list_dir(ven_img, 'etc/init')) or '<none>'}")
     print(f"HAL binaries (/vendor/bin/hw): {', '.join(debugfs_list_dir(ven_img, 'bin/hw')) or '<none>'}")
     print(f"VINTF fragments (/vendor/etc/vintf/manifest): {', '.join(debugfs_list_dir(ven_img, 'etc/vintf/manifest')) or '<none>'}")
@@ -781,7 +781,7 @@ def parse_args() -> argparse.Namespace:
     src.add_argument("--delete-input", action="store_true", help="Delete input .vrom after extracting images (saves disk in CI)")
 
     bld = p.add_argument_group("NDK HAL build & overlay")
-    bld.add_argument("--build-hals", action="store_true", help="Compile nestbox-hwd, nestbox-rild, and NestboxFrameworkOverlay.apk via Android SDK/NDK before patching")
+    bld.add_argument("--build-hals", action="store_true", help="Compile vos-hwd, vos-rild, and VosFrameworkOverlay.apk via Android SDK/NDK before patching")
     bld.add_argument("--build-only", action="store_true", help="Only compile and stage the NDK HALs and RRO overlay, then exit")
     bld.add_argument("--sdk", type=Path, help="Path to Android SDK (defaults to ANDROID_HOME / local.properties / ~/Android/Sdk)")
     bld.add_argument("--overlay-dir", type=Path, default=DEFAULT_OVERLAY, help="Primary guest overlay directory")
@@ -792,7 +792,7 @@ def parse_args() -> argparse.Namespace:
     pkg = p.add_argument_group("Packaging & inspection")
     pkg.add_argument("--inspect", action="store_true", help="Inspect the ROM images without modifying or repacking")
     pkg.add_argument("--name", default=None, help="Display name inside manifest.json")
-    pkg.add_argument("--description", default="Customized Waydroid ROM with NestBox RIL, RRO framework overlay, and hardware bridge")
+    pkg.add_argument("--description", default="Customized Waydroid ROM with VOS RIL, RRO framework overlay, and hardware bridge")
     pkg.add_argument("--android-version", default=None, help="Override detected Android version (e.g. 13)")
     pkg.add_argument("--api-level", type=int, default=None, help="Override detected API level (e.g. 33)")
     pkg.add_argument("--abis", nargs="+", default=None, help="Override detected ABIs (e.g. arm64-v8a)")
@@ -832,7 +832,7 @@ def main() -> None:
         android_ver = args.android_version or str(meta["android_version"])
         api_level = args.api_level or int(meta["api_level"])  # type: ignore[arg-type]
         abis = args.abis or list(meta["abis"])  # type: ignore[arg-type]
-        display_name = args.name or f"NestBox Custom ROM (Android {android_ver})"
+        display_name = args.name or f"VOS Custom ROM (Android {android_ver})"
 
         if not meta["is_system_as_root"]:
             log("Warning: /system/bin/init not found in system.img (expected system-as-root Waydroid image)")

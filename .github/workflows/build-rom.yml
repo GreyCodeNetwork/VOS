@@ -38,7 +38,7 @@ on:
       output_name:
         description: "Output .vrom filename"
         type: string
-        default: "NestBox-Custom-a13gapps.vrom"
+        default: "VOS-Custom-a13gapps.vrom"
       release_tag:
         description: "GitHub Release tag for the generated .vrom"
         type: string
@@ -80,7 +80,7 @@ jobs:
       - name: Build guest HALs & repack Custom VROM
         run: |
           mkdir -p /tmp/vrom
-          OUT="/tmp/vrom/${{ github.event.inputs.output_name || 'NestBox-Custom-a13gapps.vrom' }}"
+          OUT="/tmp/vrom/${{ github.event.inputs.output_name || 'VOS-Custom-a13gapps.vrom' }}"
           if [ "${{ github.event.inputs.source || 'wayondroid-a13gapps' }}" = "waydroid-ota" ]; then
             python3 custom-rom/repack_vrom.py \
               --waydroid-ota \
@@ -104,5 +104,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.release_tag || 'custom-rom-latest' }}
-          name: "NestBox Custom ROM"
-          files: /tmp/vrom/${{ github.event.inputs.output_name || 'NestBox-Custom-a13gapps.vrom' }}
+          name: "VOS Custom ROM"
+          files: /tmp/vrom/${{ github.event.inputs.output_name || 'VOS-Custom-a13gapps.vrom' }}

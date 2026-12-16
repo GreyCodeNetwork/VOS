@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Framework resource overrides for VOS Custom ROM (LineageOS 20) -->
+<resources>
+    <!-- Enable Telephony / SIM / SMS stack (Waydroid disables this on desktop/tablet defaults) -->
+    <integer name="config_num_physical_slots">1</integer>
+    <bool name="config_voice_capable">true</bool>
+    <bool name="config_sms_capable">true</bool>
+    <bool name="config_mobile_data_capable">true</bool>
+    <bool name="config_switch_phone_on_voice_reg_state_change">false</bool>
+
+    <!-- Wi-Fi capabilities -->
+    <bool name="config_wifi_dual_band_support">true</bool>
+    <bool name="config_wifi_background_scan_support">true</bool>
+
+    <!-- Network & Fused Location overlays -->
+    <bool name="config_enableNetworkLocationOverlay">true</bool>
+    <bool name="config_enableFusedLocationOverlay">true</bool>
+
+    <!-- Disable hardware features not backed by host kernel -->
+    <bool name="config_enableWifiDisplay">false</bool>
+    <bool name="config_supportAutoRotation">true</bool>
+</resources>

@@ -9,7 +9,7 @@
          protocol="IPV4V6"
          roaming_protocol="IPV4V6"
          carrier_enabled="true" />
-    <apn carrier="NestBox Internet"
+    <apn carrier="VOS Internet"
          mcc="405"
          mnc="872"
          apn="internet"
@@ -25,5 +25,5 @@
     <apn carrier="Vodafone UK" mcc="234" mnc="15" apn="wap.vodafone.co.uk" type="default,supl,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
     <apn carrier="Telekom DE" mcc="262" mnc="01" apn="internet.telekom" type="default,supl,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
     <apn carrier="Android Test" mcc="001" mnc="01" apn="internet" type="default,supl,mms,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
-    <apn carrier="NestBox Test" mcc="310" mnc="150" apn="internet" type="default,supl,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
+    <apn carrier="VOS Test" mcc="310" mnc="150" apn="internet" type="default,supl,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
 </apns>

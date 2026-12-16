@@ -1,0 +1,143 @@
+package io.greycode.vos.adb
+
+import android.content.Context
+import android.os.Build
+import android.sun.misc.BASE64Encoder
+import android.sun.security.provider.X509Factory
+import android.sun.security.x509.AlgorithmId
+import android.sun.security.x509.CertificateAlgorithmId
+import android.sun.security.x509.CertificateExtensions
+import android.sun.security.x509.CertificateIssuerName
+import android.sun.security.x509.CertificateSerialNumber
+import android.sun.security.x509.CertificateSubjectName
+import android.sun.security.x509.CertificateValidity
+import android.sun.security.x509.CertificateVersion
+import android.sun.security.x509.CertificateX509Key
+import android.sun.security.x509.KeyIdentifier
+import android.sun.security.x509.PrivateKeyUsageExtension
+import android.sun.security.x509.SubjectKeyIdentifierExtension
+import android.sun.security.x509.X500Name
+import android.sun.security.x509.X509CertImpl
+import android.sun.security.x509.X509CertInfo
+import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import java.io.File
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.cert.Certificate
+import java.security.cert.CertificateFactory
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.PKCS8EncodedKeySpec
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
+import java.util.Date
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+
+/**
+ * VOS's ADB client identity, used to talk to this phone's own adbd over Wireless debugging.
+ * The RSA key and self-signed certificate live in filesDir/adb and are reused after pairing.
+ */
+class VosAdb private constructor(context: Context) : AbsAdbConnectionManager() {
+    private val privateKey: PrivateKey
+    private val certificate: Certificate
+
+    init {
+        setApi(Build.VERSION.SDK_INT)
+        setTimeout(10, TimeUnit.SECONDS)
+        val dir = File(context.filesDir, "adb").apply { mkdirs() }
+        val keyFile = File(dir, "private.key")
+        val certFile = File(dir, "cert.pem")
+        if (keyFile.exists() && certFile.exists()) {
+            privateKey = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
+            certificate = certFile.inputStream().use { CertificateFactory.getInstance("X.509").generateCertificate(it) }
+        } else {
+            val gen = KeyPairGenerator.getInstance("RSA").apply { initialize(2048, SecureRandom()) }
+            val pair = gen.generateKeyPair()
+            privateKey = pair.private
+            certificate = selfSigned(pair.public, pair.private)
+            keyFile.writeBytes(privateKey.encoded)
+            certFile.outputStream().use { os ->
+                os.write(X509Factory.BEGIN_CERT.toByteArray())
+                os.write('\n'.code)
+                BASE64Encoder().encode(certificate.encoded, os)
+                os.write('\n'.code)
+                os.write(X509Factory.END_CERT.toByteArray())
+            }
+        }
+    }
+
+    override fun getPrivateKey(): PrivateKey = privateKey
+    override fun getCertificate(): Certificate = certificate
+    override fun getDeviceName(): String = "VOS"
+
+    fun publicKey(): java.security.PublicKey = certificate.publicKey
+
+    private fun selfSigned(publicKey: java.security.PublicKey, key: PrivateKey): Certificate {
+        val algorithm = "SHA512withRSA"
+        val notBefore = Date()
+        val notAfter = Date(System.currentTimeMillis() + 30L * 365 * 24 * 3600 * 1000)
+        val name = X500Name("CN=VOS")
+        val ext = CertificateExtensions().apply {
+            set("SubjectKeyIdentifier", SubjectKeyIdentifierExtension(KeyIdentifier(publicKey).identifier))
+            set("PrivateKeyUsage", PrivateKeyUsageExtension(notBefore, notAfter))
+        }
+        val info = X509CertInfo().apply {
+            set("version", CertificateVersion(2))
+            set("serialNumber", CertificateSerialNumber(Random.nextInt() and Int.MAX_VALUE))
+            set("algorithmID", CertificateAlgorithmId(AlgorithmId.get(algorithm)))
+            set("subject", CertificateSubjectName(name))
+            set("key", CertificateX509Key(publicKey))
+            set("validity", CertificateValidity(notBefore, notAfter))
+            set("issuer", CertificateIssuerName(name))
+            set("extensions", ext)
+        }
+        return X509CertImpl(info).apply { sign(key, algorithm) }
+    }
+
+    companion object {
+        @Volatile private var instance: VosAdb? = null
+
+        /** A separate connection with the same key (for another adbd than the phone's own). */
+        fun newConnection(context: Context): VosAdb = VosAdb(context.applicationContext)
+
+        fun get(context: Context): VosAdb =
+            instance ?: synchronized(this) { instance ?: VosAdb(context.applicationContext).also { instance = it } }
+
+        /** Returns VOS's ADB public key formatted as an Android `adb_keys` line. */
+        fun publicKeyLine(context: Context): String {
+            val key = get(context).publicKey() as RSAPublicKey
+            return Base64.getEncoder().encodeToString(encodePublicKey(key)) + " vos@vos\n"
+        }
+
+        /**
+         * Encodes [key] in `adbd`'s RSA public key struct (`android_pubkey.c`), all little-endian:
+         * u32 modulus_words, u32 n0inv (-1/n mod 2^32), modulus, R^2 mod n (R = 2^bits), u32 e.
+         */
+        internal fun encodePublicKey(key: RSAPublicKey): ByteArray {
+            val n = key.modulus
+            val words = ((n.bitLength() + 31) / 32).coerceAtLeast(1)
+            val bytes = words * 4
+            val r32 = BigInteger.ONE.shiftLeft(32)
+            val n0inv = r32.subtract(n.mod(r32).modInverse(r32)).toLong()
+            val rr = BigInteger.ONE.shiftLeft(bytes * 8 * 2).mod(n)
+            val buf = ByteBuffer.allocate(4 + 4 + bytes + bytes + 4).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putInt(words)
+            buf.putInt(n0inv.toInt())
+            buf.put(toLittleEndian(n, bytes))
+            buf.put(toLittleEndian(rr, bytes))
+            buf.putInt(key.publicExponent.toInt())
+            return buf.array()
+        }
+
+        private fun toLittleEndian(v: BigInteger, size: Int): ByteArray {
+            val be = v.toByteArray()
+            val out = ByteArray(size)
+            for (i in 0 until minOf(size, be.size)) out[i] = be[be.size - 1 - i]
+            return out
+        }
+    }
+}

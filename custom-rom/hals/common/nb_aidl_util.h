@@ -10,7 +10,7 @@
 #include <functional>
 #include <string>
 
-namespace nestbox::aidl {
+namespace vos::aidl {
 
 inline void* binder_ndk_handle() {
     static void* h = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_GLOBAL);
@@ -111,4 +111,4 @@ inline bool handle_meta_tx(transaction_code_t code, AParcel* out, int32_t versio
     return false;
 }
 
-} // namespace nestbox::aidl
+} // namespace vos::aidl

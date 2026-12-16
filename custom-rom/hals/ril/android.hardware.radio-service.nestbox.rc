@@ -1,5 +1,0 @@
-service vendor.radio-nestbox /vendor/bin/hw/android.hardware.radio-service.nestbox
-    class hal
-    user radio
-    group radio cache inet misc audio log readproc wakelock
-    capabilities BLOCK_SUSPEND NET_ADMIN NET_RAW

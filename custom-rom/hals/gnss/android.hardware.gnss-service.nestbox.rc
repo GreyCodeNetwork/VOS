@@ -1,4 +1,0 @@
-service vendor.gnss-nestbox /vendor/bin/hw/android.hardware.gnss-service.nestbox
-    class hal
-    user gps
-    group system gps radio inet

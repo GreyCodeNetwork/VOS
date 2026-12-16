@@ -425,10 +425,10 @@ bool extract_rootfs(const Layout& l, std::string* error) {
 }
 
 
-// ---- NestBox additions (see scripts/patch_helper.py) ----
+// ---- VOS additions (see scripts/patch_helper.py) ----
 namespace {
 
-// nestbox.files: copies a tree over the rootfs, keeping each file's mode (set-uid included)
+// vos.files: copies a tree over the rootfs, keeping each file's mode (set-uid included)
 bool nb_copy_tree(const std::string& src, const std::string& dst, std::string* error) {
     DIR* d = opendir(src.c_str());
     if (!d) return true;
@@ -452,11 +452,11 @@ bool nb_copy_tree(const std::string& src, const std::string& dst, std::string* e
     return ok;
 }
 
-// nestbox.remove deleted, nestbox.prop into a marked block of /system/product/etc/build.prop,
-// nestbox.files copied, the shared folder mount
+// vos.remove deleted, vos.prop into a marked block of /system/product/etc/build.prop,
+// vos.files copied, the shared folder mount
 bool nb_apply_overlay(const Layout& l, std::string* error) {
     const std::string R = l.rootfs;
-    if (const auto list = read_file(l.instance + "/nestbox.remove")) {
+    if (const auto list = read_file(l.instance + "/vos.remove")) {
         size_t at = 0;
         while (at < list->size()) {
             size_t nl = list->find('\n', at);
@@ -467,31 +467,31 @@ bool nb_apply_overlay(const Layout& l, std::string* error) {
             if (!remove_if_exists(R + p, error)) return false;
         }
     }
-    const std::string props = read_file(l.instance + "/nestbox.prop").value_or("");
+    const std::string props = read_file(l.instance + "/vos.prop").value_or("");
     const std::string prop = R + "/system/product/etc/build.prop";
     std::string text = read_file(prop).value_or("");
-    const size_t b = text.find("\n# nestbox-begin");
+    const size_t b = text.find("\n# vos-begin");
     if (b != std::string::npos) {
-        const size_t e = text.find("# nestbox-end", b);
-        text.erase(b, e == std::string::npos ? std::string::npos : e + 14 - b);
+        const size_t e = text.find("# vos-end", b);
+        text.erase(b, e == std::string::npos ? std::string::npos : e + 10 - b);
     }
     while (!text.empty() && text.back() == '\n') text.pop_back();
-    if (!props.empty()) text += "\n# nestbox-begin\n" + props + "\n# nestbox-end\n";
+    if (!props.empty()) text += "\n# vos-begin\n" + props + "\n# vos-end\n";
     else text += "\n";
     if (!mkdirs_or_fail(R + "/system/product/etc", error) || !write_mode(prop, text, 0644, error)) return false;
-    if (!nb_copy_tree(l.instance + "/nestbox.files", R, error)) return false;
+    if (!nb_copy_tree(l.instance + "/vos.files", R, error)) return false;
     const std::string init_dir = R + "/system/product/etc/init";
-    // left by NestBox 0.6-0.7 (Android 10 port)
-    if (!remove_if_exists(init_dir + "/nestbox-storage-q.rc", error)) return false;
-    const std::string shared_rc = init_dir + "/nestbox-shared.rc";
-    if (!is_regular_file(l.instance + "/nestbox.shared")) return remove_if_exists(shared_rc, error);
-    return mkdirs_or_fail(R + "/nestbox_host", error) && mkdirs_or_fail(init_dir, error) &&
+    // left by legacy VOS 0.6-0.7 (Android 10 port)
+    if (!remove_if_exists(init_dir + "/vos-storage-q.rc", error)) return false;
+    const std::string shared_rc = init_dir + "/vos-shared.rc";
+    if (!is_regular_file(l.instance + "/vos.shared")) return remove_if_exists(shared_rc, error);
+    return mkdirs_or_fail(R + "/vos_host", error) && mkdirs_or_fail(init_dir, error) &&
            write_mode(shared_rc,
-                      "# NestBox shared folder: the phone's folder (bound at /nestbox_host) as /sdcard/Host\n"
+                      "# VOS shared folder: the phone's folder (bound at /vos_host) as /sdcard/Host\n"
                       "on post-fs-data\n"
                       "    mkdir /data/media/0 0770 media_rw media_rw\n"
                       "    mkdir /data/media/0/Host 0770 media_rw media_rw\n"
-                      "    mount none /nestbox_host /data/media/0/Host bind\n",
+                      "    mount none /vos_host /data/media/0/Host bind\n",
                       0644, error);
 }
 

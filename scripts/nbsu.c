@@ -1,8 +1,8 @@
 /*
- * NestBox su for Modern (rootless) guests. Built as jniLibs/arm64-v8a/libnbsu.so and copied into
+ * VOS su for Modern (rootless) guests. Built as jniLibs/arm64-v8a/libnbsu.so and copied into
  * the guest by the machine overlay:
  *   /system/xbin/su       mode 04755, only while "Root" is on
- *   /system/bin/nb-runas  mode 0755, NestBox's own commands (run as root) switching to a user
+ *   /system/bin/nb-runas  mode 0755, VOS's own commands (run as root) switching to a user
  *
  * The guest runs under tawcroot, which emulates users: a set-uid ELF starts with euid 0 inside
  * the guest only. The phone's own user and permissions never change.
@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
         } else if (!strcmp(a, "-s") || !strcmp(a, "--shell")) {
             if (i + 1 < argc) shell = argv[++i];
         } else if (!strcmp(a, "-v") || !strcmp(a, "--version")) {
-            puts("1.0:NESTBOX");
+            puts("1.0:VOS");
             return 0;
         } else if (!strcmp(a, "-V")) {
             puts("1");

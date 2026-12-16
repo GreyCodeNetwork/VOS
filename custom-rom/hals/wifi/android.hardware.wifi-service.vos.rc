@@ -1,0 +1,5 @@
+service vendor.wifi-vos /vendor/bin/hw/android.hardware.wifi-service.vos
+    class hal
+    capabilities NET_ADMIN NET_RAW
+    user wifi
+    group wifi gps inet

@@ -1,0 +1,39 @@
+# VOS Hardware Bridge Guest Services
+# Staged into /vendor/etc/init/ by Hybrid Overlay
+
+service vos-hwd /vendor/bin/vos-hwd
+    class main
+    user root
+    group root radio wifi inet camera gps
+    onrestart restart vos-hwd
+
+service vendor.ril-daemon /vendor/bin/vos-rild
+    class main
+    user radio
+    group radio cache inet misc audio log readproc wakelock
+    capabilities BLOCK_SUSPEND NET_ADMIN NET_RAW
+    onrestart restart vendor.ril-daemon
+
+service vos-gnss /vendor/bin/vos-gnss
+    class hal
+    user gps
+    group system gps inet
+    onrestart restart vos-gnss
+
+service vos-camera /vendor/bin/vos-camera
+    class hal
+    user cameraserver
+    group camera system inet graphics
+    onrestart restart vos-camera
+
+service wpa_supplicant /vendor/bin/vos-supplicant
+    class main
+    user wifi
+    group wifi inet
+    onrestart restart wpa_supplicant
+
+service vos-clip /system/bin/app_process /system/bin io.greycode.vos.guest.VosClip
+    class late_start
+    user shell
+    group shell inet
+    setenv CLASSPATH /system/framework/vos-clip.jar

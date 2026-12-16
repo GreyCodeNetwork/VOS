@@ -335,7 +335,7 @@ bool Instance::launch_services(std::string* error) {
     pulse_pid_ = spawn({lib + "libvine_pulse.so", "--socket", "run/pulse/native"}, W, layout_.logs + "/vine_pulse.log");
     // The guest's GPU and gralloc service, its sockets in /run/user/1000
     if (cfg_.gpu) {
-        // NestBox: Vulkan AHB-import fallback loader shim for drivers (e.g. ColorOS/Adreno) whose
+        // VOS: Vulkan AHB-import fallback loader shim for drivers (e.g. ColorOS/Adreno) whose
         // vkAllocateMemory(Export AHB) fails on formats like VK_FORMAT_R8_UNORM.
         const std::string vk_shim = lib + "libvine_vk_shim.so";
         const bool have_shim = access(vk_shim.c_str(), R_OK) == 0;
@@ -361,15 +361,15 @@ static std::vector<std::string> binds(const Layout& l) {
         out.push_back("-b");
         out.push_back(b);
     }
-    // NestBox: the phone folder shared with the guest (see patch_helper.py)
-    if (const auto shared = read_file(l.instance + "/nestbox.shared")) {
+    // VOS: the phone folder shared with the guest (see patch_helper.py)
+    if (const auto shared = read_file(l.instance + "/vos.shared")) {
         std::string host = *shared;
         while (!host.empty() && (host.back() == '\n' || host.back() == '\r' || host.back() == ' ')) host.pop_back();
         struct stat st{};
         if (!host.empty() && host[0] == '/' && host.find(':') == std::string::npos && stat(host.c_str(), &st) == 0 &&
             S_ISDIR(st.st_mode)) {
             out.push_back("-b");
-            out.push_back(host + ":/nestbox_host");
+            out.push_back(host + ":/vos_host");
         }
     }
     return out;

@@ -8,7 +8,7 @@
 #define TAWCROOT_NETEMU_WLAN_INDEX 3
 #define TAWCROOT_NETEMU_RADIO_INDEX 4
 
-/* Shared Wi-Fi state file (<store>/nestbox-wifi.dat) updated by host HwBridge. */
+/* Shared Wi-Fi state file (<store>/vos-wifi.dat) updated by host HwBridge. */
 #define NE_WIFI_MAGIC 0x4e425746u
 #define NE_WIFI_MAX_APS 16
 #define NE_WIFI_FLAG_CONNECTED 0x1u
