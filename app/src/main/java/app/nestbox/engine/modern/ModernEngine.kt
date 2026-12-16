@@ -333,13 +333,13 @@ class ModernEngine(
         val hw = v.hardware
         if (hw.ethernetEnabled) {
             if (explicitSwitch) {
-                runCatching { sh("service call ethernet 13 i32 1; cmd wifi set-wifi-enabled disabled; cmd phone data enable", 15_000) }
+                runCatching { sh("cmd wifi set-verbose-logging disabled; service call ethernet 13 i32 1; cmd wifi set-wifi-enabled disabled; cmd phone data enable", 15_000) }
             }
             return
         }
         if (hw.wifiMode == "off") {
             if (explicitSwitch) {
-                runCatching { sh("service call ethernet 13 i32 0; cmd wifi set-wifi-enabled disabled; cmd phone data enable", 15_000) }
+                runCatching { sh("cmd wifi set-verbose-logging disabled; service call ethernet 13 i32 0; cmd wifi set-wifi-enabled disabled; cmd phone data enable", 15_000) }
             }
             return
         }
@@ -353,7 +353,7 @@ class ModernEngine(
                 return
             }
         } else {
-            runCatching { sh("service call ethernet 13 i32 0; cmd phone data enable; cmd wifi set-wifi-enabled enabled; sleep 1", 12_000) }
+            runCatching { sh("cmd wifi set-verbose-logging disabled; service call ethernet 13 i32 0; cmd phone data enable; cmd wifi set-wifi-enabled enabled; sleep 1", 12_000) }
         }
 
         val snap = hwBridge?.syncWifiNow()

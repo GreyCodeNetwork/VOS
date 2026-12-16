@@ -16,8 +16,12 @@
 #include <csignal>
 #include <cstdint>
 #include <cstring>
+#include <linux/genetlink.h>
+#include <linux/netlink.h>
+#include <linux/nl80211.h>
 #include <mutex>
 #include <string>
+#include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -78,18 +82,55 @@ void refresh_wifi_from_bridge() {
     }
 }
 
+void notify_netemu_mlme(bool connect, const std::array<uint8_t, 6>& bssid) {
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
+    if (fd < 0) return;
+    sockaddr_nl sa{};
+    sa.nl_family = AF_NETLINK;
+    if (bind(fd, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) == 0) {
+        struct __attribute__((aligned(4))) {
+            nlmsghdr nl;
+            genlmsghdr ge;
+            nlattr a_if_hdr;
+            uint32_t ifindex;
+            nlattr a_mac_hdr;
+            uint8_t mac[6];
+            uint8_t pad[2];
+        } msg{};
+        msg.nl.nlmsg_len = NLMSG_LENGTH(GENL_HDRLEN) + NLA_ALIGN(sizeof(nlattr) + 4) + NLA_ALIGN(sizeof(nlattr) + 6);
+        msg.nl.nlmsg_type = 26; // NE_NL80211_ID
+        msg.nl.nlmsg_flags = NLM_F_REQUEST;
+        msg.nl.nlmsg_seq = 1;
+        msg.ge.cmd = connect ? NL80211_CMD_CONNECT : NL80211_CMD_DISCONNECT;
+        msg.ge.version = 1;
+        msg.a_if_hdr.nla_len = sizeof(nlattr) + 4;
+        msg.a_if_hdr.nla_type = NL80211_ATTR_IFINDEX;
+        msg.ifindex = 3; // TAWCROOT_NETEMU_WLAN_INDEX
+        msg.a_mac_hdr.nla_len = sizeof(nlattr) + 6;
+        msg.a_mac_hdr.nla_type = NL80211_ATTR_MAC;
+        memcpy(msg.mac, bssid.data(), 6);
+        sockaddr_nl dst{};
+        dst.nl_family = AF_NETLINK;
+        sendto(fd, &msg, msg.nl.nlmsg_len, 0, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+    }
+    close(fd);
+}
+
 void emit_sta_state_changed(int32_t state) {
     AIBinder* cb = nullptr;
     std::vector<uint8_t> ssid_bytes;
     std::array<uint8_t, 6> bssid{};
     {
         std::lock_guard<std::mutex> lock(g_mu);
-        if (!g_sta_cb) return;
-        cb = g_sta_cb;
-        AIBinder_incStrong(cb);
-        ssid_bytes.assign(g_wifi.ssid.begin(), g_wifi.ssid.end());
         bssid = g_wifi.bssid;
+        if (g_sta_cb) {
+            cb = g_sta_cb;
+            AIBinder_incStrong(cb);
+            ssid_bytes.assign(g_wifi.ssid.begin(), g_wifi.ssid.end());
+        }
     }
+    notify_netemu_mlme(state == 9, bssid);
+    if (!cb) return;
     AIBinder_associateClass(cb, g_iface_cb_cls);
     AParcel* in = nullptr;
     AParcel* out = nullptr;

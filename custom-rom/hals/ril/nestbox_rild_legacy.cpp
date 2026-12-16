@@ -25,6 +25,7 @@
 #include <sys/time.h>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -69,6 +70,11 @@ struct SimState {
 std::mutex g_sim_mu;
 SimState g_sim;
 RIL_Env g_ril_env{};
+RIL_Env g_real_env{};
+RIL_RadioFunctions g_real_funcs{};
+RIL_RadioFunctions g_wrapped_funcs{};
+std::mutex g_req_mu;
+std::unordered_map<RIL_Token, int> g_req_map;
 
 void update_sim_from_json(const std::string& json) {
     std::lock_guard<std::mutex> lock(g_sim_mu);
@@ -98,6 +104,51 @@ void update_sim_from_json(const std::string& json) {
 SimState snapshot_sim() {
     std::lock_guard<std::mutex> lock(g_sim_mu);
     return g_sim;
+}
+
+const char* rat_str_of(const SimState& sim) {
+    if (sim.net_type == "NR") return "20";     // RADIO_TECH_NR (5G)
+    if (sim.net_type == "LTE") return "14";   // RADIO_TECH_LTE (LTE)
+    if (sim.net_type == "GSM") return "2";    // RADIO_TECH_EDGE
+    return "3";                               // RADIO_TECH_UMTS (3G)
+}
+
+void wrapped_onRequest(int request, void* data, size_t datalen, RIL_Token t) {
+    if (request == 20 || request == 21) { // VOICE_REGISTRATION_STATE / DATA_REGISTRATION_STATE
+        std::lock_guard<std::mutex> lock(g_req_mu);
+        g_req_map[t] = request;
+    }
+    if (g_real_funcs.onRequest) g_real_funcs.onRequest(request, data, datalen, t);
+}
+
+void wrapped_OnRequestComplete(RIL_Token t, int e, void* response, size_t responselen) {
+    int req = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_req_mu);
+        auto it = g_req_map.find(t);
+        if (it != g_req_map.end()) {
+            req = it->second;
+            g_req_map.erase(it);
+        }
+    }
+    if (e == 0 && (req == 20 || req == 21) && response != nullptr && responselen >= 4 * sizeof(char*)) {
+        char** resp = reinterpret_cast<char**>(response);
+        char* orig1 = resp[1];
+        char* orig2 = resp[2];
+        char* orig3 = resp[3];
+        const SimState sim = snapshot_sim();
+        if (sim.ready) {
+            if (!resp[1] || !resp[1][0] || strcmp(resp[1], "-1") == 0) resp[1] = const_cast<char*>("0001");
+            if (!resp[2] || !resp[2][0] || strcmp(resp[2], "-1") == 0) resp[2] = const_cast<char*>("00000001");
+            resp[3] = const_cast<char*>(rat_str_of(sim));
+        }
+        if (g_real_env.OnRequestComplete) g_real_env.OnRequestComplete(t, e, response, responselen);
+        resp[1] = orig1;
+        resp[2] = orig2;
+        resp[3] = orig3;
+        return;
+    }
+    if (g_real_env.OnRequestComplete) g_real_env.OnRequestComplete(t, e, response, responselen);
 }
 
 std::string to_upper(std::string s) {
@@ -422,19 +473,22 @@ int main() {
     auto ril_register = reinterpret_cast<RegisterFn>(dlsym(libril, "RIL_register"));
     auto ril_init = reinterpret_cast<InitFn>(dlsym(libref, "RIL_Init"));
 
-    g_ril_env.OnRequestComplete =
+    g_real_env.OnRequestComplete =
         reinterpret_cast<decltype(g_ril_env.OnRequestComplete)>(dlsym(libril, "RIL_onRequestComplete"));
-    g_ril_env.OnUnsolicitedResponse =
+    g_real_env.OnUnsolicitedResponse =
         reinterpret_cast<decltype(g_ril_env.OnUnsolicitedResponse)>(dlsym(libril, "RIL_onUnsolicitedResponse"));
-    g_ril_env.RequestTimedCallback =
+    g_real_env.RequestTimedCallback =
         reinterpret_cast<decltype(g_ril_env.RequestTimedCallback)>(dlsym(libril, "RIL_requestTimedCallback"));
-    g_ril_env.OnRequestAck =
+    g_real_env.OnRequestAck =
         reinterpret_cast<decltype(g_ril_env.OnRequestAck)>(dlsym(libril, "RIL_onRequestAck"));
 
-    if (!start_loop || !ril_register || !ril_init || !g_ril_env.OnRequestComplete) {
+    if (!start_loop || !ril_register || !ril_init || !g_real_env.OnRequestComplete) {
         fprintf(stderr, "nestbox-rild: missing RIL symbols: %s\n", dlerror());
         return 1;
     }
+
+    g_ril_env = g_real_env;
+    g_ril_env.OnRequestComplete = wrapped_OnRequestComplete;
 
     start_loop();
     char arg0[] = "nestbox-rild";
@@ -447,7 +501,10 @@ int main() {
         fprintf(stderr, "nestbox-rild: RIL_Init returned null\n");
         return 1;
     }
-    ril_register(funcs);
+    g_real_funcs = *funcs;
+    g_wrapped_funcs = *funcs;
+    g_wrapped_funcs.onRequest = wrapped_onRequest;
+    ril_register(&g_wrapped_funcs);
 
     std::thread(run_sim_sync_loop).detach();
 

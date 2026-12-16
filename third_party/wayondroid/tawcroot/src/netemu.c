@@ -74,7 +74,7 @@
 #define NE_OPER_DOWN 2
 #define NE_OPER_UP 6
 
-#define NE_MAGIC 0x4e455432u
+#define NE_MAGIC 0x4e455433u
 #define NE_LINKS 4
 #define NE_ADDRS 32
 #define NE_SUBS 64
@@ -94,6 +94,9 @@ struct ne_state {
 	struct ne_link link[NE_LINKS];
 	struct ne_addr addr[NE_ADDRS];
 	struct ne_sub sub[NE_SUBS];
+	uint8_t wifi_assoc;
+	uint8_t wifi_bssid[6];
+	uint8_t wifi_pad;
 };
 struct ne_map { long fd; struct ne_state *s; };
 struct ne_un { uint16_t family; char path[108]; };
@@ -784,6 +787,46 @@ static void wifi_default_fill(struct ne_wifi_file *wf)
 	memcpy(wf->aps[0].ssid, "NestBox-WiFi", 12);
 }
 
+static void emit_mlme_connect(struct ne_state *s, const uint8_t *bssid)
+{
+	struct ne_msg m;
+	genl_start(&m, NE_NL80211_ID, 0, 0, 0, NL80211_CMD_CONNECT, 1);
+	attr32(&m, NL80211_ATTR_WIPHY, 0);
+	attr32(&m, NL80211_ATTR_IFINDEX, TAWCROOT_NETEMU_WLAN_INDEX);
+	attr(&m, NL80211_ATTR_MAC, bssid, 6);
+	attr16(&m, NL80211_ATTR_STATUS_CODE, 0);
+	notify_kind(s, NE_NL80211_GRP_MLME, 1, &m);
+	s->wifi_assoc = 1;
+	memcpy(s->wifi_bssid, bssid, 6);
+}
+
+static void emit_mlme_disconnect(struct ne_state *s)
+{
+	struct ne_msg m;
+	genl_start(&m, NE_NL80211_ID, 0, 0, 0, NL80211_CMD_DISCONNECT, 1);
+	attr32(&m, NL80211_ATTR_WIPHY, 0);
+	attr32(&m, NL80211_ATTR_IFINDEX, TAWCROOT_NETEMU_WLAN_INDEX);
+	attr(&m, NL80211_ATTR_MAC, s->wifi_bssid, 6);
+	notify_kind(s, NE_NL80211_GRP_MLME, 1, &m);
+	s->wifi_assoc = 0;
+}
+
+static void sync_wifi_mlme(struct ne_state *s, const struct ne_link *wlan, const struct ne_wifi_file *wf)
+{
+	int assoc = (wf->mode != 0 && wf->connected && wf->ap_count > 0 && wlan && (wlan->flags & NE_IFF_UP));
+	if (assoc) {
+		uint32_t pick = 0;
+		for (uint32_t i = 0; i < wf->ap_count; ++i) {
+			if (wf->aps[i].flags & NE_WIFI_FLAG_CONNECTED) { pick = i; break; }
+		}
+		if (!s->wifi_assoc || memcmp(s->wifi_bssid, wf->aps[pick].bssid, 6) != 0) {
+			emit_mlme_connect(s, wf->aps[pick].bssid);
+		}
+	} else if (s->wifi_assoc) {
+		emit_mlme_disconnect(s);
+	}
+}
+
 __attribute__((noinline))
 static void genl_request(struct ne_state *s, const struct nlmsghdr *h, struct ne_out *o)
 {
@@ -864,6 +907,7 @@ static void genl_request(struct ne_state *s, const struct nlmsghdr *h, struct ne
 		TAWCROOT_PATH_SCRATCH_AUTO(wscratch);
 		struct ne_wifi_file *wf = (struct ne_wifi_file *)wscratch->buf[1];
 		if (!wifi_file_load(wf)) wifi_default_fill(wf);
+		sync_wifi_mlme(s, wlan, wf);
 		struct { long sec; long nsec; } bt = { 0, 0 };
 		(void)TAWC_RAW(TAWC_SYS_clock_gettime, 7 /*CLOCK_BOOTTIME*/, (long)&bt, 0, 0, 0, 0);
 		uint64_t tsf_us = bt.sec > 0 ? ((uint64_t)bt.sec * 1000000ULL + (uint64_t)(bt.nsec / 1000L)) : 1000000ULL;
@@ -917,6 +961,23 @@ static void genl_request(struct ne_state *s, const struct nlmsghdr *h, struct ne
 		if (dump) out_done(o, h);
 		return;
 	}
+	case NL80211_CMD_CONNECT: {
+		TAWCROOT_PATH_SCRATCH_AUTO(wscratch);
+		struct ne_wifi_file *wf = (struct ne_wifi_file *)wscratch->buf[1];
+		if (!wifi_file_load(wf)) wifi_default_fill(wf);
+		const struct rtattr *ma = find_attr(h, GENL_HDRLEN, NL80211_ATTR_MAC);
+		if (ma && RTA_PAYLOAD(ma) == 6) {
+			emit_mlme_connect(s, (const uint8_t *)RTA_DATA(ma));
+		} else {
+			sync_wifi_mlme(s, wlan, wf);
+		}
+		if (h->nlmsg_flags & NLM_F_ACK) out_ack(o, h, 0);
+		return;
+	}
+	case NL80211_CMD_DISCONNECT:
+		emit_mlme_disconnect(s);
+		if (h->nlmsg_flags & NLM_F_ACK) out_ack(o, h, 0);
+		return;
 	case NL80211_CMD_GET_STATION: {
 		TAWCROOT_PATH_SCRATCH_AUTO(wscratch);
 		struct ne_wifi_file *wf = (struct ne_wifi_file *)wscratch->buf[1];
@@ -940,9 +1001,13 @@ static void genl_request(struct ne_state *s, const struct nlmsghdr *h, struct ne
 			}
 		}
 		if (!assoc) {
+			if (s->wifi_assoc) emit_mlme_disconnect(s);
 			if (dump) out_done(o, h);
 			else out_ack(o, h, TAWC_ENOENT);
 			return;
+		}
+		if (!s->wifi_assoc || memcmp(s->wifi_bssid, sta_bssid, 6) != 0) {
+			emit_mlme_connect(s, sta_bssid);
 		}
 		genl_start(&m, NE_NL80211_ID, rf, h->nlmsg_seq, o->port, NL80211_CMD_NEW_STATION, 1);
 		attr32(&m, NL80211_ATTR_IFINDEX, TAWCROOT_NETEMU_WLAN_INDEX);
@@ -958,14 +1023,17 @@ static void genl_request(struct ne_state *s, const struct nlmsghdr *h, struct ne
 		attr8(&m, NL80211_STA_INFO_SIGNAL, (uint8_t)rssi);
 		attr8(&m, NL80211_STA_INFO_SIGNAL_AVG, (uint8_t)rssi);
 		size_t tr = nest_begin(&m, NL80211_STA_INFO_TX_BITRATE);
+		attr16(&m, NL80211_RATE_INFO_BITRATE, 4330);
 		attr32(&m, NL80211_RATE_INFO_BITRATE32, 4330);
 		nest_end(&m, tr);
 		size_t rr = nest_begin(&m, NL80211_STA_INFO_RX_BITRATE);
+		attr16(&m, NL80211_RATE_INFO_BITRATE, 4330);
 		attr32(&m, NL80211_RATE_INFO_BITRATE32, 4330);
 		nest_end(&m, rr);
 		nest_end(&m, si);
 		out_put(o, m.b, m.n);
 		if (dump) out_done(o, h);
+		else if (h->nlmsg_flags & NLM_F_ACK) out_ack(o, h, 0);
 		return;
 	}
 	default:
