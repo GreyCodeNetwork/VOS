@@ -27,9 +27,11 @@ PY="$(command -v python3 || command -v python)"
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
   -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_CXX_FLAGS=-std=c++17 -Wall -Wextra -Wpedantic" >/dev/null
-"$CMAKE" --build "$OUT" --target vine_helper
+"$CMAKE" --build "$OUT" --target vine_helper vine_gralloc
 "$BIN/llvm-strip" -o "$JNI/libvine_helper.so" "$OUT/libvine_helper.so"
 echo "staged $(stat -c %s "$JNI/libvine_helper.so") bytes at jniLibs/arm64-v8a/libvine_helper.so"
+"$BIN/llvm-strip" -o "$JNI/libvine_gralloc.so" "$OUT/libvine_gralloc.so"
+echo "staged $(stat -c %s "$JNI/libvine_gralloc.so") bytes at jniLibs/arm64-v8a/libvine_gralloc.so"
 "$BIN/clang" --target=aarch64-linux-android29 -O2 -fPIE -pie -Wall -o "$OUT/nbsu" "$HERE/nbsu.c"
 "$BIN/llvm-strip" -o "$JNI/libnbsu.so" "$OUT/nbsu"
 echo "staged $(stat -c %s "$JNI/libnbsu.so") bytes at jniLibs/arm64-v8a/libnbsu.so"

@@ -102,6 +102,32 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 { it.skiaVulkan },
             ) { it.copy(skiaVulkan = !it.skiaVulkan) },
             Item.Switch(NbIcons.Internet, "Guest internet access", "Give machines a private network behind the phone's connection", { it.guestInternet }) { it.copy(guestInternet = !it.guestInternet) },
+            Item.Choice(
+                NbIcons.Internet, "Default network mode",
+                listOf(
+                    Option("host_wifi", "Wi-Fi (Host)", "Share the phone's Wi-Fi scan list and connect when host Wi-Fi is connected; fall back to mobile data otherwise"),
+                    Option("sim_wifi", "Wi-Fi (Simulated)", "Use the simulated NestBox-WiFi network"),
+                    Option("ethernet", "Ethernet", "Use virtual wired Ethernet (eth0)"),
+                    Option("mobile", "Mobile data only", "Disable Wi-Fi and Ethernet so guests use mobile data from the host"),
+                ),
+                { it.defaultNetworkMode },
+                { a, k -> a.copy(defaultNetworkMode = k) },
+            ),
+            Item.Choice(
+                NbIcons.Phone, "Default SIM mode",
+                listOf(
+                    Option("simulated", "Simulated SIM", "Emulate a virtual SIM card in the guest"),
+                    Option("host_share", "Host SIM share", "Mirror carrier, country and network state from the phone's SIM"),
+                    Option("off", "Off", "Disable SIM card simulation"),
+                ),
+                { it.defaultSimMode },
+                { a, k -> a.copy(defaultSimMode = k) },
+            ),
+            Item.Switch(
+                NbIcons.Phone, "Simulate both cameras",
+                "Emulate both front and back cameras with animated virtual feeds instead of physical host cameras",
+                { it.simulateBothCameras },
+            ) { it.copy(simulateBothCameras = !it.simulateBothCameras) },
             Item.Switch(
                 NbIcons.Memory, "Low memory mode",
                 "Android Go settings, smaller app heaps and fewer cached apps in Modern machines. Applies from the next start",

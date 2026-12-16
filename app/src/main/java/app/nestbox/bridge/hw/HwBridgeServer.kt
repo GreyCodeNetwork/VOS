@@ -35,6 +35,8 @@ class HwBridgeServer(
     private val host: HostInfo,
     private val scope: CoroutineScope,
     initialVm: VmConfig,
+    private val tawcrootDir: java.io.File? = null,
+    private val onHostWifiChanged: ((WifiBridge.WifiStateSnapshot) -> Unit)? = null,
 ) {
     @Volatile
     private var vm: VmConfig = initialVm
@@ -47,6 +49,9 @@ class HwBridgeServer(
     private var serverSocket: LocalServerSocket? = null
     private var acceptJob: Job? = null
     private var gnssPushJob: Job? = null
+    private var wifiSyncJob: Job? = null
+    @Volatile
+    private var lastWifiKey: Triple<String, Boolean, String?>? = null
     private val clients = CopyOnWriteArrayList<ClientSession>()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -73,9 +78,17 @@ class HwBridgeServer(
         return gnss.hostCoordinates()
     }
 
+    fun syncWifiNow(): WifiBridge.WifiStateSnapshot {
+        val s = wifi.writeNetemuState(tawcrootDir, vm.hardware)
+        lastWifiKey = Triple(s.mode, s.connected, s.activeSsid)
+        return s
+    }
+
     fun start() {
         if (serverSocket != null) return
         gnss.startHostUpdates()
+        wifi.startMonitor()
+        syncWifiNow()
         val srv = LocalServerSocket(socketName())
         serverSocket = srv
         acceptJob = scope.launch(Dispatchers.IO) {
@@ -84,12 +97,35 @@ class HwBridgeServer(
                 launch { handleClient(sock) }
             }
         }
+        wifiSyncJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(4_000)
+                val cur = vm
+                val s = wifi.writeNetemuState(tawcrootDir, cur.hardware)
+                val key = Triple(s.mode, s.connected, s.activeSsid)
+                if (key != lastWifiKey) {
+                    lastWifiKey = key
+                    val payload = wifi.stateJson(s).encodeToByteArray()
+                    for (c in clients) {
+                        runCatching {
+                            synchronized(c.out) {
+                                HwProtocol.writeFrame(c.out, HwProtocol.CH_WIFI, HwProtocol.OP_WIFI_EVENT, HwProtocol.FLAG_PUSH, 0, payload)
+                            }
+                        }
+                    }
+                    onHostWifiChanged?.invoke(s)
+                }
+            }
+        }
     }
 
     fun updateConfig(updated: VmConfig) {
         vm = updated
+        camera.updateProfile(updated.hardware)
+        val wifiSnap = wifi.writeNetemuState(tawcrootDir, updated.hardware)
+        lastWifiKey = Triple(wifiSnap.mode, wifiSnap.connected, wifiSnap.activeSsid)
         val simPayload = sim.stateJson(updated.spoof, updated.hardware).encodeToByteArray()
-        val wifiPayload = wifi.stateJson(updated.hardware).encodeToByteArray()
+        val wifiPayload = wifi.stateJson(wifiSnap).encodeToByteArray()
         val cfgPayload = configSnapshotJson(updated).encodeToByteArray()
         for (c in clients) {
             runCatching {
@@ -105,13 +141,16 @@ class HwBridgeServer(
     fun stop() {
         acceptJob?.cancel()
         gnssPushJob?.cancel()
+        wifiSyncJob?.cancel()
         acceptJob = null
         gnssPushJob = null
+        wifiSyncJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
         for (c in clients) runCatching { c.socket.close() }
         clients.clear()
         camera.close()
+        wifi.stopMonitor()
         gnss.stop()
         sensors.stop()
     }
@@ -188,10 +227,13 @@ class HwBridgeServer(
                 else -> replyJson(session, f, "{}")
             }
 
-            HwProtocol.CH_WIFI -> when (f.op) {
-                HwProtocol.OP_WIFI_GET_STATE -> replyJson(session, f, wifi.stateJson(cur.hardware))
-                HwProtocol.OP_WIFI_SCAN -> replyJson(session, f, wifi.scanJson(cur.hardware))
-                else -> replyJson(session, f, wifi.stateJson(cur.hardware))
+            HwProtocol.CH_WIFI -> {
+                val snap = wifi.writeNetemuState(tawcrootDir, cur.hardware)
+                when (f.op) {
+                    HwProtocol.OP_WIFI_GET_STATE -> replyJson(session, f, wifi.stateJson(snap))
+                    HwProtocol.OP_WIFI_SCAN -> replyJson(session, f, wifi.scanJson(cur.hardware))
+                    else -> replyJson(session, f, wifi.stateJson(snap))
+                }
             }
 
             HwProtocol.CH_GNSS -> when (f.op) {
@@ -292,6 +334,7 @@ class HwBridgeServer(
         put("simMode", vm.hardware.simMode)
         put("cameraMode", vm.hardware.cameraMode)
         put("wifiMode", vm.hardware.wifiMode)
+        put("ethernetEnabled", vm.hardware.ethernetEnabled)
         put("locationMode", vm.hardware.locationMode)
         put("sensorMode", vm.hardware.sensorMode)
         put("bluetoothEnabled", vm.hardware.bluetoothEnabled)

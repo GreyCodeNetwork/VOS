@@ -31,14 +31,16 @@ data class HardwareProfile(
     val simImei: String = "358240051111110",
     val simNetworkType: String = "LTE",
     val simSignalDbm: Int = -75,
-    /** "host_back" | "host_front" | "stream" | "off" */
-    val cameraMode: String = "host_back",
+    /** "host_both" | "host_back" | "host_front" | "simulated" | "stream" | "off" */
+    val cameraMode: String = "host_both",
     val cameraStreamUri: String = "",
     val cameraWidth: Int = 1280,
     val cameraHeight: Int = 720,
     val cameraFps: Int = 30,
     /** "host_mirror" | "simulated" | "off" */
     val wifiMode: String = "host_mirror",
+    /** True when virtual Ethernet (eth0) should be active instead of Wi-Fi; if both are off, mobile data connects. */
+    val ethernetEnabled: Boolean = false,
     val wifiSsid: String = "NestBox-WiFi",
     val wifiBssid: String = "02:00:00:57:44:10",
     val wifiRssi: Int = -48,

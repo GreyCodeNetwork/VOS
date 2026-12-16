@@ -58,6 +58,8 @@ static VkFormat g_failed_ext_fmts[EXT_FMT_CAP];
 static int g_n_failed_ext = 0;
 
 static PFN_vkGetInstanceProcAddr real_gipa = NULL;
+static PFN_vkGetPhysicalDeviceImageFormatProperties2 real_gpifp2 = NULL;
+static PFN_vkGetPhysicalDeviceImageFormatProperties2 real_gpifp2_khr = NULL;
 static PFN_vkGetDeviceProcAddr real_gdpa = NULL;
 static PFN_vkCreateDevice real_cd = NULL;
 static PFN_vkCreateImage real_ci = NULL;
@@ -81,6 +83,10 @@ static void ensure_vk(void) {
         g_vk = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
         if (g_vk) {
             real_gipa = (PFN_vkGetInstanceProcAddr)dlsym(g_vk, "vkGetInstanceProcAddr");
+            real_gpifp2 = (PFN_vkGetPhysicalDeviceImageFormatProperties2)dlsym(
+                g_vk, "vkGetPhysicalDeviceImageFormatProperties2");
+            real_gpifp2_khr = (PFN_vkGetPhysicalDeviceImageFormatProperties2)dlsym(
+                g_vk, "vkGetPhysicalDeviceImageFormatProperties2KHR");
             real_gdpa = (PFN_vkGetDeviceProcAddr)dlsym(g_vk, "vkGetDeviceProcAddr");
             real_cd = (PFN_vkCreateDevice)dlsym(g_vk, "vkCreateDevice");
             real_ci = (PFN_vkCreateImage)dlsym(g_vk, "vkCreateImage");
@@ -112,7 +118,9 @@ static uint32_t vk_to_ahb_fmt(VkFormat fmt) {
         case VK_FORMAT_D32_SFLOAT: return AHARDWAREBUFFER_FORMAT_D32_FLOAT;
         case VK_FORMAT_D32_SFLOAT_S8_UINT: return AHARDWAREBUFFER_FORMAT_D32_FLOAT_S8_UINT;
         case VK_FORMAT_S8_UINT: return AHARDWAREBUFFER_FORMAT_S8_UINT;
-        case VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM: return AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420;
+        /* NOTE: Do NOT map 3-plane G8_B8_R8_3PLANE_420_UNORM to Y8Cb8Cr8_420 (2-plane NV12 on
+         * Adreno): binding a 2-plane AHB to a 3-plane VkImage leaves Plane 2 NULL and crashes
+         * vulkan.adreno.so inside vkCmdCopyBufferToImage/vkCmdCopyImageToBuffer! */
         case VK_FORMAT_G8_B8R8_2PLANE_420_UNORM: return AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420;
         case VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16: return 0x36; /* P010 */
         default: return 0;
@@ -322,13 +330,72 @@ static VkResult alloc_via_ahb_import(
     return r;
 }
 
+static VkResult filter_gpifp2(
+        PFN_vkGetPhysicalDeviceImageFormatProperties2 real_fn,
+        VkPhysicalDevice pd,
+        const VkPhysicalDeviceImageFormatInfo2 *info,
+        VkImageFormatProperties2 *props) {
+    if (!real_fn) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r = real_fn(pd, info, props);
+    if (r == VK_SUCCESS && info && props &&
+        info->format == VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM) {
+        const VkPhysicalDeviceExternalImageFormatInfo *ext_in = NULL;
+        for (const VkBaseInStructure *p = (const VkBaseInStructure *)info->pNext; p; p = p->pNext) {
+            if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO) {
+                ext_in = (const VkPhysicalDeviceExternalImageFormatInfo *)p;
+                break;
+            }
+        }
+        if (ext_in && (ext_in->handleType & VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID)) {
+            for (VkBaseOutStructure *p = (VkBaseOutStructure *)props->pNext; p; p = p->pNext) {
+                if (p->sType == VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES) {
+                    VkExternalImageFormatProperties *ep = (VkExternalImageFormatProperties *)p;
+                    ep->externalMemoryProperties.externalMemoryFeatures = 0;
+                    ep->externalMemoryProperties.exportFromImportedHandleTypes = 0;
+                    ep->externalMemoryProperties.compatibleHandleTypes = 0;
+                }
+            }
+        }
+    }
+    return r;
+}
+
+__attribute__((visibility("default")))
+VKAPI_ATTR VkResult VKAPI_CALL shim_vkGetPhysicalDeviceImageFormatProperties2(
+        VkPhysicalDevice pd, const VkPhysicalDeviceImageFormatInfo2 *info, VkImageFormatProperties2 *props) {
+    if (!real_gpifp2) ensure_vk();
+    return filter_gpifp2(real_gpifp2, pd, info, props);
+}
+
+__attribute__((visibility("default")))
+VKAPI_ATTR VkResult VKAPI_CALL shim_vkGetPhysicalDeviceImageFormatProperties2KHR(
+        VkPhysicalDevice pd, const VkPhysicalDeviceImageFormatInfo2 *info, VkImageFormatProperties2 *props) {
+    if (!real_gpifp2_khr) ensure_vk();
+    return filter_gpifp2(real_gpifp2_khr ? real_gpifp2_khr : real_gpifp2, pd, info, props);
+}
+
 __attribute__((visibility("default")))
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(
         VkDevice dev, const VkImageCreateInfo *ci,
         const VkAllocationCallbacks *alloc, VkImage *out) {
     if (!real_ci) ensure_vk();
     if (!real_ci) return VK_ERROR_INITIALIZATION_FAILED;
-    VkResult r = real_ci(dev, ci, alloc, out);
+    VkImageCreateInfo local_ci;
+    const VkImageCreateInfo *use_ci = ci;
+    if (ci && ci->format == VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM && ci->pNext) {
+        /* Strip VkExternalMemoryImageCreateInfo so Adreno creates a normal 3-plane VkImage
+         * (Adreno does not support 3-plane external AHB images cleanly). */
+        const VkBaseInStructure *p = (const VkBaseInStructure *)ci->pNext;
+        while (p && p->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO) {
+            p = p->pNext;
+        }
+        if (p != ci->pNext) {
+            local_ci = *ci;
+            local_ci.pNext = p;
+            use_ci = &local_ci;
+        }
+    }
+    VkResult r = real_ci(dev, use_ci, alloc, out);
     if (r == VK_SUCCESS && ci && out) {
         img_put((uint64_t)(uintptr_t)dev, (uint64_t)(uintptr_t)*out,
                 ci->format, ci->extent.width, ci->extent.height);
@@ -372,6 +439,26 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
     found = img_get_locked((uint64_t)(uintptr_t)dev, (uint64_t)(uintptr_t)ded->image, &info);
     if (found && vk_to_ahb_fmt(info.fmt) != 0) skip_export = fmt_export_failed_locked(info.fmt);
     pthread_mutex_unlock(&g_mu);
+
+    if (found && info.fmt == VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM) {
+        /* Allocate normal non-exported VkDeviceMemory (strip VkExportMemoryAllocateInfo)
+         * matching our stripped non-external 3-plane VkImage. */
+        VkMemoryAllocateInfo plain_ai = *ai;
+        const VkBaseInStructure *p = (const VkBaseInStructure *)ai->pNext;
+        while (p && p->sType == VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO) {
+            p = p->pNext;
+        }
+        if (p == ai->pNext && p != NULL) {
+            /* VkExportMemoryAllocateInfo is deeper in pNext; try direct fallback without export. */
+            VkMemoryDedicatedAllocateInfo plain_ded = {
+                VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, NULL, ded->image, VK_NULL_HANDLE
+            };
+            plain_ai.pNext = &plain_ded;
+        } else {
+            plain_ai.pNext = p;
+        }
+        return real_am(dev, &plain_ai, alloc, out);
+    }
 
     if (skip_export) {
         VkResult r_imp = alloc_via_ahb_import(dev, &info, ded->image, alloc, out);
@@ -469,6 +556,14 @@ __attribute__((visibility("default")))
 PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice dev, const char *name) {
     ensure_vk();
     PFN_vkVoidFunction fn = real_gdpa ? real_gdpa(dev, name) : NULL;
+    if (!strcmp(name, "vkGetPhysicalDeviceImageFormatProperties2")) {
+        if (!real_gpifp2) real_gpifp2 = (PFN_vkGetPhysicalDeviceImageFormatProperties2)fn;
+        return (PFN_vkVoidFunction)shim_vkGetPhysicalDeviceImageFormatProperties2;
+    }
+    if (!strcmp(name, "vkGetPhysicalDeviceImageFormatProperties2KHR")) {
+        if (!real_gpifp2_khr) real_gpifp2_khr = (PFN_vkGetPhysicalDeviceImageFormatProperties2)fn;
+        return (PFN_vkVoidFunction)shim_vkGetPhysicalDeviceImageFormatProperties2KHR;
+    }
     return wrap_fn(name, fn);
 }
 
@@ -484,6 +579,14 @@ PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance inst, const char 
     if (!strcmp(name, "vkCreateDevice")) {
         if (!real_cd) real_cd = (PFN_vkCreateDevice)fn;
         return (PFN_vkVoidFunction)vkCreateDevice;
+    }
+    if (!strcmp(name, "vkGetPhysicalDeviceImageFormatProperties2")) {
+        if (!real_gpifp2) real_gpifp2 = (PFN_vkGetPhysicalDeviceImageFormatProperties2)fn;
+        return (PFN_vkVoidFunction)shim_vkGetPhysicalDeviceImageFormatProperties2;
+    }
+    if (!strcmp(name, "vkGetPhysicalDeviceImageFormatProperties2KHR")) {
+        if (!real_gpifp2_khr) real_gpifp2_khr = (PFN_vkGetPhysicalDeviceImageFormatProperties2)fn;
+        return (PFN_vkVoidFunction)shim_vkGetPhysicalDeviceImageFormatProperties2KHR;
     }
     return wrap_fn(name, fn);
 }

@@ -287,7 +287,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- Settings
-    fun updateSettings(change: (AppSettings) -> AppSettings) = app.settings.update(change)
+    fun updateSettings(change: (AppSettings) -> AppSettings) {
+        val prev = app.settings.settings.value
+        app.settings.update(change)
+        val cur = app.settings.settings.value
+
+        val simCamChanged = cur.simulateBothCameras != prev.simulateBothCameras
+        val simModeChanged = cur.defaultSimMode != prev.defaultSimMode
+        val netModeChanged = cur.defaultNetworkMode != prev.defaultNetworkMode
+        if (!simCamChanged && !simModeChanged && !netModeChanged) return
+
+        val curVms = repo.vms.value.toList()
+        curVms.forEach { entry ->
+            repo.update(entry.id) { existing ->
+                var hw = existing.hardware
+                var sp = existing.spoof
+                if (simCamChanged && hw.cameraMode != "off" && hw.cameraMode != "stream") {
+                    hw = hw.copy(cameraMode = if (cur.simulateBothCameras) "simulated" else "host_both")
+                }
+                if (simModeChanged) {
+                    hw = hw.copy(simMode = cur.defaultSimMode)
+                    sp = sp.copy(simulateSim = cur.defaultSimMode != "off")
+                }
+                if (netModeChanged) {
+                    hw = when (cur.defaultNetworkMode) {
+                        "ethernet" -> hw.copy(ethernetEnabled = true, wifiMode = "off")
+                        "sim_wifi" -> hw.copy(ethernetEnabled = false, wifiMode = "simulated")
+                        "mobile" -> hw.copy(ethernetEnabled = false, wifiMode = "off")
+                        else -> hw.copy(ethernetEnabled = false, wifiMode = "host_mirror")
+                    }
+                }
+                existing.copy(hardware = hw, spoof = sp)
+            }
+            val updated = repo.get(entry.id) ?: return@forEach
+            if (status(updated) == VmStatus.Running) {
+                viewModelScope.launch {
+                    if (simModeChanged) engine.applySpoof(entry.id, updated.spoof)
+                    engine.applyHardware(entry.id, updated.hardware)
+                }
+            }
+        }
+    }
 
     // ---- Machines
     fun start(id: String) {
@@ -413,10 +453,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Creates the machine and starts it. Returns the new id. */
     fun createFromDraft(): String {
         val d = _draft.value
+        val s = app.settings.settings.value
+        val camMode = if (s.simulateBothCameras) "simulated" else "host_both"
+        val (eth, wifiMode) = when (s.defaultNetworkMode) {
+            "ethernet" -> true to "off"
+            "sim_wifi" -> false to "simulated"
+            "mobile" -> false to "off"
+            else -> false to "host_mirror"
+        }
         val vm = VmConfig(
             id = repo.newId(), name = d.name.ifBlank { "Machine" }, engine = d.engine, romId = d.rom,
             importUri = d.importUri, preset = d.preset, res = d.res,
             root = d.root, xposed = d.xposed, gms = d.gms || Catalog.rom(d.rom).gms, keepAlive = d.keepAlive, shared = d.shared,
+            spoof = SpoofProfile(simulateSim = s.defaultSimMode != "off"),
+            hardware = HardwareProfile(
+                simMode = s.defaultSimMode,
+                cameraMode = camMode,
+                wifiMode = wifiMode,
+                ethernetEnabled = eth,
+            ),
         )
         repo.add(vm)
         start(vm.id)
@@ -450,7 +505,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun requestMissingHwPermissions(hw: HardwareProfile) {
         val needed = ArrayList<String>()
-        if (hw.cameraMode == "host_back" || hw.cameraMode == "host_front") needed += Manifest.permission.CAMERA
+        if (hw.cameraMode == "host_both" || hw.cameraMode == "host_back" || hw.cameraMode == "host_front") {
+            needed += Manifest.permission.CAMERA
+        }
         if (hw.locationMode == "host_gps" || hw.locationMode == "auto" || hw.wifiMode == "host_mirror") {
             needed += Manifest.permission.ACCESS_FINE_LOCATION
         }

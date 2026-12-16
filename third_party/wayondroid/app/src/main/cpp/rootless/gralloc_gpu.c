@@ -264,6 +264,13 @@ static int transfer(cb_handle* cb, int to_host) {
         uint32_t req[12] = {2, cb->hostHandle, (uint32_t)to_host, 0, 0, width_of(cb) * height_of(cb), 1, 0};
         return request(req, NULL, NULL);
     }
+    if (!to_host && (cb->format == FMT_YCBCR_420_888 || cb->format == FMT_YV12) &&
+        !(cb->usage & 0x200u /* USAGE_HW_RENDER */)) {
+        /* Planar YUV buffers written on CPU (camera HAL / SW codecs) live directly
+         * in the shared memfd; avoid host readColorBufferYUV (vkCmdCopyImageToBuffer)
+         * which crashes Adreno Vulkan drivers when reading YUV images back. */
+        return 0;
+    }
     struct format_info fi;
     format_info(cb->format, &fi);
     uint32_t req[12] = {2, cb->hostHandle, (uint32_t)to_host, 0, 0, width_of(cb), height_of(cb),

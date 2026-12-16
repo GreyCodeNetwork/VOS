@@ -47,6 +47,12 @@ data class AppSettings(
     val saveBootLogs: Boolean = true,
     /** Android Go settings, smaller app heaps and fewer cached apps in Modern guests. */
     val lowMemory: Boolean = true,
+    /** Simulate both back and front virtual cameras instead of using host device lenses. */
+    val simulateBothCameras: Boolean = false,
+    /** Default SIM bridge mode applied to machines ("simulated", "host_share", or "off"). */
+    val defaultSimMode: String = "simulated",
+    /** Default network mode applied to machines ("host_wifi", "sim_wifi", "ethernet", or "mobile"). */
+    val defaultNetworkMode: String = "host_wifi",
 )
 
 class SettingsStore(context: Context) {

@@ -47,6 +47,7 @@
 #define NE_INET 2
 #define NE_INET6 10
 #define NE_NETLINK 16
+#define NE_PACKET 17
 #define NE_DGRAM 2
 #define NE_CLOEXEC 02000000
 #define NE_MSG_CTRUNC 0x8
@@ -74,7 +75,7 @@
 #define NE_OPER_UP 6
 
 #define NE_MAGIC 0x4e455432u
-#define NE_LINKS 3
+#define NE_LINKS 4
 #define NE_ADDRS 32
 #define NE_SUBS 64
 #define NE_MAX_IOV 16
@@ -97,6 +98,8 @@ struct ne_state {
 struct ne_map { long fd; struct ne_state *s; };
 struct ne_un { uint16_t family; char path[108]; };
 struct ne_nl { uint16_t family, pad; uint32_t pid, groups; };
+struct ne_ll { uint16_t family, proto; int32_t ifindex; uint16_t hatype; uint8_t pkttype, halen; uint8_t addr[8]; };
+_Static_assert(sizeof(struct ne_ll) == 20, "struct sockaddr_ll is 20 bytes");
 struct ne_iov { uint64_t base, len; };
 struct ne_mh {
 	uint64_t name;
@@ -117,7 +120,8 @@ struct ne_ifreq {
 _Static_assert(sizeof(struct ne_ifreq) == 40, "struct ifreq is 40 bytes");
 
 static const uint8_t eth_mac[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x01 };
-static const uint8_t wlan_mac[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x10 };
+static const uint8_t wlan_mac[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x12 };
+static const uint8_t radio_mac[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x20 };
 
 static int enabled(void)
 {
@@ -128,7 +132,7 @@ static void defaults(struct ne_state *s)
 {
 	memset(s, 0, sizeof *s);
 	s->magic = NE_MAGIC;
-	struct ne_link *lo = &s->link[0], *eth = &s->link[1], *wlan = &s->link[2];
+	struct ne_link *lo = &s->link[0], *eth = &s->link[1], *wlan = &s->link[2], *radio = &s->link[3];
 	lo->index = 1;
 	lo->flags = NE_IFF_UP | NE_IFF_LOOPBACK | NE_IFF_RUNNING | NE_IFF_LOWER_UP;
 	lo->mtu = 65536;
@@ -146,6 +150,12 @@ static void defaults(struct ne_state *s)
 	wlan->type = NE_ARPHRD_ETHER;
 	memcpy(wlan->mac, wlan_mac, 6);
 	memcpy(wlan->name, "wlan0", 6);
+	radio->index = TAWCROOT_NETEMU_RADIO_INDEX;
+	radio->flags = NE_IFF_BROADCAST | NE_IFF_MULTICAST;
+	radio->mtu = 1500;
+	radio->type = NE_ARPHRD_ETHER;
+	memcpy(radio->mac, radio_mac, 6);
+	memcpy(radio->name, "radio0", 7);
 	struct ne_addr *a = &s->addr[0];
 	a->index = 1; a->family = NE_INET; a->prefix = 8; a->scope = RT_SCOPE_HOST;
 	a->used = 1; a->flags = IFA_F_PERMANENT;
@@ -191,10 +201,11 @@ static void state_close(struct ne_map *m)
 	tawc_close((int)m->fd);
 }
 
-static size_t stub_prefix(char *out, size_t cap, int is_genl)
+static size_t stub_prefix(char *out, size_t cap, int kind)
 {
 	size_t n = 0;
-	(void)tawc_str_append(out, cap, &n, is_genl ? "tawcrtgn." : "tawcrtnl.");
+	const char *tag = kind == 2 ? "tawcrtpk." : kind == 1 ? "tawcrtgn." : "tawcrtnl.";
+	(void)tawc_str_append(out, cap, &n, tag);
 	(void)tawc_str_append_dec(out, cap, &n, tawcroot_namespace.init_pid);
 	(void)tawc_str_append(out, cap, &n, ".");
 	return n;
@@ -209,7 +220,7 @@ static long stub_addr_kind(struct ne_un *un, uint32_t port, int is_genl)
 	return (long)(sizeof(uint16_t) + n);
 }
 
-/* The port id of a netlink stub, or 0 when `fd` is not one. */
+/* The port id of a netemu stub socket, or 0 when `fd` is not one. */
 static uint32_t stub_port_kind(long fd, int *out_genl)
 {
 	if (!enabled() || fd < TAWCROOT_RESERVED_FD_BASE) return 0;
@@ -219,7 +230,7 @@ static uint32_t stub_port_kind(long fd, int *out_genl)
 	    un.family != NE_UNIX || len <= sizeof(uint16_t) + 1 || un.path[0])
 		return 0;
 	size_t end = len - sizeof(uint16_t);
-	for (int k = 0; k < 2; ++k) {
+	for (int k = 0; k < 3; ++k) {
 		char pre[48];
 		size_t n = stub_prefix(pre, sizeof pre, k);
 		if (end <= 1 + n || memcmp(un.path + 1, pre, n)) continue;
@@ -296,6 +307,7 @@ static void nest_end(struct ne_msg *m, size_t off)
 	}
 }
 
+static void attr64(struct ne_msg *m, uint16_t type, uint64_t v) { attr(m, type, &v, 8); }
 static void attr32(struct ne_msg *m, uint16_t type, uint32_t v) { attr(m, type, &v, 4); }
 static void attr16(struct ne_msg *m, uint16_t type, uint16_t v) { attr(m, type, &v, 2); }
 static void attr8(struct ne_msg *m, uint16_t type, uint8_t v) { attr(m, type, &v, 1); }
@@ -683,6 +695,15 @@ static void genl_send_mcast(struct ne_state *s, uint8_t cmd, int group, int32_t 
 	attr32(&m, NL80211_ATTR_WIPHY, 0);
 	attr32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
 	attr32(&m, NL80211_ATTR_GENERATION, 1);
+	if (cmd == NL80211_CMD_NEW_SCAN_RESULTS) {
+		size_t ss = nest_begin(&m, NL80211_ATTR_SCAN_SSIDS);
+		attr(&m, 0, "", 0);
+		nest_end(&m, ss);
+		size_t sf = nest_begin(&m, NL80211_ATTR_SCAN_FREQUENCIES);
+		attr32(&m, 0, 5180);
+		attr32(&m, 1, 2412);
+		nest_end(&m, sf);
+	}
 	notify_kind(s, group, 1, &m);
 }
 
@@ -731,6 +752,36 @@ static void genl_add_band(struct ne_msg *m, uint16_t band_attr, const uint32_t *
 	}
 	nest_end(m, fl);
 	nest_end(m, b);
+}
+
+static int wifi_file_load(struct ne_wifi_file *wf)
+{
+	TAWCROOT_PATH_SCRATCH_AUTO(s);
+	char *path = s->buf[0];
+	if (store_file(path, "/nestbox-wifi.dat") < 0) return 0;
+	long fd = tawc_openat(AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0) return 0;
+	long n = tawc_read((int)fd, wf, sizeof *wf);
+	tawc_close((int)fd);
+	if (n < (long)offsetof(struct ne_wifi_file, aps) || wf->magic != NE_WIFI_MAGIC) return 0;
+	if (wf->ap_count > NE_WIFI_MAX_APS) wf->ap_count = NE_WIFI_MAX_APS;
+	return 1;
+}
+
+static void wifi_default_fill(struct ne_wifi_file *wf)
+{
+	memset(wf, 0, sizeof *wf);
+	wf->magic = NE_WIFI_MAGIC;
+	wf->mode = 2;
+	wf->connected = 1;
+	wf->ap_count = 1;
+	static const uint8_t def_bssid[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x10 };
+	memcpy(wf->aps[0].bssid, def_bssid, 6);
+	wf->aps[0].ssid_len = 12;
+	wf->aps[0].flags = NE_WIFI_FLAG_CONNECTED;
+	wf->aps[0].freq_mhz = 5180;
+	wf->aps[0].rssi_dbm = -48;
+	memcpy(wf->aps[0].ssid, "NestBox-WiFi", 12);
 }
 
 __attribute__((noinline))
@@ -810,31 +861,92 @@ static void genl_request(struct ne_state *s, const struct nlmsghdr *h, struct ne
 		genl_send_mcast(s, NL80211_CMD_NEW_SCAN_RESULTS, NE_NL80211_GRP_SCAN, TAWCROOT_NETEMU_WLAN_INDEX);
 		return;
 	case NL80211_CMD_GET_SCAN: {
-		static const uint8_t bssid[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x10 };
-		static const uint8_t ies[] = { 0, 12, 'N','e','s','t','B','o','x','-','W','i','F','i',
-					       1, 4, 0x82, 0x84, 0x8b, 0x96 };
-		genl_start(&m, NE_NL80211_ID, rf, h->nlmsg_seq, o->port, NL80211_CMD_NEW_SCAN_RESULTS, 1);
-		attr32(&m, NL80211_ATTR_WIPHY, 0);
-		attr32(&m, NL80211_ATTR_IFINDEX, TAWCROOT_NETEMU_WLAN_INDEX);
-		size_t bss = nest_begin(&m, NL80211_ATTR_BSS);
-		attr(&m, NL80211_BSS_BSSID, bssid, 6);
-		attr32(&m, NL80211_BSS_FREQUENCY, 5180);
-		attr32(&m, NL80211_BSS_SIGNAL_MBM, (uint32_t)(int32_t)-4800);
-		attr32(&m, NL80211_BSS_STATUS, NL80211_BSS_STATUS_ASSOCIATED);
-		attr32(&m, NL80211_BSS_SEEN_MS_AGO, 40);
-		attr16(&m, NL80211_BSS_CAPABILITY, 0x0411);
-		attr16(&m, NL80211_BSS_BEACON_INTERVAL, 100);
-		attr(&m, NL80211_BSS_INFORMATION_ELEMENTS, ies, sizeof ies);
-		nest_end(&m, bss);
-		out_put(o, m.b, m.n);
+		TAWCROOT_PATH_SCRATCH_AUTO(wscratch);
+		struct ne_wifi_file *wf = (struct ne_wifi_file *)wscratch->buf[1];
+		if (!wifi_file_load(wf)) wifi_default_fill(wf);
+		struct { long sec; long nsec; } bt = { 0, 0 };
+		(void)TAWC_RAW(TAWC_SYS_clock_gettime, 7 /*CLOCK_BOOTTIME*/, (long)&bt, 0, 0, 0, 0);
+		uint64_t tsf_us = bt.sec > 0 ? ((uint64_t)bt.sec * 1000000ULL + (uint64_t)(bt.nsec / 1000L)) : 1000000ULL;
+		static const uint8_t rates_ie[6] = { 1, 4, 0x82, 0x84, 0x8b, 0x96 };
+		static const uint8_t rsn_ie[22] = {
+			48, 20, 1, 0,
+			0x00, 0x0f, 0xac, 0x04,
+			1, 0, 0x00, 0x0f, 0xac, 0x04,
+			1, 0, 0x00, 0x0f, 0xac, 0x02,
+			0, 0
+		};
+		for (uint32_t i = 0; wf->mode != 0 && i < wf->ap_count; ++i) {
+			const struct ne_wifi_ap *ap = &wf->aps[i];
+			uint8_t slen = ap->ssid_len <= 32 ? ap->ssid_len : 32;
+			uint8_t ies[2 + 32 + 6 + 22];
+			size_t ie_len = 0;
+			ies[ie_len++] = 0;
+			ies[ie_len++] = slen;
+			if (slen) {
+				memcpy(ies + ie_len, ap->ssid, slen);
+				ie_len += slen;
+			}
+			memcpy(ies + ie_len, rates_ie, sizeof rates_ie);
+			ie_len += sizeof rates_ie;
+			int secured = (ap->flags & NE_WIFI_FLAG_SECURED) != 0;
+			if (secured) {
+				memcpy(ies + ie_len, rsn_ie, sizeof rsn_ie);
+				ie_len += sizeof rsn_ie;
+			}
+			int32_t rssi = ap->rssi_dbm;
+			if (rssi > -20) rssi = -20;
+			if (rssi < -100) rssi = -100;
+			uint32_t freq = ap->freq_mhz > 2400 ? ap->freq_mhz : 5180;
+			genl_start(&m, NE_NL80211_ID, rf, h->nlmsg_seq, o->port, NL80211_CMD_NEW_SCAN_RESULTS, 1);
+			attr32(&m, NL80211_ATTR_WIPHY, 0);
+			attr32(&m, NL80211_ATTR_IFINDEX, TAWCROOT_NETEMU_WLAN_INDEX);
+			size_t bss = nest_begin(&m, NL80211_ATTR_BSS);
+			attr(&m, NL80211_BSS_BSSID, ap->bssid, 6);
+			attr32(&m, NL80211_BSS_FREQUENCY, freq);
+			attr64(&m, NL80211_BSS_TSF, tsf_us);
+			attr16(&m, NL80211_BSS_BEACON_INTERVAL, 100);
+			attr16(&m, NL80211_BSS_CAPABILITY, secured ? 0x0411 : 0x0401);
+			attr(&m, NL80211_BSS_INFORMATION_ELEMENTS, ies, ie_len);
+			attr32(&m, NL80211_BSS_SIGNAL_MBM, (uint32_t)(rssi * 100));
+			if (wf->connected && (ap->flags & NE_WIFI_FLAG_CONNECTED) && wlan && (wlan->flags & NE_IFF_UP))
+				attr32(&m, 9 /* NL80211_BSS_STATUS */, 1 /* NL80211_BSS_STATUS_ASSOCIATED */);
+			attr32(&m, NL80211_BSS_SEEN_MS_AGO, 10 + i * 5);
+			nest_end(&m, bss);
+			out_put(o, m.b, m.n);
+		}
 		if (dump) out_done(o, h);
 		return;
 	}
 	case NL80211_CMD_GET_STATION: {
-		static const uint8_t bssid[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x10 };
-		genl_start(&m, NE_NL80211_ID, 0, h->nlmsg_seq, o->port, NL80211_CMD_NEW_STATION, 1);
+		TAWCROOT_PATH_SCRATCH_AUTO(wscratch);
+		struct ne_wifi_file *wf = (struct ne_wifi_file *)wscratch->buf[1];
+		int have_wf = wifi_file_load(wf);
+		static const uint8_t def_bssid[6] = { 0x02, 0x00, 0x00, 0x57, 0x44, 0x10 };
+		const uint8_t *sta_bssid = def_bssid;
+		int8_t rssi = -48;
+		int assoc = 1;
+		if (have_wf) {
+			assoc = (wf->mode != 0 && wf->connected && wf->ap_count > 0 && wlan && (wlan->flags & NE_IFF_UP));
+			if (assoc) {
+				uint32_t pick = 0;
+				for (uint32_t i = 0; i < wf->ap_count; ++i) {
+					if (wf->aps[i].flags & NE_WIFI_FLAG_CONNECTED) { pick = i; break; }
+				}
+				sta_bssid = wf->aps[pick].bssid;
+				int32_t d = wf->aps[pick].rssi_dbm;
+				if (d > -20) d = -20;
+				if (d < -100) d = -100;
+				rssi = (int8_t)d;
+			}
+		}
+		if (!assoc) {
+			if (dump) out_done(o, h);
+			else out_ack(o, h, TAWC_ENOENT);
+			return;
+		}
+		genl_start(&m, NE_NL80211_ID, rf, h->nlmsg_seq, o->port, NL80211_CMD_NEW_STATION, 1);
 		attr32(&m, NL80211_ATTR_IFINDEX, TAWCROOT_NETEMU_WLAN_INDEX);
-		attr(&m, NL80211_ATTR_MAC, bssid, 6);
+		attr(&m, NL80211_ATTR_MAC, sta_bssid, 6);
 		size_t si = nest_begin(&m, NL80211_ATTR_STA_INFO);
 		attr32(&m, NL80211_STA_INFO_INACTIVE_TIME, 10);
 		attr32(&m, NL80211_STA_INFO_RX_BYTES, 131072);
@@ -843,8 +955,8 @@ static void genl_request(struct ne_state *s, const struct nlmsghdr *h, struct ne
 		attr32(&m, NL80211_STA_INFO_TX_PACKETS, 180);
 		attr32(&m, NL80211_STA_INFO_TX_RETRIES, 0);
 		attr32(&m, NL80211_STA_INFO_TX_FAILED, 0);
-		attr8(&m, NL80211_STA_INFO_SIGNAL, (uint8_t)(int8_t)-48);
-		attr8(&m, NL80211_STA_INFO_SIGNAL_AVG, (uint8_t)(int8_t)-48);
+		attr8(&m, NL80211_STA_INFO_SIGNAL, (uint8_t)rssi);
+		attr8(&m, NL80211_STA_INFO_SIGNAL_AVG, (uint8_t)rssi);
 		size_t tr = nest_begin(&m, NL80211_STA_INFO_TX_BITRATE);
 		attr32(&m, NL80211_RATE_INFO_BITRATE32, 4330);
 		nest_end(&m, tr);
@@ -853,6 +965,7 @@ static void genl_request(struct ne_state *s, const struct nlmsghdr *h, struct ne
 		nest_end(&m, rr);
 		nest_end(&m, si);
 		out_put(o, m.b, m.n);
+		if (dump) out_done(o, h);
 		return;
 	}
 	default:
@@ -992,8 +1105,14 @@ static uint32_t get_groups(uint32_t port, int is_genl)
 
 long tawcroot_netemu_socket(long domain, long type, long proto)
 {
-	if (!enabled() || domain != NE_NETLINK || (proto != NETLINK_ROUTE && proto != NETLINK_GENERIC)) return TAWC_ENOSYS;
-	int is_genl = (proto == NETLINK_GENERIC) ? 1 : 0;
+	if (!enabled()) return TAWC_ENOSYS;
+	int is_genl = -1;
+	if (domain == NE_NETLINK && (proto == NETLINK_ROUTE || proto == NETLINK_GENERIC))
+		is_genl = (proto == NETLINK_GENERIC) ? 1 : 0;
+	else if (domain == NE_PACKET)
+		is_genl = 2;
+	else
+		return TAWC_ENOSYS;
 	long fd = TAWC_RAW(TAWC_SYS_socket, NE_UNIX, (type & ~0xfL) | NE_DGRAM, 0, 0, 0, 0);
 	if (fd < 0) return fd;
 	struct ne_map m;
@@ -1045,17 +1164,181 @@ static long bind_fake_addr(const tawcroot_syscall_args *a)
 	return TAWC_RAW(TAWC_SYS_bind, a->a, (long)copy, a->c, 0, 0, 0);
 }
 
-static long put_name(uint64_t gaddr, uint64_t glen, const struct ne_nl *nl)
+static long put_name_raw(uint64_t gaddr, uint64_t glen, const void *src, uint32_t sz)
 {
 	uint32_t cap;
 	if (!gaddr || !glen) return TAWC_EFAULT;
 	if (tawc_copy_from_guest(&cap, sizeof cap, (const void *)(uintptr_t)glen) < 0) return TAWC_EFAULT;
 	if ((int32_t)cap < 0) return TAWC_EINVAL;
-	uint32_t c = cap < sizeof *nl ? cap : (uint32_t)sizeof *nl, full = sizeof *nl;
-	if ((c && tawc_copy_to_guest((void *)(uintptr_t)gaddr, nl, c) < 0) ||
+	uint32_t c = cap < sz ? cap : sz, full = sz;
+	if ((c && tawc_copy_to_guest((void *)(uintptr_t)gaddr, src, c) < 0) ||
 	    tawc_copy_to_guest((void *)(uintptr_t)glen, &full, sizeof full) < 0)
 		return TAWC_EFAULT;
 	return 0;
+}
+
+static uint16_t inet_csum(uint32_t sum, const uint8_t *buf, size_t len)
+{
+	for (size_t i = 0; i + 1 < len; i += 2)
+		sum += ((uint32_t)buf[i] << 8) | buf[i + 1];
+	if (len & 1) sum += (uint32_t)buf[len - 1] << 8;
+	while (sum >> 16) sum = (sum & 0xffffu) + (sum >> 16);
+	return (uint16_t)(~sum);
+}
+
+/* Minimal AF_PACKET DHCP responder for NetworkStack's DhcpClient on wlan0:
+ * answers DHCPDISCOVER -> DHCPOFFER and DHCPREQUEST -> DHCPACK with 10.0.2.16/24. */
+static long pkt_write(long fd, uint32_t port, const struct ne_iov *iov, int n)
+{
+	uint64_t total = 0;
+	for (int i = 0; i < n; ++i) total += iov[i].len;
+	if (total > TAWCROOT_PATH_SCRATCH_SIZE) return TAWC_EMSGSIZE;
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	uint8_t *in = (uint8_t *)scratch->buf[0];
+	size_t off = 0;
+	for (int i = 0; i < n; ++i) {
+		if (iov[i].len && tawc_copy_from_guest(in + off, (size_t)iov[i].len,
+						       (const void *)(uintptr_t)iov[i].base) < 0)
+			return TAWC_EFAULT;
+		off += (size_t)iov[i].len;
+	}
+	const uint8_t *ip = 0;
+	size_t iplen = 0;
+	int is_l2 = 0;
+	if (total >= 28 && (in[0] >> 4) == 4) {
+		ip = in; iplen = (size_t)total;
+	} else if (total >= 42 && in[12] == 0x08 && in[13] == 0x00 && (in[14] >> 4) == 4) {
+		ip = in + 14; iplen = (size_t)total - 14;
+		is_l2 = 1;
+	} else {
+		return (long)total;
+	}
+	size_t ihl = (size_t)(ip[0] & 0x0f) * 4;
+	if (ihl < 20 || ihl + 8 > iplen || ip[9] != 17) return (long)total;
+	const uint8_t *udp = ip + ihl;
+	if (((uint16_t)udp[2] << 8 | udp[3]) != 67) return (long)total;
+	const uint8_t *bp = udp + 8;
+	size_t bplen = iplen - ihl - 8;
+	if (bplen < 241 || bp[0] != 1 ||
+	    bp[236] != 0x63 || bp[237] != 0x82 || bp[238] != 0x53 || bp[239] != 0x63)
+		return (long)total;
+	uint8_t msg_type = 0;
+	for (size_t i = 240; i < bplen;) {
+		uint8_t opt = bp[i++];
+		if (opt == 0) continue;
+		if (opt == 255 || i >= bplen) break;
+		uint8_t olen = bp[i++];
+		if (i + olen > bplen) break;
+		if (opt == 53 && olen >= 1) { msg_type = bp[i]; break; }
+		i += olen;
+	}
+	if (msg_type != 1 && msg_type != 3) return (long)total;
+
+	uint8_t *pkt = (uint8_t *)scratch->buf[1];
+	enum { BOOTP_LEN = 300, IP_PKT_LEN = 20 + 8 + BOOTP_LEN };
+	size_t l2_off = is_l2 ? 14u : 0u;
+	memset(pkt, 0, l2_off + IP_PKT_LEN);
+	if (is_l2) {
+		if (bp[10] & 0x80) {
+			memset(pkt, 0xff, 6);
+		} else {
+			memcpy(pkt, bp + 28, 6);
+		}
+		pkt[6] = 0x02; pkt[7] = 0x00; pkt[8] = 0x00;
+		pkt[9] = 0x57; pkt[10] = 0x44; pkt[11] = 0x10;
+		pkt[12] = 0x08; pkt[13] = 0x00;
+	}
+	uint8_t *out = pkt + l2_off;
+	out[0] = 0x45;
+	out[2] = (uint8_t)(IP_PKT_LEN >> 8);
+	out[3] = (uint8_t)(IP_PKT_LEN & 0xff);
+	out[6] = 0x40;
+	out[8] = 64;
+	out[9] = 17;
+	out[12] = 10; out[13] = 0; out[14] = 2; out[15] = 2;
+	out[16] = 255; out[17] = 255; out[18] = 255; out[19] = 255;
+	uint16_t ipcsum = inet_csum(0, out, 20);
+	out[10] = (uint8_t)(ipcsum >> 8);
+	out[11] = (uint8_t)(ipcsum & 0xff);
+
+	uint8_t *uo = out + 20;
+	uint16_t ulen = 8 + BOOTP_LEN;
+	uo[1] = 67; uo[3] = 68;
+	uo[4] = (uint8_t)(ulen >> 8);
+	uo[5] = (uint8_t)(ulen & 0xff);
+
+	uint8_t *bo = uo + 8;
+	bo[0] = 2; bo[1] = 1; bo[2] = 6;
+	memcpy(bo + 4, bp + 4, 4);    /* xid */
+	memcpy(bo + 10, bp + 10, 2);  /* flags */
+	bo[16] = 10; bo[17] = 0; bo[18] = 2; bo[19] = 16;  /* yiaddr: 10.0.2.16 */
+	bo[20] = 10; bo[21] = 0; bo[22] = 2; bo[23] = 2;   /* siaddr: 10.0.2.2 */
+	memcpy(bo + 28, bp + 28, 16); /* chaddr */
+	bo[236] = 0x63; bo[237] = 0x82; bo[238] = 0x53; bo[239] = 0x63;
+	static const uint8_t opts[] = {
+		53, 1, 0,                         /* [2] patched: 2 OFFER / 5 ACK */
+		54, 4, 10, 0, 2, 2,               /* server identifier */
+		51, 4, 0, 1, 0x51, 0x80,          /* lease 86400s */
+		1, 4, 255, 255, 255, 0,           /* subnet mask */
+		3, 4, 10, 0, 2, 2,                /* router */
+		6, 8, 8, 8, 8, 8, 1, 1, 1, 1,     /* dns */
+		255
+	};
+	memcpy(bo + 240, opts, sizeof opts);
+	bo[242] = (msg_type == 1) ? 2 : 5;
+
+	uint32_t psum = (uint32_t)out[12] << 8 | out[13];
+	psum += (uint32_t)out[14] << 8 | out[15];
+	psum += (uint32_t)out[16] << 8 | out[17];
+	psum += (uint32_t)out[18] << 8 | out[19];
+	psum += 17u + ulen;
+	uint16_t ucsum = inet_csum(psum, uo, ulen);
+	if (!ucsum) ucsum = 0xffffu;
+	uo[6] = (uint8_t)(ucsum >> 8);
+	uo[7] = (uint8_t)(ucsum & 0xff);
+
+	struct ne_un un;
+	long ulen_s = stub_addr_kind(&un, port, 2);
+	(void)TAWC_RAW(TAWC_SYS_sendto, fd, (long)pkt, (long)(l2_off + IP_PKT_LEN), 0, (long)&un, ulen_s);
+	return (long)total;
+}
+
+static long pkt_recv(long fd, const struct ne_iov *uiov, int n, long flags,
+		     struct ne_mh *gm, uint64_t gname, uint64_t gnamelen, ucontext_t *uc)
+{
+	if (!(flags & NE_MSG_DONTWAIT)) {
+		long w = tawcroot_wait_fd((int)fd, 1 /*POLLIN*/, uc);
+		if (w) return w;
+	}
+	struct ne_mh k;
+	memset(&k, 0, sizeof k);
+	k.iov = (uint64_t)(uintptr_t)uiov;
+	k.iovlen = (uint64_t)n;
+	long r = TAWC_RAW(TAWC_SYS_recvmsg, fd, (long)&k, flags, 0, 0, 0);
+	if (r < 0) return r;
+	struct ne_ll ll;
+	memset(&ll, 0, sizeof ll);
+	ll.family = NE_PACKET;
+	ll.proto = 0x0008; /* htons(ETH_P_IP) on little-endian aarch64/x86_64 */
+	ll.ifindex = TAWCROOT_NETEMU_WLAN_INDEX;
+	ll.hatype = NE_ARPHRD_ETHER;
+	ll.halen = 6;
+	ll.addr[0] = 0x02; ll.addr[3] = 0x57; ll.addr[4] = 0x44; ll.addr[5] = 0x10;
+	if (gm) {
+		if (gm->name && gm->namelen) {
+			uint32_t c = gm->namelen < sizeof ll ? gm->namelen : (uint32_t)sizeof ll;
+			if (tawc_copy_to_guest((void *)(uintptr_t)gm->name, &ll, c) < 0) return TAWC_EFAULT;
+		}
+		gm->namelen = sizeof ll;
+		gm->flags = k.flags & ~NE_MSG_CTRUNC;
+		gm->controllen = 0;
+		return r;
+	}
+	if (gname && gnamelen) {
+		long pe = put_name_raw(gname, gnamelen, &ll, sizeof ll);
+		if (pe < 0) return pe;
+	}
+	return r;
 }
 
 long tawcroot_netemu_call(const tawcroot_syscall_args *a, ucontext_t *uc)
@@ -1071,6 +1354,73 @@ long tawcroot_netemu_call(const tawcroot_syscall_args *a, ucontext_t *uc)
 	struct ne_iov iov[NE_MAX_IOV];
 	struct ne_mh mh;
 	long n;
+	if (is_genl == 2) {
+		switch (a->nr) {
+		case TAWC_SYS_bind: {
+			struct ne_ll ll;
+			if (!a->b || a->c < (long)sizeof ll) return TAWC_EINVAL;
+			if (tawc_copy_from_guest(&ll, sizeof ll, (const void *)(uintptr_t)a->b) < 0)
+				return TAWC_EFAULT;
+			return ll.family == NE_PACKET ? 0 : TAWC_EINVAL;
+		}
+		case TAWC_SYS_connect:
+			return 0;
+		case TAWC_SYS_getsockname: {
+			struct ne_ll ll;
+			memset(&ll, 0, sizeof ll);
+			ll.family = NE_PACKET;
+			ll.proto = 0x0008;
+			ll.ifindex = TAWCROOT_NETEMU_WLAN_INDEX;
+			ll.hatype = NE_ARPHRD_ETHER;
+			ll.halen = 6;
+			memcpy(ll.addr, wlan_mac, 6);
+			return put_name_raw((uint64_t)a->b, (uint64_t)a->c, &ll, sizeof ll);
+		}
+		case TAWC_SYS_getpeername:
+			return TAWC_ENOTCONN;
+		case TAWC_SYS_getsockopt: {
+			int32_t v;
+			if ((int)a->b == NE_SOL_SOCKET && (int)a->c == NE_SO_DOMAIN) v = NE_PACKET;
+			else return TAWC_ENOSYS;
+			uint32_t four = 4;
+			if (!a->d || !a->e ||
+			    tawc_copy_to_guest((void *)(uintptr_t)a->d, &v, 4) < 0 ||
+			    tawc_copy_to_guest((void *)(uintptr_t)a->e, &four, 4) < 0)
+				return TAWC_EFAULT;
+			return 0;
+		}
+		case TAWC_SYS_write:
+		case TAWC_SYS_sendto:
+			iov[0].base = (uint64_t)a->b;
+			iov[0].len = (uint64_t)a->c;
+			return pkt_write(a->a, port, iov, 1);
+		case TAWC_SYS_sendmsg:
+			if (!a->b || tawc_copy_from_guest(&mh, sizeof mh, (const void *)(uintptr_t)a->b) < 0)
+				return TAWC_EFAULT;
+			n = gather(iov, mh.iov, mh.iovlen);
+			if (n < 0) return n;
+			return pkt_write(a->a, port, iov, (int)n);
+		case TAWC_SYS_read:
+			iov[0].base = (uint64_t)a->b;
+			iov[0].len = (uint64_t)a->c;
+			return pkt_recv(a->a, iov, 1, 0, 0, 0, 0, uc);
+		case TAWC_SYS_recvfrom:
+			iov[0].base = (uint64_t)a->b;
+			iov[0].len = (uint64_t)a->c;
+			return pkt_recv(a->a, iov, 1, a->d, 0, (uint64_t)a->e, (uint64_t)a->f, uc);
+		case TAWC_SYS_recvmsg: {
+			if (!a->b || tawc_copy_from_guest(&mh, sizeof mh, (const void *)(uintptr_t)a->b) < 0)
+				return TAWC_EFAULT;
+			n = gather(iov, mh.iov, mh.iovlen);
+			if (n < 0) return n;
+			long r = pkt_recv(a->a, iov, (int)n, a->c, &mh, 0, 0, uc);
+			if (r >= 0 && tawc_copy_to_guest((void *)(uintptr_t)a->b, &mh, sizeof mh) < 0)
+				return TAWC_EFAULT;
+			return r;
+		}
+		}
+		return TAWC_ENOSYS;
+	}
 	switch (a->nr) {
 	case TAWC_SYS_bind: {
 		struct ne_nl nl;
@@ -1086,7 +1436,7 @@ long tawcroot_netemu_call(const tawcroot_syscall_args *a, ucontext_t *uc)
 	case TAWC_SYS_getpeername: {
 		struct ne_nl nl = { NE_NETLINK, 0, 0, 0 };
 		if (a->nr == TAWC_SYS_getsockname) { nl.pid = port; nl.groups = get_groups(port, is_genl); }
-		return put_name((uint64_t)a->b, (uint64_t)a->c, &nl);
+		return put_name_raw((uint64_t)a->b, (uint64_t)a->c, &nl, sizeof nl);
 	}
 	case TAWC_SYS_getsockopt: {
 		int32_t v;
@@ -1157,7 +1507,11 @@ long tawcroot_netemu_setsockopt(const tawcroot_syscall_args *a, ucontext_t *uc)
 				set_groups(port, is_genl, 1u << (g - 1), opt == NETLINK_ADD_MEMBERSHIP ? 1 : 2);
 			return 0;
 		}
-		/* Socket filters, forced buffer sizes...: what an AF_UNIX
+		/* Do not pass packet/netlink BPF filters to the underlying AF_UNIX socket:
+		 * a classic BPF expecting skb->protocol == ETH_P_IP drops AF_UNIX replies. */
+		if (level == NE_SOL_SOCKET && (opt == 26 || opt == 27 || opt == 44)) return 0;
+		if (is_genl == 2) return 0;
+		/* Forced buffer sizes...: what an AF_UNIX
 		 * socket refuses would have worked on netlink. */
 		long r = TAWC_RAW(TAWC_SYS_setsockopt, a->a, a->b, a->c, a->d, a->e, 0);
 		return r < 0 ? 0 : r;
@@ -1173,9 +1527,10 @@ long tawcroot_netemu_setsockopt(const tawcroot_syscall_args *a, ucontext_t *uc)
 				return TAWC_EFAULT;
 			int32_t index;
 			memcpy(&index, dev, 4);
-			if (opt == NE_SO_BINDTODEVICE ? (tawc_streq(dev, "eth0") || tawc_streq(dev, "wlan0"))
+			if (opt == NE_SO_BINDTODEVICE ? (tawc_streq(dev, "eth0") || tawc_streq(dev, "wlan0") || tawc_streq(dev, "radio0"))
 						     : (index == TAWCROOT_NETEMU_ETH_INDEX ||
-							index == TAWCROOT_NETEMU_WLAN_INDEX))
+							index == TAWCROOT_NETEMU_WLAN_INDEX ||
+							index == TAWCROOT_NETEMU_RADIO_INDEX))
 				return 0;
 			long r = TAWC_RAW(TAWC_SYS_setsockopt, a->a, a->b, a->c, a->d, a->e, 0);
 			return r < 0 ? 0 : r;
@@ -1415,6 +1770,13 @@ static const char *const sys_wlan[] = {
 	"tx_queue_len", "1000", "dev_id", "0x0", "dev_port", "0", "addr_assign_type", "3",
 	"uevent", "DEVTYPE=wlan\nINTERFACE=wlan0\nIFINDEX=3", 0
 };
+static const char *const sys_radio[] = {
+	"ifindex", "4", "iflink", "4", "address", "02:00:00:57:44:20",
+	"broadcast", "ff:ff:ff:ff:ff:ff", "mtu", "1500", "flags", "0x1003",
+	"operstate", "up", "carrier", "1", "type", "1", "addr_len", "6",
+	"tx_queue_len", "1000", "dev_id", "0x0", "dev_port", "0", "addr_assign_type", "3",
+	"uevent", "INTERFACE=radio0\nIFINDEX=4", 0
+};
 static const char *const conf4[] = {
 	"forwarding", "0", "mc_forwarding", "0", "rp_filter", "0", "accept_redirects", "1",
 	"send_redirects", "1", "accept_local", "0", "arp_ignore", "0", "arp_announce", "0",
@@ -1441,13 +1803,14 @@ static const char *const proc_top[] = {
 
 static long populate(int root)
 {
-	static const char *const ifs[] = { "all", "default", "lo", "eth0", "wlan0" };
+	static const char *const ifs[] = { "all", "default", "lo", "eth0", "wlan0", "radio0" };
 	long e = put_list(root, "sys/lo", sys_lo);
 	if (!e) e = put_list(root, "sys/eth0", sys_eth);
 	if (!e) e = put_list(root, "sys/wlan0", sys_wlan);
 	if (!e) e = put_in_dir(root, "sys/wlan0/wireless", "link", "0");
+	if (!e) e = put_list(root, "sys/radio0", sys_radio);
 	char dir[64];
-	for (int i = 0; !e && i < 5; ++i) {
+	for (int i = 0; !e && i < 6; ++i) {
 		static const char *const roots[] = { "proc/ipv4/conf/", "proc/ipv6/conf/",
 						     "proc/ipv4/neigh/", "proc/ipv6/neigh/" };
 		for (int k = 0; !e && k < 4; ++k) {

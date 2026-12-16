@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<apns version="8">
+    <!-- Default Jio (simulated & Indian default) -->
+    <apn carrier="Jio 4G"
+         mcc="405"
+         mnc="872"
+         apn="jionet"
+         type="default,supl,ia"
+         protocol="IPV4V6"
+         roaming_protocol="IPV4V6"
+         carrier_enabled="true" />
+    <apn carrier="NestBox Internet"
+         mcc="405"
+         mnc="872"
+         apn="internet"
+         type="default,supl,mms,ia"
+         protocol="IPV4V6"
+         roaming_protocol="IPV4V6"
+         carrier_enabled="true" />
+    <!-- Common global & test carriers -->
+    <apn carrier="Airtel" mcc="404" mnc="10" apn="airtelgprs.com" type="default,supl,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
+    <apn carrier="Airtel" mcc="404" mnc="45" apn="airtelgprs.com" type="default,supl,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
+    <apn carrier="T-Mobile US" mcc="310" mnc="260" apn="fast.t-mobile.com" type="default,supl,mms,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
+    <apn carrier="AT&amp;T" mcc="310" mnc="410" apn="nxtgenphone" type="default,supl,mms,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
+    <apn carrier="Vodafone UK" mcc="234" mnc="15" apn="wap.vodafone.co.uk" type="default,supl,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
+    <apn carrier="Telekom DE" mcc="262" mnc="01" apn="internet.telekom" type="default,supl,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
+    <apn carrier="Android Test" mcc="001" mnc="01" apn="internet" type="default,supl,mms,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
+    <apn carrier="NestBox Test" mcc="310" mnc="150" apn="internet" type="default,supl,ia" protocol="IPV4V6" roaming_protocol="IPV4V6" carrier_enabled="true" />
+</apns>

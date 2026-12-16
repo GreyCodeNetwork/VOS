@@ -155,16 +155,52 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                     }
                 }
             }
+            if (hw.simMode != "off") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("NR" to "5G NR", "LTE" to "4G LTE", "HSPA" to "3G HSPA").forEach { (k, label) ->
+                        ChoiceChip(label, hw.simNetworkType == k) { editHw { it.copy(simNetworkType = k) } }
+                    }
+                }
+            }
             if (hw.simMode == "simulated") {
                 SimField("Phone number", hw.simPhoneNumber, Modifier.fillMaxWidth(), KeyboardType.Phone) { txt ->
                     editHw { it.copy(simPhoneNumber = txt) }
+                }
+                SimField("ICCID", hw.simIccid, Modifier.fillMaxWidth(), KeyboardType.Number) { txt ->
+                    editHw { it.copy(simIccid = txt.take(20)) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SimField("IMSI", hw.simImsi, Modifier.weight(1f), KeyboardType.Number) { txt ->
+                        editHw { it.copy(simImsi = txt.take(15)) }
+                    }
+                    SimField("IMEI", hw.simImei, Modifier.weight(1f), KeyboardType.Number) { txt ->
+                        editHw { it.copy(simImei = txt.take(15)) }
+                    }
+                }
+            } else if (hw.simMode == "host_share") {
+                val hostSim = vm.host.hostSim()
+                CardRows(
+                    listOf(
+                        "Host carrier" to (hostSim?.let { "${it.carrier} (${it.mcc}/${it.mnc})" } ?: "Unavailable (using profile)"),
+                        "Host country" to (hostSim?.country?.uppercase()?.takeIf { it.isNotBlank() } ?: "—"),
+                        "Data network" to hw.simNetworkType,
+                    )
+                ) { (k, value) ->
+                    KeyValueRow(k, value, kSize = Nb.T13, vSize = Nb.T12_5)
                 }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionLabel("Virtual camera")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("host_back" to "Host back", "host_front" to "Host front", "stream" to "Custom stream", "off" to "Off").forEach { (k, label) ->
+                listOf(
+                    "host_both" to "Host both",
+                    "host_back" to "Host back",
+                    "host_front" to "Host front",
+                    "simulated" to "Simulate both",
+                    "stream" to "Custom stream",
+                    "off" to "Off",
+                ).forEach { (k, label) ->
                     ChoiceChip(label, hw.cameraMode == k) { editHw { it.copy(cameraMode = k) } }
                 }
             }
@@ -175,13 +211,27 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SectionLabel("Wi-Fi · GNSS · Sensors")
+            SectionLabel("Network · GNSS · Sensors")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("host_mirror" to "Wi-Fi: Host", "simulated" to "Wi-Fi: Sim", "off" to "Wi-Fi: Off").forEach { (k, label) ->
-                    ChoiceChip(label, hw.wifiMode == k) { editHw { it.copy(wifiMode = k) } }
+                ChoiceChip("Wi-Fi: Host", !hw.ethernetEnabled && hw.wifiMode == "host_mirror") {
+                    editHw { it.copy(ethernetEnabled = false, wifiMode = "host_mirror") }
+                }
+                ChoiceChip("Wi-Fi: Sim", !hw.ethernetEnabled && hw.wifiMode == "simulated") {
+                    editHw { it.copy(ethernetEnabled = false, wifiMode = "simulated") }
+                }
+                ChoiceChip("Ethernet", hw.ethernetEnabled) {
+                    editHw { it.copy(ethernetEnabled = true, wifiMode = "off") }
+                }
+                ChoiceChip("Mobile data only", !hw.ethernetEnabled && hw.wifiMode == "off") {
+                    editHw { it.copy(ethernetEnabled = false, wifiMode = "off") }
                 }
             }
-            if (hw.wifiMode == "simulated") {
+            Text(
+                "When Wi-Fi and Ethernet are off, mobile data connects using the host device's connection.",
+                style = ui(Nb.T11, 400, Nb.Text3),
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            if (!hw.ethernetEnabled && hw.wifiMode == "simulated") {
                 SimField("Simulated SSID", hw.wifiSsid, Modifier.fillMaxWidth()) { txt -> editHw { it.copy(wifiSsid = txt) } }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

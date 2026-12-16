@@ -68,20 +68,26 @@ inline binder_status_t write_parcelable(AParcel* p, Fn&& fn) {
 
 /** Reads an AIDL string into std::string cleanly. */
 inline bool read_string(const AParcel* in, std::string& out) {
-    char* tmp = nullptr;
-    auto alloc = +[](void*, int32_t len, char** buf) -> bool {
-        if (len < 0) return false;
-        *buf = static_cast<char*>(std::malloc(static_cast<size_t>(len) + 1));
-        return *buf != nullptr;
+    out.clear();
+    auto alloc = +[](void* stringData, int32_t len, char** buf) -> bool {
+        if (len < 0) {
+            *buf = nullptr;
+            return true;
+        }
+        auto* s = static_cast<std::string*>(stringData);
+        if (len == 0) {
+            s->clear();
+            static char empty = '\0';
+            *buf = &empty;
+            return true;
+        }
+        s->resize(static_cast<size_t>(len));
+        *buf = &(*s)[0];
+        return true;
     };
-    binder_status_t st = AParcel_readString(in, &tmp, alloc);
+    binder_status_t st = AParcel_readString(in, &out, alloc);
     if (st != STATUS_OK) return false;
-    if (tmp) {
-        out.assign(tmp);
-        std::free(tmp);
-    } else {
-        out.clear();
-    }
+    while (!out.empty() && out.back() == '\0') out.pop_back();
     return true;
 }
 

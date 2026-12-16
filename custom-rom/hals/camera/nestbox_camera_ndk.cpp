@@ -148,7 +148,7 @@ std::vector<uint8_t> build_characteristics_blob(bool is_front) {
     add_u8(ACAMERA_FLASH_INFO_AVAILABLE, {0});
     add_u8(ACAMERA_INFO_SUPPORTED_HARDWARE_LEVEL, {ACAMERA_INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED});
     add_u8(ACAMERA_REQUEST_AVAILABLE_CAPABILITIES, {0}); // BACKWARD_COMPATIBLE
-    add_i32(ACAMERA_REQUEST_MAX_NUM_OUTPUT_STREAMS, {0, 2, 1});
+    add_i32(ACAMERA_REQUEST_MAX_NUM_OUTPUT_STREAMS, {0, 3, 1});
     add_i32(ACAMERA_REQUEST_PIPELINE_MAX_DEPTH, {4});
 
     add_u8(ACAMERA_COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES, {0});
@@ -203,6 +203,10 @@ std::vector<uint8_t> build_characteristics_blob(bool is_front) {
         33, 1280, 720, 33333333LL,
         33, 640, 480, 33333333LL,
     });
+    add_u8(ACAMERA_SENSOR_INFO_TIMESTAMP_SOURCE, {0}); // UNKNOWN (CLOCK_MONOTONIC)
+    add_i32(ACAMERA_JPEG_AVAILABLE_THUMBNAIL_SIZES, {0, 0, 320, 240});
+    // ANDROID_JPEG_MAX_SIZE = ACAMERA_JPEG_START + 8 (needed by Camera3Device::createStream for BLOB)
+    add_i32(static_cast<uint32_t>(ACAMERA_JPEG_START) + 8, {4 * 1024 * 1024});
     m.sort(md);
     const size_t sz = m.size(md);
     std::vector<uint8_t> out(sz);
@@ -211,17 +215,24 @@ std::vector<uint8_t> build_characteristics_blob(bool is_front) {
     return out;
 }
 
-std::vector<uint8_t> build_request_settings_blob() {
+std::vector<uint8_t> build_request_settings_blob(int64_t ts_ns = 0, int32_t tmpl = 1) {
     auto& m = meta_api();
     if (!m.loaded) return {};
-    void* md = m.alloc(16, 512);
+    void* md = m.alloc(24, 512);
     if (!md) return {};
     uint8_t one = 1;
     uint8_t af = 4;
+    uint8_t intent = (tmpl == 3) ? 3 : (tmpl == 2) ? 2 : (tmpl == 4) ? 4 : 1;
+    int32_t fps_range[2] = {30, 30};
     m.add(md, ACAMERA_CONTROL_MODE, &one, 1);
+    m.add(md, ACAMERA_CONTROL_CAPTURE_INTENT, &intent, 1);
     m.add(md, ACAMERA_CONTROL_AE_MODE, &one, 1);
+    m.add(md, ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, fps_range, 2);
     m.add(md, ACAMERA_CONTROL_AF_MODE, &af, 1);
     m.add(md, ACAMERA_CONTROL_AWB_MODE, &one, 1);
+    if (ts_ns > 0) {
+        m.add(md, ACAMERA_SENSOR_TIMESTAMP, &ts_ns, 1);
+    }
     m.sort(md);
     const size_t sz = m.size(md);
     std::vector<uint8_t> out(sz);
@@ -248,6 +259,21 @@ binder_status_t write_empty_native_handle(AParcel* out) {
 struct CachedNativeHandle {
     std::vector<int> fds;
     std::vector<int32_t> ints;
+    CachedNativeHandle() = default;
+    CachedNativeHandle(const CachedNativeHandle&) = delete;
+    CachedNativeHandle& operator=(const CachedNativeHandle&) = delete;
+    CachedNativeHandle(CachedNativeHandle&& o) noexcept : fds(std::move(o.fds)), ints(std::move(o.ints)) {
+        o.fds.clear();
+    }
+    CachedNativeHandle& operator=(CachedNativeHandle&& o) noexcept {
+        if (this != &o) {
+            close_fds();
+            fds = std::move(o.fds);
+            ints = std::move(o.ints);
+            o.fds.clear();
+        }
+        return *this;
+    }
     ~CachedNativeHandle() { close_fds(); }
     void close_fds() {
         for (int fd : fds) {
@@ -289,6 +315,8 @@ struct ConfiguredStream {
     int32_t width = 1280;
     int32_t height = 720;
     int32_t format = 35;
+    int64_t usage = 0;
+    int32_t data_space = 0;
 };
 
 struct SessionState {
@@ -315,10 +343,145 @@ AIBinder_Class* g_session_cls = nullptr;
 AIBinder* g_provider_cb = nullptr;
 std::mutex g_provider_mu;
 
-void write_nv21_to_buffer(const CachedNativeHandle& nh, int32_t w, int32_t h, int32_t fmt,
-                          const uint8_t* nv21, int32_t fw, int32_t fh) {
-    auto& win = win_api();
-    if (!win.create_from_handle || !win.lock_planes || !win.unlock || !win.release) return;
+struct VineCbHandle {
+    int version, numFds, numInts;
+    int32_t bufferFd, refcountFd;
+    uint32_t pad;
+    uint64_t usage;
+    uint64_t mmapedOffset;
+    uint64_t bufferPtr64;
+    uint32_t magic;
+    uint32_t hostHandle;
+    uint32_t format;
+    uint32_t drmformat;
+    uint32_t mmapedSize;
+    uint32_t bufferSize;
+    uint32_t externalMetadataOffset;
+    uint32_t stride;
+    uint32_t lockState;
+    uint32_t pad2;
+};
+
+struct GrallocYcbcr {
+    void* y;
+    void* cb;
+    void* cr;
+    size_t ystride;
+    size_t cstride;
+    size_t chroma_step;
+    uint32_t reserved[8];
+};
+
+struct NbHwModule {
+    uint32_t tag;
+    uint16_t module_api_version;
+    uint16_t hal_api_version;
+    const char* id;
+    const char* name;
+    const char* author;
+    void* methods;
+    void* dso;
+    uint64_t reserved[32 - 7];
+};
+
+struct GrallocModule {
+    NbHwModule common;
+    int (*registerBuffer)(const GrallocModule*, const void*);
+    int (*unregisterBuffer)(const GrallocModule*, const void*);
+    int (*lock)(const GrallocModule*, const void*, int, int, int, int, int, void**);
+    int (*unlock)(const GrallocModule*, const void*);
+    int (*perform)(const GrallocModule*, int, ...);
+    int (*lock_ycbcr)(const GrallocModule*, const void*, int, int, int, int, int, GrallocYcbcr*);
+};
+
+const GrallocModule* gralloc_api() {
+    static const GrallocModule* mod = []() -> const GrallocModule* {
+        static const char* const kPaths[] = {
+            "/vendor/lib64/hw/gralloc.vine.so",
+            "/vendor/lib64/hw/gralloc.default.so",
+        };
+        for (const char* path : kPaths) {
+            void* h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+            if (!h) continue;
+            const auto* m = reinterpret_cast<const GrallocModule*>(dlsym(h, "HMI"));
+            if (m) {
+                ALOGI("loaded gralloc module from %s (%s)", path, m->common.name ? m->common.name : "?");
+                return m;
+            }
+        }
+        ALOGW("failed to open gralloc.vine.so or gralloc.default.so");
+        return nullptr;
+    }();
+    return mod;
+}
+
+inline uint8_t clamp_u8(int v) {
+    return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+}
+
+void write_nv21_rgba(uint8_t* dst, uint32_t dst_stride_px, int32_t w, int32_t h,
+                     const uint8_t* nv21, int32_t fw, int32_t fh) {
+    const uint8_t* src_y = nv21;
+    const uint8_t* src_vu = nv21 + static_cast<size_t>(fw) * fh;
+    for (int32_t r = 0; r < h; ++r) {
+        const int32_t sr = (r * fh) / h;
+        const int32_t uvr = sr / 2;
+        uint8_t* row = dst + static_cast<size_t>(r) * dst_stride_px * 4;
+        for (int32_t c = 0; c < w; ++c) {
+            const int32_t sc = (c * fw) / w;
+            const int32_t uvc = sc / 2;
+            const int y = static_cast<int>(src_y[sr * fw + sc]) - 16;
+            const size_t uv_idx = static_cast<size_t>(uvr * (fw / 2) + uvc) * 2;
+            const int v = static_cast<int>(src_vu[uv_idx]) - 128;
+            const int u = static_cast<int>(src_vu[uv_idx + 1]) - 128;
+            const int y1192 = 1192 * (y < 0 ? 0 : y);
+            const int cr = (y1192 + 1634 * v) >> 10;
+            const int cg = (y1192 - 833 * v - 400 * u) >> 10;
+            const int cb = (y1192 + 2066 * u) >> 10;
+            row[c * 4 + 0] = clamp_u8(cr);
+            row[c * 4 + 1] = clamp_u8(cg);
+            row[c * 4 + 2] = clamp_u8(cb);
+            row[c * 4 + 3] = 255;
+        }
+    }
+}
+
+void copy_nv21_to_planes(uint8_t* y_dst, uint32_t y_stride, uint32_t y_pstep,
+                         uint8_t* u_dst, uint32_t u_stride, uint32_t u_pstep,
+                         uint8_t* v_dst, uint32_t v_stride, uint32_t v_pstep,
+                         int32_t w, int32_t h,
+                         const uint8_t* nv21, int32_t fw, int32_t fh) {
+    const uint8_t* src_y = nv21;
+    const uint8_t* src_vu = nv21 + static_cast<size_t>(fw) * fh;
+    for (int32_t r = 0; r < h; ++r) {
+        const int32_t sr = (r * fh) / h;
+        uint8_t* row = y_dst + r * y_stride;
+        if (w == fw && y_pstep == 1) {
+            std::memcpy(row, src_y + sr * fw, static_cast<size_t>(w));
+        } else {
+            for (int32_t c = 0; c < w; ++c) {
+                const int32_t sc = (c * fw) / w;
+                row[c * y_pstep] = src_y[sr * fw + sc];
+            }
+        }
+    }
+    const int32_t ch = h / 2;
+    const int32_t cw = w / 2;
+    for (int32_t r = 0; r < ch; ++r) {
+        const int32_t sr = (r * (fh / 2)) / ch;
+        uint8_t* ur = u_dst + r * u_stride;
+        uint8_t* vr = v_dst + r * v_stride;
+        for (int32_t c = 0; c < cw; ++c) {
+            const int32_t sc = (c * (fw / 2)) / cw;
+            const size_t uv_idx = static_cast<size_t>(sr * (fw / 2) + sc) * 2;
+            vr[c * v_pstep] = src_vu[uv_idx];
+            ur[c * u_pstep] = src_vu[uv_idx + 1];
+        }
+    }
+}
+
+void write_nv21_to_buffer(const CachedNativeHandle& nh, const ConfiguredStream& cs,
+                          const uint8_t* nv21, int32_t fw, int32_t fh, bool log_diag) {
     if (nh.fds.empty()) return;
 
     const size_t nh_bytes = sizeof(native_handle_t) + (nh.fds.size() + nh.ints.size()) * sizeof(int);
@@ -330,60 +493,101 @@ void write_nv21_to_buffer(const CachedNativeHandle& nh, int32_t w, int32_t h, in
     for (size_t i = 0; i < nh.fds.size(); ++i) handle->data[i] = nh.fds[i];
     for (size_t i = 0; i < nh.ints.size(); ++i) handle->data[nh.fds.size() + i] = nh.ints[i];
 
+    const int32_t w = cs.width;
+    const int32_t h = cs.height;
+    uint32_t buf_fmt = (cs.format == 34 || cs.format == 35) ? 35u : static_cast<uint32_t>(cs.format);
+    uint32_t buf_stride = static_cast<uint32_t>(w);
+    uint64_t buf_usage = static_cast<uint64_t>(cs.usage) |
+                         AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                         AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+    bool is_vine_cb = false;
+    if (nh.fds.size() == 2 && nh.ints.size() == 17) {
+        const auto* vcb = reinterpret_cast<const VineCbHandle*>(raw.data());
+        if (vcb->magic == 0xABFABF05u) {
+            is_vine_cb = true;
+            if (vcb->format != 0) buf_fmt = vcb->format;
+            if (vcb->stride != 0) buf_stride = vcb->stride;
+            if (vcb->usage != 0) buf_usage = vcb->usage;
+        }
+    }
+
+    // 1. Direct Wayondroid gralloc.default.so path when cb_handle matches Vine/gfxstream
+    if (is_vine_cb) {
+        if (const GrallocModule* gm = gralloc_api()) {
+            const int reg_rc = gm->registerBuffer ? gm->registerBuffer(gm, handle) : 0;
+            if (reg_rc == 0) {
+                const int lock_usage = 0x30; // GRALLOC_USAGE_SW_WRITE_OFTEN
+                bool wrote = false;
+                if (buf_fmt == 35 || buf_fmt == 0x32315659 /* YV12 */) {
+                    if (gm->lock_ycbcr) {
+                        GrallocYcbcr ycbcr{};
+                        const int ly_rc = gm->lock_ycbcr(gm, handle, lock_usage, 0, 0, w, h, &ycbcr);
+                        if (ly_rc == 0 && ycbcr.y && ycbcr.cb && ycbcr.cr) {
+                            copy_nv21_to_planes(
+                                static_cast<uint8_t*>(ycbcr.y), static_cast<uint32_t>(ycbcr.ystride), 1,
+                                static_cast<uint8_t*>(ycbcr.cb), static_cast<uint32_t>(ycbcr.cstride),
+                                static_cast<uint32_t>(ycbcr.chroma_step),
+                                static_cast<uint8_t*>(ycbcr.cr), static_cast<uint32_t>(ycbcr.cstride),
+                                static_cast<uint32_t>(ycbcr.chroma_step),
+                                w, h, nv21, fw, fh);
+                            wrote = true;
+                        } else if (log_diag) {
+                            ALOGW("gralloc lock_ycbcr failed rc=%d", ly_rc);
+                        }
+                    }
+                } else if (buf_fmt == 1 || buf_fmt == 2) {
+                    void* vaddr = nullptr;
+                    const int lk_rc = gm->lock ? gm->lock(gm, handle, lock_usage, 0, 0, w, h, &vaddr) : -1;
+                    if (lk_rc == 0 && vaddr) {
+                        write_nv21_rgba(static_cast<uint8_t*>(vaddr), buf_stride, w, h, nv21, fw, fh);
+                        wrote = true;
+                    } else if (log_diag) {
+                        ALOGW("gralloc lock rgba failed rc=%d", lk_rc);
+                    }
+                }
+                if (wrote && gm->unlock) gm->unlock(gm, handle);
+                if (gm->unregisterBuffer) gm->unregisterBuffer(gm, handle);
+                if (wrote) return;
+            } else if (log_diag) {
+                ALOGW("gralloc registerBuffer failed rc=%d", reg_rc);
+            }
+        }
+    }
+
+    // 2. Standard AHardwareBuffer fallback (with populated stride + usage)
+    auto& win = win_api();
+    if (!win.create_from_handle || !win.lock_planes || !win.unlock || !win.release) return;
+
     AHardwareBuffer_Desc desc{};
     desc.width = static_cast<uint32_t>(w);
     desc.height = static_cast<uint32_t>(h);
     desc.layers = 1;
-    desc.format = (fmt == 34 || fmt == 35) ? AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420 : static_cast<uint32_t>(fmt);
-    desc.usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+    desc.format = (buf_fmt == 34 || buf_fmt == 35) ? AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420 : buf_fmt;
+    desc.usage = buf_usage;
+    desc.stride = buf_stride;
 
     AHardwareBuffer* ahb = nullptr;
-    // 1 = AHARDWAREBUFFER_CREATE_FROM_HANDLE_METHOD_REGISTER
-    if (win.create_from_handle(&desc, handle, 1, &ahb) != 0 || !ahb) {
+    const int cfh_rc = win.create_from_handle(&desc, handle, 1, &ahb);
+    if (cfh_rc != 0 || !ahb) {
+        if (log_diag) {
+            ALOGW("create_from_handle failed rc=%d w=%d h=%d fmt=%u stride=%u usage=0x%llx",
+                  cfh_rc, w, h, desc.format, desc.stride, static_cast<unsigned long long>(desc.usage));
+        }
         return;
     }
 
     AHardwareBuffer_Planes planes{};
-    if (win.lock_planes(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &planes) == 0 &&
-        planes.planeCount >= 3) {
-        uint8_t* y_dst = static_cast<uint8_t*>(planes.planes[0].data);
-        uint8_t* u_dst = static_cast<uint8_t*>(planes.planes[1].data);
-        uint8_t* v_dst = static_cast<uint8_t*>(planes.planes[2].data);
-        const uint32_t y_stride = planes.planes[0].rowStride;
-        const uint32_t u_stride = planes.planes[1].rowStride;
-        const uint32_t v_stride = planes.planes[2].rowStride;
-        const uint32_t u_pstep = planes.planes[1].pixelStride;
-        const uint32_t v_pstep = planes.planes[2].pixelStride;
-
-        const uint8_t* src_y = nv21;
-        const uint8_t* src_vu = nv21 + static_cast<size_t>(fw) * fh;
-
-        for (int32_t r = 0; r < h; ++r) {
-            const int32_t sr = (r * fh) / h;
-            uint8_t* row = y_dst + r * y_stride;
-            if (w == fw && planes.planes[0].pixelStride == 1) {
-                std::memcpy(row, src_y + sr * fw, static_cast<size_t>(w));
-            } else {
-                for (int32_t c = 0; c < w; ++c) {
-                    const int32_t sc = (c * fw) / w;
-                    row[c * planes.planes[0].pixelStride] = src_y[sr * fw + sc];
-                }
-            }
-        }
-        const int32_t ch = h / 2;
-        const int32_t cw = w / 2;
-        for (int32_t r = 0; r < ch; ++r) {
-            const int32_t sr = (r * (fh / 2)) / ch;
-            uint8_t* ur = u_dst + r * u_stride;
-            uint8_t* vr = v_dst + r * v_stride;
-            for (int32_t c = 0; c < cw; ++c) {
-                const int32_t sc = (c * (fw / 2)) / cw;
-                const size_t uv_idx = static_cast<size_t>(sr * (fw / 2) + sc) * 2;
-                vr[c * v_pstep] = src_vu[uv_idx];
-                ur[c * u_pstep] = src_vu[uv_idx + 1];
-            }
-        }
+    const int lp_rc = win.lock_planes(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &planes);
+    if (lp_rc == 0 && planes.planeCount >= 3) {
+        copy_nv21_to_planes(
+            static_cast<uint8_t*>(planes.planes[0].data), planes.planes[0].rowStride, planes.planes[0].pixelStride,
+            static_cast<uint8_t*>(planes.planes[1].data), planes.planes[1].rowStride, planes.planes[1].pixelStride,
+            static_cast<uint8_t*>(planes.planes[2].data), planes.planes[2].rowStride, planes.planes[2].pixelStride,
+            w, h, nv21, fw, fh);
         win.unlock(ahb, nullptr);
+    } else if (log_diag) {
+        ALOGW("lock_planes failed rc=%d planes=%u w=%d h=%d fmt=%u",
+              lp_rc, planes.planeCount, w, h, desc.format);
     }
     win.release(ahb);
 }
@@ -401,6 +605,7 @@ void emit_shutter_and_result(SessionState* st, int32_t frame_num, int64_t ts_ns,
             AParcel_writeInt32(in, 1); // count
             AParcel_writeInt32(in, 1); // non-null element
             AParcel_writeInt32(in, 1); // NotifyMsg tag: 1 = shutter
+            AParcel_writeInt32(in, 1); // non-null ShutterMsg parcelable
             nestbox::aidl::write_parcelable(in, [frame_num, ts_ns](AParcel* p) {
                 binder_status_t r = AParcel_writeInt32(p, frame_num);
                 if (r == STATUS_OK) r = AParcel_writeInt64(p, ts_ns);
@@ -417,21 +622,21 @@ void emit_shutter_and_result(SessionState* st, int32_t frame_num, int64_t ts_ns,
         AParcel* in = nullptr;
         AParcel* out = nullptr;
         if (AIBinder_prepareTransaction(st->cb, &in) == STATUS_OK) {
-            static const std::vector<uint8_t> kResMeta = build_request_settings_blob();
+            const std::vector<uint8_t> res_meta = build_request_settings_blob(ts_ns);
             AParcel_writeInt32(in, 1); // results count
             AParcel_writeInt32(in, 1); // non-null CaptureResult
             nestbox::aidl::write_parcelable(in, [&](AParcel* p) {
                 binder_status_t r = AParcel_writeInt32(p, frame_num);
                 if (r == STATUS_OK) r = AParcel_writeInt64(p, 0); // fmqResultSize
                 if (r == STATUS_OK) r = AParcel_writeInt32(p, 1); // result metadata non-null
-                if (r == STATUS_OK) r = write_camera_metadata(p, kResMeta);
+                if (r == STATUS_OK) r = write_camera_metadata(p, res_meta);
                 // outputBuffers[]
                 if (r == STATUS_OK) r = AParcel_writeInt32(p, static_cast<int32_t>(out_bufs.size()));
                 for (const auto& [sid, bid] : out_bufs) {
                     if (r != STATUS_OK) break;
                     r = AParcel_writeInt32(p, 1);
                     if (r == STATUS_OK) {
-                        r = nestbox::aidl::write_parcelable(p, [sid, bid](AParcel* sb) {
+                        r = nestbox::aidl::write_parcelable(p, [sid = sid, bid = bid](AParcel* sb) {
                             binder_status_t sr = AParcel_writeInt32(sb, sid);
                             if (sr == STATUS_OK) sr = AParcel_writeInt64(sb, bid);
                             if (sr == STATUS_OK) sr = AParcel_writeInt32(sb, 1);
@@ -496,11 +701,15 @@ binder_status_t session_on_transact(AIBinder* b, transaction_code_t code, const 
         }
         case 2: { // configureStreams
             std::lock_guard<std::mutex> lock(st->mu);
-            int32_t cfg_psize = 0, n_streams = 0;
+            int32_t cfg_nonnull = 0, cfg_psize = 0, n_streams = 0;
+            AParcel_readInt32(in, &cfg_nonnull);
+            if (!cfg_nonnull) return nestbox::aidl::write_ok(out);
             AParcel_readInt32(in, &cfg_psize);
             AParcel_readInt32(in, &n_streams);
             st->streams.clear();
             st->buf_cache.clear();
+            st->active_w = 0;
+            st->active_h = 0;
             std::vector<ConfiguredStream> list;
             for (int32_t i = 0; i < n_streams && i < 16; ++i) {
                 int32_t non_null = 0;
@@ -516,11 +725,17 @@ binder_status_t session_on_transact(AIBinder* b, transaction_code_t code, const 
                 AParcel_readInt32(in, &cs.width);
                 AParcel_readInt32(in, &cs.height);
                 AParcel_readInt32(in, &cs.format);
+                AParcel_readInt64(in, &cs.usage);
+                AParcel_readInt32(in, &cs.data_space);
                 AParcel_setDataPosition(in, ss + sp);
                 st->streams[cs.id] = cs;
                 list.push_back(cs);
-                st->active_w = cs.width;
-                st->active_h = cs.height;
+                st->active_w = std::max(st->active_w, cs.width);
+                st->active_h = std::max(st->active_h, cs.height);
+            }
+            if (st->active_w <= 0 || st->active_h <= 0) {
+                st->active_w = 1280;
+                st->active_h = 720;
             }
             if (!st->hw.is_connected()) st->hw.connect("camera");
             st->hw.send(NB_CH_CAMERA, NB_OP_CAM_OPEN,
@@ -540,7 +755,7 @@ binder_status_t session_on_transact(AIBinder* b, transaction_code_t code, const 
                         if (hr == STATUS_OK) hr = AParcel_writeInt64(p, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE);
                         if (hr == STATUS_OK) hr = AParcel_writeInt64(p, 0);
                         if (hr == STATUS_OK) hr = AParcel_writeInt32(p, 4); // maxBuffers
-                        if (hr == STATUS_OK) hr = AParcel_writeInt32(p, 0); // overrideDataSpace
+                        if (hr == STATUS_OK) hr = AParcel_writeInt32(p, cs.data_space); // overrideDataSpace (unchanged)
                         if (hr == STATUS_OK) hr = nestbox::aidl::write_str(p, "");
                         if (hr == STATUS_OK) hr = AParcel_writeBool(p, false);
                         return hr;
@@ -552,9 +767,10 @@ binder_status_t session_on_transact(AIBinder* b, transaction_code_t code, const 
         case 3: { // constructDefaultRequestSettings
             int32_t tmpl = 1;
             AParcel_readInt32(in, &tmpl);
-            static const std::vector<uint8_t> kDef = build_request_settings_blob();
+            const std::vector<uint8_t> def_blob = build_request_settings_blob(0, tmpl);
             binder_status_t r = nestbox::aidl::write_ok(out);
-            if (r == STATUS_OK) r = write_camera_metadata(out, kDef);
+            if (r == STATUS_OK) r = AParcel_writeInt32(out, 1);
+            if (r == STATUS_OK) r = write_camera_metadata(out, def_blob);
             return r;
         }
         case 4: // flush
@@ -562,10 +778,18 @@ binder_status_t session_on_transact(AIBinder* b, transaction_code_t code, const 
         case 5: // getCaptureRequestMetadataQueue
         case 6: { // getCaptureResultMetadataQueue
             binder_status_t r = nestbox::aidl::write_ok(out);
+            if (r == STATUS_OK) r = AParcel_writeInt32(out, 1);
             if (r == STATUS_OK) {
                 r = nestbox::aidl::write_parcelable(out, [](AParcel* p) {
                     binder_status_t qr = AParcel_writeInt32(p, 0); // grantors[]
-                    if (qr == STATUS_OK) qr = write_empty_native_handle(p);
+                    if (qr == STATUS_OK) qr = AParcel_writeInt32(p, 1); // non-null empty NativeHandle (FMQ unused)
+                    if (qr == STATUS_OK) {
+                        qr = nestbox::aidl::write_parcelable(p, [](AParcel* nh) {
+                            binder_status_t nr = AParcel_writeInt32(nh, 0); // fds[]
+                            if (nr == STATUS_OK) nr = AParcel_writeInt32(nh, 0); // ints[]
+                            return nr;
+                        });
+                    }
                     if (qr == STATUS_OK) qr = AParcel_writeInt32(p, 1); // quantum
                     if (qr == STATUS_OK) qr = AParcel_writeInt32(p, 0); // flags
                     return qr;
@@ -670,7 +894,12 @@ binder_status_t session_on_transact(AIBinder* b, transaction_code_t code, const 
                 }
             }
 
-            if (!st->hw.is_connected()) st->hw.connect("camera");
+            if (!st->hw.is_connected()) {
+                st->hw.connect("camera");
+                st->hw.send(NB_CH_CAMERA, NB_OP_CAM_OPEN,
+                            "{\"id\":\"" + st->cam_id + "\",\"width\":" + std::to_string(st->active_w) +
+                                ",\"height\":" + std::to_string(st->active_h) + ",\"fps\":30}");
+            }
             nestbox::hw::Frame frame;
             const bool got_frame = st->hw.request(NB_CH_CAMERA, NB_OP_CAM_REQ_FRAME,
                                                   "{\"id\":\"" + st->cam_id + "\"}", frame);
@@ -689,10 +918,10 @@ binder_status_t session_on_transact(AIBinder* b, transaction_code_t code, const 
                             auto bit = st->buf_cache.find(bid);
                             auto sit = st->streams.find(sid);
                             if (bit != st->buf_cache.end() && sit != st->streams.end()) {
-                                write_nv21_to_buffer(bit->second, sit->second.width, sit->second.height,
-                                                     sit->second.format, pixels,
+                                write_nv21_to_buffer(bit->second, sit->second, pixels,
                                                      static_cast<int32_t>(hdr.width),
-                                                     static_cast<int32_t>(hdr.height));
+                                                     static_cast<int32_t>(hdr.height),
+                                                     pr.frame_num < 3);
                             }
                         }
                     }
@@ -722,6 +951,7 @@ binder_status_t device_on_transact(AIBinder* b, transaction_code_t code, const A
         case 1: { // getCameraCharacteristics
             const auto blob = build_characteristics_blob(ds->is_front);
             binder_status_t r = nestbox::aidl::write_ok(out);
+            if (r == STATUS_OK) r = AParcel_writeInt32(out, 1);
             if (r == STATUS_OK) r = write_camera_metadata(out, blob);
             return r;
         }
@@ -729,6 +959,7 @@ binder_status_t device_on_transact(AIBinder* b, transaction_code_t code, const A
             return nestbox::aidl::write_unsupported(out);
         case 3: { // getResourceCost
             binder_status_t r = nestbox::aidl::write_ok(out);
+            if (r == STATUS_OK) r = AParcel_writeInt32(out, 1);
             if (r == STATUS_OK) {
                 r = nestbox::aidl::write_parcelable(out, [](AParcel* p) {
                     binder_status_t rr = AParcel_writeInt32(p, 50);
@@ -784,22 +1015,6 @@ binder_status_t provider_on_transact(AIBinder*, transaction_code_t code, const A
                 if (g_provider_cb) AIBinder_decStrong(g_provider_cb);
                 g_provider_cb = cb;
                 if (cb) AIBinder_associateClass(cb, g_provider_cb_cls);
-            }
-            if (cb) {
-                std::thread([cb] {
-                    AIBinder_incStrong(cb);
-                    for (const char* name : {kCamBackName, kCamFrontName}) {
-                        AParcel* pin = nullptr;
-                        AParcel* pout = nullptr;
-                        if (AIBinder_prepareTransaction(cb, &pin) == STATUS_OK) {
-                            nestbox::aidl::write_str(pin, name);
-                            AParcel_writeInt32(pin, 1); // PRESENT
-                            AIBinder_transact(cb, 1, &pin, &pout, 0);
-                            if (pout) AParcel_delete(pout);
-                        }
-                    }
-                    AIBinder_decStrong(cb);
-                }).detach();
             }
             return nestbox::aidl::write_ok(out);
         }

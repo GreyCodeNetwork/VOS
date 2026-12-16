@@ -68,11 +68,14 @@ void refresh_wifi_from_bridge() {
     const std::string j(reply.payload.begin(), reply.payload.end());
     std::lock_guard<std::mutex> lock(g_mu);
     g_wifi.enabled = nestbox::json::boolean(j, "enabled", true);
-    g_wifi.connected = nestbox::json::boolean(j, "connected", true);
-    const std::string ssid = nestbox::json::str(j, "ssid");
-    if (!ssid.empty()) g_wifi.ssid = ssid;
+    g_wifi.connected = nestbox::json::boolean(j, "connected", false);
+    g_wifi.ssid = nestbox::json::str(j, "ssid");
     const std::string bssid = nestbox::json::str(j, "bssid");
-    if (!bssid.empty()) g_wifi.bssid = parse_mac(bssid, g_wifi.bssid);
+    if (!bssid.empty()) {
+        g_wifi.bssid = parse_mac(bssid, g_wifi.bssid);
+    } else if (!g_wifi.connected) {
+        g_wifi.bssid = {0, 0, 0, 0, 0, 0};
+    }
 }
 
 void emit_sta_state_changed(int32_t state) {
@@ -152,7 +155,12 @@ binder_status_t sta_net_on_transact(AIBinder*, transaction_code_t code, const AP
         case 45: { // select
             std::thread([] {
                 refresh_wifi_from_bridge();
-                emit_sta_state_changed(9); // COMPLETED
+                bool ok = false;
+                {
+                    std::lock_guard<std::mutex> l(g_mu);
+                    ok = g_wifi.enabled && g_wifi.connected && !g_wifi.ssid.empty();
+                }
+                emit_sta_state_changed(ok ? 9 : 0); // COMPLETED or DISCONNECTED
             }).detach();
             return nestbox::aidl::write_ok(out);
         }
@@ -177,9 +185,12 @@ binder_status_t sta_iface_on_transact(AIBinder*, transaction_code_t code, const 
             if (cb) {
                 std::thread([] {
                     refresh_wifi_from_bridge();
-                    if (g_wifi.enabled && g_wifi.connected) {
-                        emit_sta_state_changed(9); // COMPLETED
+                    bool ok = false;
+                    {
+                        std::lock_guard<std::mutex> l(g_mu);
+                        ok = g_wifi.enabled && g_wifi.connected && !g_wifi.ssid.empty();
                     }
+                    if (ok) emit_sta_state_changed(9); // COMPLETED
                 }).detach();
             }
             return nestbox::aidl::write_ok(out);
@@ -218,6 +229,7 @@ binder_status_t sta_iface_on_transact(AIBinder*, transaction_code_t code, const 
         }
         case 12: { // getConnectionCapabilities
             binder_status_t r = nestbox::aidl::write_ok(out);
+            if (r == STATUS_OK) r = AParcel_writeInt32(out, 1);
             if (r == STATUS_OK) {
                 r = nestbox::aidl::write_parcelable(out, [](AParcel* p) {
                     binder_status_t cr = AParcel_writeInt32(p, 4); // VHT
@@ -244,11 +256,17 @@ binder_status_t sta_iface_on_transact(AIBinder*, transaction_code_t code, const 
         case 28: { // reconnect
             std::thread([] {
                 refresh_wifi_from_bridge();
-                if (g_wifi.enabled && g_wifi.connected) emit_sta_state_changed(9);
+                bool ok = false;
+                {
+                    std::lock_guard<std::mutex> l(g_mu);
+                    ok = g_wifi.enabled && g_wifi.connected && !g_wifi.ssid.empty();
+                }
+                emit_sta_state_changed(ok ? 9 : 0);
             }).detach();
             return nestbox::aidl::write_ok(out);
         }
         case 6: // disconnect
+            std::thread([] { emit_sta_state_changed(0); }).detach();
             return nestbox::aidl::write_ok(out);
         default:
             return nestbox::aidl::write_ok(out);

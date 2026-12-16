@@ -53,6 +53,7 @@
 #define TAWC_EADDRINUSE    (-98)
 #define TAWC_EADDRNOTAVAIL (-99)
 #define TAWC_ENETUNREACH   (-101)
+#define TAWC_ENOTCONN      (-107)
 #define TAWC_ECONNREFUSED  (-111)
 
 /* Compile-time guard against the previous positive-valued convention

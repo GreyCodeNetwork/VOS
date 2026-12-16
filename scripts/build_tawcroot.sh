@@ -48,7 +48,7 @@ done
 "$BIN/llvm-strip" "$OUT_DIR/libtawcroot.so"
 
 # Same sanity checks as Wayondroid's build: static EXEC, no interpreter, entry near the base.
-"$BIN/llvm-readelf" -h "$OUT_DIR/libtawcroot.so" | grep -q "Type:.*EXEC" || { echo "not EXEC" >&2; exit 1; }
+"$BIN/llvm-readelf" -h "$OUT_DIR/libtawcroot.so" | grep -E "Type:.*EXEC" >/dev/null || { echo "not EXEC" >&2; exit 1; }
 if "$BIN/llvm-readelf" -l "$OUT_DIR/libtawcroot.so" | grep -q INTERP; then echo "has PT_INTERP" >&2; exit 1; fi
 cp -f "$OUT_DIR/libtawcroot.so" "$JNI/libtawcroot.so"
 echo "staged $(stat -c %s "$JNI/libtawcroot.so") bytes at jniLibs/arm64-v8a/libtawcroot.so"

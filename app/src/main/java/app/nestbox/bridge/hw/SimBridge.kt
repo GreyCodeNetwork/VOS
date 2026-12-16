@@ -46,7 +46,7 @@ class SimBridge(private val context: Context, private val host: HostInfo) {
             put("imsi", hw.simImsi)
             put("imei", hw.simImei)
             put("networkType", shared?.networkType ?: hw.simNetworkType)
-            put("signalDbm", hw.simSignalDbm)
+            put("signalDbm", shared?.signalDbm ?: hw.simSignalDbm)
         }.toString()
     }
 
@@ -58,6 +58,7 @@ class SimBridge(private val context: Context, private val host: HostInfo) {
         val phoneNumber: String?,
         val iccid: String?,
         val networkType: String,
+        val signalDbm: Int?,
     )
 
     @SuppressLint("MissingPermission", "HardwareIds")
@@ -95,6 +96,14 @@ class SimBridge(private val context: Context, private val host: HostInfo) {
             }
         } else "LTE"
 
+        val signalDbm = if (Build.VERSION.SDK_INT >= 28 && hasPhoneState) {
+            runCatching {
+                tm.signalStrength?.cellSignalStrengths
+                    ?.firstOrNull { it.dbm in -140..-44 }
+                    ?.dbm
+            }.getOrNull()
+        } else null
+
         SharedSim(
             carrier = tm.simOperatorName.ifBlank { tm.networkOperatorName }.ifBlank { "Carrier" },
             mcc = op.substring(0, 3),
@@ -103,6 +112,7 @@ class SimBridge(private val context: Context, private val host: HostInfo) {
             phoneNumber = number,
             iccid = iccid,
             networkType = netType,
+            signalDbm = signalDbm,
         )
     }.getOrNull()
 

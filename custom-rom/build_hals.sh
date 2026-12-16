@@ -80,8 +80,9 @@ else
 fi
 
 STAGE="$ROOT/app/src/main/assets/guest/common"
+rm -f "$STAGE/system/product/overlay/NestboxConnectivityOverlay.apk"
 mkdir -p "$STAGE/vendor/bin" "$STAGE/vendor/etc/init" "$STAGE/vendor/etc/vintf/manifest" \
-         "$STAGE/vendor/etc/permissions" "$STAGE/system/product/overlay"
+         "$STAGE/vendor/etc/permissions" "$STAGE/system/product/overlay" "$STAGE/system/etc"
 cp "$OUT/nestbox-hwd" "$STAGE/vendor/bin/nestbox-hwd"
 cp "$OUT/nestbox-rild" "$STAGE/vendor/bin/nestbox-rild"
 cp "$OUT/nestbox-gnss" "$STAGE/vendor/bin/nestbox-gnss"
@@ -89,6 +90,8 @@ cp "$OUT/nestbox-sensors" "$STAGE/vendor/bin/nestbox-sensors"
 cp "$OUT/nestbox-camera" "$STAGE/vendor/bin/nestbox-camera"
 cp "$OUT/nestbox-supplicant" "$STAGE/vendor/bin/nestbox-supplicant"
 cp "$OUT/NestboxFrameworkOverlay.apk" "$STAGE/system/product/overlay/NestboxFrameworkOverlay.apk"
+cp "$HERE/overlay/system/etc/apns-conf.xml" "$STAGE/system/etc/apns-conf.xml"
+cp "$HERE/overlay/system/etc/media_profiles.xml" "$STAGE/system/etc/media_profiles.xml"
 cp "$HERE/overlay/vendor/etc/init/init.nestbox-hals.rc" "$STAGE/vendor/etc/init/init.nestbox-hals.rc"
 cp "$HERE/overlay/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc" "$STAGE/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc"
 cp "$HERE/overlay/vendor/etc/vintf/manifest/nestbox-ril.xml" "$STAGE/vendor/etc/vintf/manifest/nestbox-ril.xml"
@@ -101,6 +104,8 @@ chmod 755 "$STAGE/vendor/bin/nestbox-hwd" "$STAGE/vendor/bin/nestbox-rild" \
           "$STAGE/vendor/bin/nestbox-gnss" "$STAGE/vendor/bin/nestbox-sensors" \
           "$STAGE/vendor/bin/nestbox-camera" "$STAGE/vendor/bin/nestbox-supplicant"
 chmod 644 "$STAGE/system/product/overlay/NestboxFrameworkOverlay.apk" \
+          "$STAGE/system/etc/apns-conf.xml" \
+          "$STAGE/system/etc/media_profiles.xml" \
           "$STAGE/vendor/etc/init/init.nestbox-hals.rc" \
           "$STAGE/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc" \
           "$STAGE/vendor/etc/vintf/manifest/nestbox-ril.xml" \

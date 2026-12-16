@@ -113,6 +113,8 @@ void emit_capabilities_and_sysinfo() {
         return AParcel_writeInt32(p, 1 | 2 | 4 | 16 | 32);
     });
     call_cb(CB_SET_SYSTEM_INFO, [](AParcel* p) {
+        binder_status_t h = AParcel_writeInt32(p, 1);
+        if (h != STATUS_OK) return h;
         return nestbox::aidl::write_parcelable(p, [](AParcel* inner) {
             binder_status_t st = AParcel_writeInt32(inner, 2024);
             if (st == STATUS_OK) st = nestbox::aidl::write_str(inner, "NestBox-GNSS");
@@ -172,6 +174,8 @@ void emit_location_from_json(const std::string& json) {
     const int64_t elapsed_ns = static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
 
     call_cb(CB_LOCATION, [&](AParcel* p) {
+        binder_status_t h = AParcel_writeInt32(p, 1);
+        if (h != STATUS_OK) return h;
         return nestbox::aidl::write_parcelable(p, [&](AParcel* loc) {
             // LAT_LONG(1) | ALTITUDE(2) | SPEED(4) | BEARING(8) | H_ACC(16) | V_ACC(32) | S_ACC(64) | B_ACC(128)
             binder_status_t st = AParcel_writeInt32(loc, 0xFF);
@@ -322,12 +326,10 @@ binder_status_t gnss_on_transact(AIBinder*, transaction_code_t code, const AParc
         case TX_INJECT_BEST_LOCATION:
         case TX_DELETE_AIDING_DATA:
             return nestbox::aidl::write_ok(out);
-        default: {
-            // getExtension* calls (3..13, 21, 22) return OK + null interface binder
-            binder_status_t st = nestbox::aidl::write_ok(out);
-            if (st == STATUS_OK) st = AParcel_writeStrongBinder(out, nullptr);
-            return st;
-        }
+        default:
+            // Extensions are unsupported; returning OK + null binder crashes AOSP GnssHal wrappers
+            // that construct AIDL extension wrappers around @nullable interfaces without a null check.
+            return nestbox::aidl::write_unsupported(out);
     }
 }
 

@@ -157,7 +157,22 @@ class ModernEngine(
             val gpu = settings.gpuAcceleration && rom.sdk >= 33
             val vkHwui = gpu && settings.skiaVulkan
             hwBridge?.stop()
-            hwBridge = HwBridgeServer(context, host, scope, vm).also { it.start() }
+            wifiSyncJob?.cancel()
+            val tawcrootDir = File(guestDir(vm.id), "rootless/tawcroot")
+            hwBridge = HwBridgeServer(
+                context = context,
+                host = host,
+                scope = scope,
+                initialVm = vm,
+                tawcrootDir = tawcrootDir,
+                onHostWifiChanged = {
+                    val curVm = this@ModernEngine.vm
+                    if (curVm != null && state.value is VmState.Running) {
+                        wifiSyncJob?.cancel()
+                        wifiSyncJob = scope.launch { applyNetworkTransport(curVm, explicitSwitch = false) }
+                    }
+                },
+            ).also { it.start() }
             GuestProps.writeOverlay(guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir, context.assets, vkHwui, host.hostSim())
             if (vm.root) line("[nestbox] root on (su)", 0.46f)
             if (vm.shared) line("[nestbox] shared folder: /sdcard/Nestbox ↔ /sdcard/Host", 0.46f)
@@ -215,9 +230,12 @@ class ModernEngine(
             runCatching { h.request("exec", id, "8000", *cmd.toTypedArray(), timeoutMs = 10_000) }
         }
         vm?.spoof?.let { p ->
-            if (p.region != "Off" || p.simulateSim) sh(Spoof.liveCommands(p, host.hostSim()).joinToString("; "), 20_000)
+            if (p.region != "Off" || p.simulateSim) {
+                runCatching { sh(Spoof.liveCommands(p, host.hostSim()).joinToString("; "), 20_000) }
+            }
             startLocation(p)
         }
+        vm?.let { applyNetworkTransport(it) }
         startBatterySync()
     }
 
@@ -296,11 +314,71 @@ class ModernEngine(
         val sim = host.hostSim()
         GuestProps.writeOverlay(guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir, context.assets, vkHwui, sim)
         hwBridge?.updateConfig(updated)
-        if (state.value is VmState.Running) startLocation(updated.spoof)
+        if (state.value is VmState.Running) {
+            startLocation(updated.spoof)
+            applyNetworkTransport(updated)
+        }
+    }
+
+    /**
+     * Switches guest network transport between Ethernet (eth0), Wi-Fi (wlan0), and Mobile Data (radio0).
+     * When `explicitSwitch` is false (triggered by host Wi-Fi change), guest Wi-Fi is only connected or
+     * updated if Wi-Fi is already enabled inside the guest system; otherwise mobile data stays active.
+     */
+    private suspend fun applyNetworkTransport(v: VmConfig, explicitSwitch: Boolean = true) {
+        if (!settings.guestInternet) {
+            runCatching { sh("service call ethernet 13 i32 0; cmd wifi set-wifi-enabled disabled; cmd phone data disable", 10_000) }
+            return
+        }
+        val hw = v.hardware
+        if (hw.ethernetEnabled) {
+            if (explicitSwitch) {
+                runCatching { sh("service call ethernet 13 i32 1; cmd wifi set-wifi-enabled disabled; cmd phone data enable", 15_000) }
+            }
+            return
+        }
+        if (hw.wifiMode == "off") {
+            if (explicitSwitch) {
+                runCatching { sh("service call ethernet 13 i32 0; cmd wifi set-wifi-enabled disabled; cmd phone data enable", 15_000) }
+            }
+            return
+        }
+        if (!explicitSwitch && hw.wifiMode != "host_mirror") return
+
+        if (!explicitSwitch) {
+            val status = runCatching { sh("cmd wifi status", 5_000) }.getOrDefault("")
+            if ("Wifi is enabled" !in status) {
+                // Guest user turned Wi-Fi off: keep Wi-Fi off and ensure mobile data stays enabled.
+                runCatching { sh("cmd phone data enable", 8_000) }
+                return
+            }
+        } else {
+            runCatching { sh("service call ethernet 13 i32 0; cmd phone data enable; cmd wifi set-wifi-enabled enabled; sleep 1", 12_000) }
+        }
+
+        val snap = hwBridge?.syncWifiNow()
+        val targetSsid = when {
+            hw.wifiMode == "simulated" -> hw.wifiSsid.takeIf { it.isNotBlank() }
+            snap?.connected == true -> snap.activeSsid?.takeIf { it.isNotBlank() }
+            else -> null
+        }
+
+        val forgetCmd = "for n in \$(cmd wifi list-networks 2>/dev/null | awk 'NR>1{print \$1}'); do cmd wifi forget-network \"\$n\"; done"
+        val wifiCmd = if (targetSsid != null) {
+            val safe = targetSsid.replace("\r", "").replace("\n", "").replace("\u0000", "")
+            val quoted = "'" + safe.replace("'", "'\"'\"'") + "'"
+            "cmd wifi start-scan; sleep 1; cmd wifi connect-network $quoted open"
+        } else {
+            // Host is not connected to Wi-Fi: forget saved Wi-Fi configs so guest falls back to mobile data
+            // while still exposing live host Wi-Fi scan results when guest Wi-Fi is enabled.
+            "$forgetCmd; cmd wifi start-scan; cmd phone data enable"
+        }
+        runCatching { sh(wifiCmd, 15_000) }
     }
 
     private var locationJob: Job? = null
     private var batteryJob: Job? = null
+    private var wifiSyncJob: Job? = null
 
     /** Mirrors the host battery's level, temperature, and charging flags into the guest. */
     private fun startBatterySync() {
@@ -429,6 +507,7 @@ class ModernEngine(
             line(if (dir != null) "[nestbox] logs saved to $dir" else "[nestbox] could not save logs", 1f)
         }
         state.value = VmState.Failed(message, dir, synchronized(log) { log.toList() })
+        wifiSyncJob?.cancel()
         hwBridge?.stop()
         hwBridge = null
         runCatching { helper?.request("kill", v?.id.orEmpty(), timeoutMs = 10_000) }
@@ -519,6 +598,7 @@ class ModernEngine(
         watchdog?.cancel()
         locationJob?.cancel()
         batteryJob?.cancel()
+        wifiSyncJob?.cancel()
         hwBridge?.stop()
         hwBridge = null
         // Powered off while still starting (a stuck boot): keep the logs that show where it hung.

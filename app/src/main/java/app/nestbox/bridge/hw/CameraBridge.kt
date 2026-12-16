@@ -50,8 +50,13 @@ class CameraBridge(private val context: Context) {
     private var streamThread: Thread? = null
 
     private val latest = AtomicReference<FrameData?>(null)
+    private val cameraLock = Any()
+    private var activeCamId = "0"
+    private var activeMode = ""
     private var activeWidth = 1280
     private var activeHeight = 720
+    private var activeFps = 30
+    private var isOpen = false
     private var patternTick = 0
 
     fun listJson(hw: HardwareProfile): String {
@@ -80,18 +85,37 @@ class CameraBridge(private val context: Context) {
     fun open(cameraId: String, reqW: Int, reqH: Int, reqFps: Int, hw: HardwareProfile) {
         close()
         if (hw.cameraMode == "off") return
+        activeCamId = cameraId
+        activeMode = hw.cameraMode
         activeWidth = reqW.coerceIn(160, 1920)
         activeHeight = reqH.coerceIn(120, 1080)
-        val fps = reqFps.coerceIn(5, 60)
+        activeFps = reqFps.coerceIn(5, 60)
+        isOpen = true
 
-        if (hw.cameraMode == "stream") {
-            startStream(hw.cameraStreamUri, activeWidth, activeHeight, fps)
-            return
+        when (hw.cameraMode) {
+            "stream" -> startStream(hw.cameraStreamUri, activeWidth, activeHeight, activeFps, cameraId == "1")
+            "simulated" -> startTestPattern(activeWidth, activeHeight, activeFps, cameraId == "1")
+            else -> {
+                val wantFront = when (hw.cameraMode) {
+                    "host_front" -> true
+                    "host_back" -> false
+                    else -> cameraId == "1" // "host_both"
+                }
+                if (!openHostCamera(wantFront, activeWidth, activeHeight)) {
+                    startTestPattern(activeWidth, activeHeight, activeFps, cameraId == "1")
+                }
+            }
         }
+    }
 
-        val wantFront = cameraId == "1" || hw.cameraMode == "host_front"
-        if (!openHostCamera(wantFront, activeWidth, activeHeight)) {
-            startTestPattern(activeWidth, activeHeight, fps)
+    fun updateProfile(hw: HardwareProfile) {
+        if (!isOpen) return
+        if (hw.cameraMode != activeMode) {
+            if (hw.cameraMode == "off") {
+                close()
+            } else {
+                open(activeCamId, activeWidth, activeHeight, activeFps, hw)
+            }
         }
     }
 
@@ -99,23 +123,36 @@ class CameraBridge(private val context: Context) {
         latest.get()?.let { return it }
         val w = activeWidth
         val h = activeHeight
-        return FrameData(w, h, System.nanoTime(), generateColorBarsNv21(w, h, patternTick++))
+        return FrameData(w, h, System.nanoTime(), generateColorBarsNv21(w, h, patternTick++, cameraId == 1))
     }
 
     fun close() {
+        isOpen = false
         streamStop.set(true)
         streamThread?.interrupt()
         streamThread = null
 
-        runCatching { captureSession?.close() }
-        captureSession = null
-        runCatching { cameraDevice?.close() }
-        cameraDevice = null
-        runCatching { imageReader?.close() }
-        imageReader = null
-        thread?.quitSafely()
-        thread = null
-        handler = null
+        val oldSession: CameraCaptureSession?
+        val oldCam: CameraDevice?
+        val oldReader: ImageReader?
+        val oldThread: HandlerThread?
+        synchronized(cameraLock) {
+            oldSession = captureSession
+            oldCam = cameraDevice
+            oldReader = imageReader
+            oldThread = thread
+            captureSession = null
+            cameraDevice = null
+            imageReader = null
+            thread = null
+            handler = null
+        }
+        runCatching { oldSession?.close() }
+        runCatching { oldCam?.close() }
+        synchronized(cameraLock) {
+            runCatching { oldReader?.close() }
+        }
+        oldThread?.quitSafely()
         latest.set(null)
     }
 
@@ -133,34 +170,62 @@ class CameraBridge(private val context: Context) {
 
         val t = HandlerThread("nestbox-camera").apply { start() }
         val h = Handler(t.looper)
-        thread = t
-        handler = h
 
         val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 3)
         reader.setOnImageAvailableListener({ r ->
-            val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-            try {
-                val nv21 = yuv420ToNv21(img)
-                latest.set(FrameData(img.width, img.height, img.timestamp, nv21))
-            } finally {
-                img.close()
+            synchronized(cameraLock) {
+                if (!isOpen || imageReader !== r) return@setOnImageAvailableListener
+                val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                try {
+                    val nv21 = yuv420ToNv21(img)
+                    latest.set(FrameData(img.width, img.height, img.timestamp, nv21))
+                } catch (_: Throwable) {
+                    // Reader may be closing concurrently when camera mode switches.
+                } finally {
+                    runCatching { img.close() }
+                }
             }
         }, h)
-        imageReader = reader
+        synchronized(cameraLock) {
+            thread = t
+            handler = h
+            imageReader = reader
+        }
 
         return runCatching {
             cm.openCamera(targetId, object : CameraDevice.StateCallback() {
                 override fun onOpened(cam: CameraDevice) {
-                    cameraDevice = cam
+                    val active = synchronized(cameraLock) {
+                        if (!isOpen || imageReader !== reader) false else {
+                            cameraDevice = cam
+                            true
+                        }
+                    }
+                    if (!active) {
+                        runCatching { cam.close() }
+                        return
+                    }
                     runCatching {
                         val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                             addTarget(reader.surface)
                             set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                            set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
                         }
                         @Suppress("DEPRECATION")
                         cam.createCaptureSession(listOf(reader.surface), object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(session: CameraCaptureSession) {
-                                captureSession = session
+                                val ok = synchronized(cameraLock) {
+                                    if (!isOpen || cameraDevice !== cam) false else {
+                                        captureSession = session
+                                        true
+                                    }
+                                }
+                                if (!ok) {
+                                    runCatching { session.close() }
+                                    return
+                                }
                                 runCatching { session.setRepeatingRequest(req.build(), null, h) }
                             }
 
@@ -181,9 +246,9 @@ class CameraBridge(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    private fun startStream(uriString: String, width: Int, height: Int, fps: Int) {
+    private fun startStream(uriString: String, width: Int, height: Int, fps: Int, isFront: Boolean = false) {
         if (uriString.isBlank()) {
-            startTestPattern(width, height, fps)
+            startTestPattern(width, height, fps, isFront)
             return
         }
         streamStop.set(false)
@@ -192,19 +257,19 @@ class CameraBridge(private val context: Context) {
             while (!streamStop.get()) {
                 val ok = runCatching { decodeVideoLoop(uriString, frameDelayMs) }.getOrDefault(false)
                 if (!ok && !streamStop.get()) {
-                    latest.set(FrameData(width, height, System.nanoTime(), generateColorBarsNv21(width, height, patternTick++)))
+                    latest.set(FrameData(width, height, System.nanoTime(), generateColorBarsNv21(width, height, patternTick++, isFront)))
                     runCatching { Thread.sleep(frameDelayMs) }
                 }
             }
         }
     }
 
-    private fun startTestPattern(width: Int, height: Int, fps: Int) {
+    private fun startTestPattern(width: Int, height: Int, fps: Int, isFront: Boolean = false) {
         streamStop.set(false)
         streamThread = thread(name = "nestbox-cam-pattern") {
             val delayMs = (1000L / fps).coerceAtLeast(16L)
             while (!streamStop.get()) {
-                latest.set(FrameData(width, height, System.nanoTime(), generateColorBarsNv21(width, height, patternTick++)))
+                latest.set(FrameData(width, height, System.nanoTime(), generateColorBarsNv21(width, height, patternTick++, isFront)))
                 runCatching { Thread.sleep(delayMs) }
             }
         }
@@ -315,25 +380,36 @@ class CameraBridge(private val context: Context) {
             }
         }
 
-        fun generateColorBarsNv21(w: Int, h: Int, tick: Int): ByteArray {
+        fun generateColorBarsNv21(w: Int, h: Int, tick: Int, isFront: Boolean = false): ByteArray {
             val out = ByteArray(w * h * 3 / 2)
             val barsY = byteArrayOf(235.toByte(), 210.toByte(), 170.toByte(), 145.toByte(), 106.toByte(), 81.toByte(), 41.toByte(), 16.toByte())
             val barsU = byteArrayOf(128.toByte(), 16, 166.toByte(), 54, 202.toByte(), 90, 240.toByte(), 128.toByte())
             val barsV = byteArrayOf(128.toByte(), 146.toByte(), 16, 34, 222.toByte(), 240.toByte(), 110, 128.toByte())
-            val shift = (tick * 4) % w.coerceAtLeast(1)
+            val shift = (tick * 6) % w.coerceAtLeast(1)
+            val bandH = (h / 10).coerceAtLeast(8)
             for (y in 0 until h) {
                 val row = y * w
+                val inHeader = y < bandH
                 for (x in 0 until w) {
-                    val bar = (((x + shift) % w) * 8 / w).coerceIn(0, 7)
-                    out[row + x] = barsY[bar]
+                    val bIdx = (((x + shift) % w) * 8 / w).coerceIn(0, 7)
+                    val bar = if (isFront) 7 - bIdx else bIdx
+                    out[row + x] = if (inHeader) 220.toByte() else barsY[bar]
                 }
             }
             var uv = w * h
             for (y in 0 until h / 2) {
+                val inHeader = y * 2 < bandH
                 for (x in 0 until w / 2) {
-                    val bar = ((((x * 2) + shift) % w) * 8 / w).coerceIn(0, 7)
-                    out[uv++] = barsV[bar]
-                    out[uv++] = barsU[bar]
+                    val bIdx = ((((x * 2) + shift) % w) * 8 / w).coerceIn(0, 7)
+                    val bar = if (isFront) 7 - bIdx else bIdx
+                    if (inHeader) {
+                        // Distinct header stripe: cool cyan for simulated Front (1), warm amber for Back (0)
+                        out[uv++] = if (isFront) 40 else 190.toByte()
+                        out[uv++] = if (isFront) 190.toByte() else 50
+                    } else {
+                        out[uv++] = barsV[bar]
+                        out[uv++] = barsU[bar]
+                    }
                 }
             }
             return out
