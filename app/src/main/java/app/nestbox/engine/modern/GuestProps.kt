@@ -62,12 +62,18 @@ object GuestProps {
     fun writeOverlay(
         guest: File, rom: app.nestbox.vm.Catalog.Rom, lowMemory: Boolean, vm: VmConfig, libDir: String,
         assets: android.content.res.AssetManager, skiaVulkan: Boolean = false, hostSim: Spoof.SimInfo? = null,
+        adbPort: Int = 5556, adbPublicKeyLine: String? = null,
     ) {
         guest.mkdirs()
         val extra = if (skiaVulkan) listOf("debug.hwui.renderer=skiavk") else emptyList()
         val hwProps = listOf(
             "ro.nestbox.vm_id=${vm.id}",
             "ro.nestbox.hw_socket=nestbox-hw-${vm.id}",
+            "ro.nestbox.adb_port=$adbPort",
+            "service.adb.tcp.port=$adbPort",
+            "persist.adb.tcp.port=$adbPort",
+            "ro.adb.secure=0",
+            "persist.sys.usb.config=adb",
             "ro.radio.noril=no",
             "ro.boot.qemu.wifi=1",
             "telephony.lteOnGsmDevice=1",
@@ -95,6 +101,7 @@ object GuestProps {
         if (assets.list("guest/common").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/common", files)
         if (assets.list("guest/${rom.id}").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/${rom.id}", files)
         ensureSimApn(File(files, "system/etc/apns-conf.xml"), Spoof.resolvedSim(vm.spoof, hostSim))
+        stageGuestAdbFiles(files, adbPort, adbPublicKeyLine)
         // Force TelephonyProvider.onCreate() to verify apns-conf.xml checksum against telephony.db on boot.
         File(guest, "rootless/data/user_de/0/com.android.providers.telephony/shared_prefs/build-id.xml").delete()
         val nbsu = File(libDir, "libnbsu.so")
@@ -110,6 +117,35 @@ object GuestProps {
             val host = SharedFolder.hostDir()
             if (host.isDirectory || host.mkdirs()) shared.writeText(host.absolutePath + NL) else shared.delete()
         } else shared.delete()
+    }
+
+    private fun stageGuestAdbFiles(files: File, adbPort: Int, adbPublicKeyLine: String?) {
+        val initDir = File(files, "system/product/etc/init").apply { mkdirs() }
+        val keySetup = if (!adbPublicKeyLine.isNullOrBlank()) {
+            val keysFile = File(files, "system/product/etc/nestbox_adb_keys").apply {
+                parentFile?.mkdirs()
+                writeText(adbPublicKeyLine)
+            }
+            Os.chmod(keysFile.path, 0b110_100_100)
+            "    copy /system/product/etc/nestbox_adb_keys /data/misc/adb/adb_keys\n" +
+                "    chmod 0644 /data/misc/adb/adb_keys\n"
+        } else {
+            ""
+        }
+        val rcFile = File(initDir, "nestbox-adb.rc")
+        rcFile.writeText(
+            "# NestBox guest ADB over TCP (port $adbPort)\n" +
+                "on post-fs-data\n" +
+                "    mkdir /data/misc/adb 0775 system shell\n" +
+                keySetup +
+                "\n" +
+                "on property:sys.boot_completed=1\n" +
+                "    setprop persist.adb.tcp.port $adbPort\n" +
+                "    setprop service.adb.tcp.port $adbPort\n" +
+                "    setprop sys.usb.config adb\n" +
+                "    restart adbd\n",
+        )
+        Os.chmod(rcFile.path, 0b110_100_100)
     }
 
     private const val SU = "/system/xbin/su"

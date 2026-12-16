@@ -2,12 +2,14 @@ package app.nestbox.engine
 
 import android.view.MotionEvent
 import android.view.Surface
+import app.nestbox.adb.GuestEntry
 import app.nestbox.vm.HardwareProfile
 import app.nestbox.vm.Health
 import app.nestbox.vm.SpoofProfile
 import app.nestbox.vm.VmConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import java.io.File
 
 sealed interface VmState {
@@ -35,17 +37,29 @@ interface VmEngine {
     suspend fun stop(vmId: String)
     fun state(vmId: String): StateFlow<VmState>
     fun health(vmId: String): Flow<Health>
-    /**
-     * Installs an app in the running guest. [apks] is the base APK followed by its split APKs.
+    /** Installs an app in the running guest. [apks] is the base APK followed by its split APKs.
      * Returns the package manager's answer.
      */
     suspend fun installApk(vmId: String, apks: List<File>): Result<String>
+    /** Lists files and folders in [guestDir] inside the running guest. */
+    suspend fun listGuestDir(vmId: String, guestDir: String): Result<List<GuestEntry>> =
+        Result.failure(UnsupportedOperationException("Guest file browsing is not supported"))
+    /** Copies [hostFile] into [guestDir] inside the running guest. */
+    suspend fun pushFile(vmId: String, hostFile: File, guestDir: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Host to guest file transfer is not supported"))
+    /** Copies [guestFilePath] from the running guest into [hostDir]. */
+    suspend fun pullFile(vmId: String, guestFilePath: String, hostDir: File): Result<File> =
+        Result.failure(UnsupportedOperationException("Guest to host file transfer is not supported"))
     /** Applies a spoof profile to the running guest; the rest applies from the next start. */
     suspend fun applySpoof(vmId: String, spoof: SpoofProfile): Result<Unit> = Result.success(Unit)
     /** Updates virtual hardware bridge settings (SIM share, Camera, Wi-Fi, GNSS, Sensors). */
     suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = Result.success(Unit)
     /** Brings the shared folder up to date (the engine shares it live, so nothing to copy). */
     suspend fun syncShared(vmId: String): Result<Unit> = Result.success(Unit)
+    /** Pushes host clipboard text into the running guest. */
+    suspend fun pushClipboard(vmId: String, text: String): Result<Unit> = Result.success(Unit)
+    /** Emits text copied inside a running guest. */
+    fun clipboardEvents(): Flow<String> = emptyFlow()
     /**
      * Reconnects to a machine that was running when the app last closed.
      * Returns false and reports [VmState.Killed] if the system stopped it meanwhile.

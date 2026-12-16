@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import app.nestbox.adb.GuestAdb
+import app.nestbox.adb.GuestEntry
 import app.nestbox.adb.PairState
 import app.nestbox.adb.PairingService
 import app.nestbox.adb.ProcessLimit
@@ -131,11 +133,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val hostApps: StateFlow<List<HostApp>> = _hostApps.asStateFlow()
     private val _copied = MutableStateFlow<Set<String>>(emptySet())
     val copied: StateFlow<Set<String>> = _copied.asStateFlow()
-    val clipboardSync = MutableStateFlow(true)
+    private val _installing = MutableStateFlow<Set<String>>(emptySet())
+    val installing: StateFlow<Set<String>> = _installing.asStateFlow()
+
+    @Volatile
+    private var lastSyncedClip: String? = null
+    private val clipboardManager = app.getSystemService(ClipboardManager::class.java)
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { syncHostClipboard() }
 
     private val _sharedFiles = MutableStateFlow<List<SharedFile>>(emptyList())
     /** The newest files in the shared folder (/sdcard/Nestbox). */
     val sharedFiles: StateFlow<List<SharedFile>> = _sharedFiles.asStateFlow()
+
+    private val _guestFiles = MutableStateFlow<List<GuestEntry>>(emptyList())
+    val guestFiles: StateFlow<List<GuestEntry>> = _guestFiles.asStateFlow()
 
     init {
         refreshSetup()
@@ -155,6 +166,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             ProcessLimit.state.collect { if (it == PairState.Done) refreshSetup() }
         }
+        clipboardManager?.addPrimaryClipChangedListener(clipListener)
+        viewModelScope.launch {
+            engine.clipboardEvents().collect { text ->
+                if (text.isNotEmpty() && text != lastSyncedClip) {
+                    lastSyncedClip = text
+                    runCatching {
+                        clipboardManager?.setPrimaryClip(ClipData.newPlainText("nestbox", text))
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        clipboardManager?.removePrimaryClipChangedListener(clipListener)
+        super.onCleared()
+    }
+
+    fun syncHostClipboard() {
+        val active = repo.vms.value.filter { status(it) == VmStatus.Running && it.hardware.clipboardSync }
+        if (active.isEmpty()) return
+        val text = runCatching {
+            clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString()
+        }.getOrNull() ?: return
+        if (text.isEmpty() || text == lastSyncedClip) return
+        lastSyncedClip = text
+        active.forEach { vm ->
+            viewModelScope.launch { engine.pushClipboard(vm.id, text) }
+        }
+    }
+
+    fun toggleClipboardSync(id: String) {
+        val vm = repo.get(id) ?: return
+        val next = !vm.hardware.clipboardSync
+        repo.update(id) { it.copy(hardware = it.hardware.copy(clipboardSync = next)) }
+        val updated = repo.get(id) ?: return
+        if (status(updated) == VmStatus.Running) {
+            viewModelScope.launch {
+                engine.applyHardware(id, updated.hardware)
+                if (next) syncHostClipboard()
+            }
+        }
     }
 
     /** Real memory (PSS) per machine, from the engines' health reports. */
@@ -170,7 +223,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             engine.state(id).collect { st ->
                 _states.update { it + (id to st) }
                 when (st) {
-                    VmState.Running -> repo.update(id) { it.copy(lastStatus = VmStatus.Running, lastSeenMs = null) }
+                    VmState.Running -> {
+                        repo.update(id) { it.copy(lastStatus = VmStatus.Running, lastSeenMs = null) }
+                        syncHostClipboard()
+                    }
                     is VmState.Killed -> repo.update(id) {
                         it.copy(lastStatus = VmStatus.Killed, lastSeenMs = st.lastSeenMs ?: it.lastSeenMs ?: System.currentTimeMillis())
                     }
@@ -426,10 +482,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Snapshot saved")
     }
 
-    fun copyAdb() {
+    fun adbPort(vmId: String): Int = GuestAdb.portForVm(app, vmId)
+
+    fun copyAdb(vmId: String? = null) {
+        val port = if (vmId != null) adbPort(vmId) else GuestAdb.PORT
+        val cmd = "adb connect 127.0.0.1:$port"
         val cm = app.getSystemService(ClipboardManager::class.java)
-        cm.setPrimaryClip(ClipData.newPlainText("adb", "adb connect 127.0.0.1:5556"))
-        showToast("adb connect 127.0.0.1:5556 copied")
+        cm.setPrimaryClip(ClipData.newPlainText("adb", cmd))
+        showToast("$cmd copied")
+    }
+
+    fun ensureStoragePermission() {
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            _events.tryEmit(UiEvent.AskStorage)
+        }
     }
 
     // ---- Wizard
@@ -509,6 +575,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun requestMissingHwPermissions(hw: HardwareProfile) {
         val needed = ArrayList<String>()
+        needed += Manifest.permission.RECORD_AUDIO
         if (hw.cameraMode == "host_both" || hw.cameraMode == "host_back" || hw.cameraMode == "host_front") {
             needed += Manifest.permission.CAMERA
         }
@@ -526,8 +593,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Reads the shared folder (machines see it live as /sdcard/Host). */
-    fun refreshShared(@Suppress("UNUSED_PARAMETER") vmId: String) {
-        viewModelScope.launch { _sharedFiles.value = listShared() }
+    fun refreshShared(vmId: String) {
+        ensureStoragePermission()
+        viewModelScope.launch {
+            _sharedFiles.value = listShared()
+            refreshGuestFiles(vmId)
+        }
+    }
+
+    fun refreshGuestFiles(vmId: String, guestDir: String = "/sdcard/Download") {
+        val vm = repo.get(vmId) ?: return
+        if (status(vm) != VmStatus.Running) {
+            _guestFiles.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            val port = adbPort(vmId)
+            val res = GuestAdb.listGuestDir(app, guestDir, port)
+                .let { if (it.isFailure) engine.listGuestDir(vmId, guestDir) else it }
+            _guestFiles.value = res.getOrDefault(emptyList()).filter { !it.isDir }.take(12)
+        }
     }
 
     private suspend fun listShared(): List<SharedFile> = withContext(Dispatchers.IO) {
@@ -564,32 +649,150 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun copyApp(vmId: String, a: HostApp) {
         val key = vmId + a.pkg
-        if (key in _copied.value) return
-        val vmName = repo.get(vmId)?.name ?: return
+        if (key in _copied.value || key in _installing.value) return
+        val vm = repo.get(vmId) ?: return
+        if (status(vm) != VmStatus.Running) {
+            showToast("Could not install ${a.name} · Start the machine first")
+            return
+        }
+        _installing.update { it + key }
+        showToast("Installing ${a.name}…")
         viewModelScope.launch {
-            engine.installApk(vmId, a.apks).onSuccess {
-                _copied.update { it + key }
-                showToast("${a.name} installed in $vmName")
-            }.onFailure { showToast("Could not install ${a.name}" + reason(it)) }
+            try {
+                val port = adbPort(vmId)
+                val res = GuestAdb.installApks(app, a.apks, vm.shared, port)
+                    .let { if (it.isFailure) engine.installApk(vmId, a.apks) else it }
+                res.onSuccess {
+                    _copied.update { it + key }
+                    showToast("${a.name} installed in ${vm.name}")
+                }.onFailure { showToast("Could not install ${a.name}" + reason(it)) }
+            } finally {
+                _installing.update { it - key }
+            }
         }
     }
 
     fun installApkFrom(vmId: String, uri: Uri) {
-        val vmName = repo.get(vmId)?.name ?: return
+        val vm = repo.get(vmId) ?: return
+        if (status(vm) != VmStatus.Running) {
+            showToast("Start ${vm.name} first")
+            return
+        }
         viewModelScope.launch {
-            val (file, name) = withContext(Dispatchers.IO) {
-                val cr = app.contentResolver
-                val name = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) c.getString(0) else null
-                } ?: "app.apk"
-                val out = File(app.cacheDir, "install.apk")
-                cr.openInputStream(uri)?.use { input -> out.outputStream().use { input.copyTo(it) } }
-                out to name.removeSuffix(".apk")
+            var tempFile: File? = null
+            var label = "APK"
+            try {
+                val (file, name) = withContext(Dispatchers.IO) {
+                    val name = queryDisplayName(uri) ?: "app.apk"
+                    val out = copyUriToTempFile(uri, "install-", ".apk")
+                    out to name.removeSuffix(".apk")
+                }
+                tempFile = file
+                label = name
+                showToast("Installing $name…")
+                val port = adbPort(vmId)
+                val res = GuestAdb.installApks(app, listOf(file), vm.shared, port)
+                    .let { if (it.isFailure) engine.installApk(vmId, listOf(file)) else it }
+                res.onSuccess { showToast("$name installed in ${vm.name}") }
+                    .onFailure { showToast("Could not install $name" + reason(it)) }
+            } catch (e: Throwable) {
+                showToast("Could not install $label" + reason(e))
+            } finally {
+                withContext(Dispatchers.IO) { tempFile?.delete() }
             }
-            engine.installApk(vmId, listOf(file))
-                .onSuccess { showToast("$name installed in $vmName") }
-                .onFailure { showToast("Could not install $name" + reason(it)) }
-            withContext(Dispatchers.IO) { file.delete() }
         }
     }
+
+    fun sendFileToMachine(vmId: String, uri: Uri, guestDir: String = "/sdcard/Download") {
+        val vm = repo.get(vmId) ?: return
+        viewModelScope.launch {
+            var tempFile: File? = null
+            var name = "file"
+            try {
+                val staged = withContext(Dispatchers.IO) {
+                    name = sanitizeFileName(queryDisplayName(uri) ?: "file_${System.currentTimeMillis()}")
+                    val dir = File(app.cacheDir, "xfer_${System.currentTimeMillis()}").apply { mkdirs() }
+                    val out = File(dir, name)
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        out.outputStream().use { input.copyTo(it) }
+                    } ?: throw java.io.IOException("Could not open selected file")
+                    out
+                }
+                tempFile = staged
+                if (status(vm) == VmStatus.Running) {
+                    showToast("Sending $name…")
+                    val port = adbPort(vmId)
+                    val res = GuestAdb.copyHostToGuest(app, staged, guestDir, vm.shared, port)
+                        .let { if (it.isFailure) engine.pushFile(vmId, staged, guestDir) else it }
+                    res.onSuccess { dst ->
+                        showToast("Sent $name → $dst")
+                        refreshShared(vmId)
+                    }.onFailure { showToast("Could not send $name" + reason(it)) }
+                } else if (vm.shared) {
+                    ensureStoragePermission()
+                    withContext(Dispatchers.IO) {
+                        val sharedDir = SharedFolder.hostDir()
+                        if (!sharedDir.isDirectory && !sharedDir.mkdirs()) {
+                            throw java.io.IOException("Cannot access /sdcard/Nestbox")
+                        }
+                        staged.copyTo(File(sharedDir, name), overwrite = true)
+                    }
+                    showToast("Saved $name to /sdcard/Nestbox")
+                    _sharedFiles.value = listShared()
+                } else {
+                    showToast("Start ${vm.name} first")
+                }
+            } catch (e: Throwable) {
+                showToast("Could not send $name" + reason(e))
+            } finally {
+                withContext(Dispatchers.IO) { tempFile?.parentFile?.deleteRecursively() }
+            }
+        }
+    }
+
+    fun pullGuestFile(vmId: String, guestFilePath: String) {
+        val vm = repo.get(vmId) ?: return
+        if (status(vm) != VmStatus.Running) {
+            showToast("Start ${vm.name} first")
+            return
+        }
+        ensureStoragePermission()
+        val name = guestFilePath.substringAfterLast('/').ifBlank { "file" }
+        showToast("Saving $name…")
+        viewModelScope.launch {
+            val hostDir = SharedFolder.hostDir()
+            val port = adbPort(vmId)
+            val res = GuestAdb.copyGuestToHost(app, guestFilePath, hostDir, vm.shared, port)
+                .let { if (it.isFailure) engine.pullFile(vmId, guestFilePath, hostDir) else it }
+            res.onSuccess { saved ->
+                showToast("Saved to /sdcard/Nestbox/${saved.name}")
+                _sharedFiles.value = listShared()
+            }.onFailure { showToast("Could not pull $name" + reason(it)) }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? =
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+
+    private fun copyUriToTempFile(uri: Uri, prefix: String, suffix: String): File {
+        val out = File.createTempFile(prefix, suffix, app.cacheDir)
+        val input = app.contentResolver.openInputStream(uri)
+            ?: run {
+                out.delete()
+                throw java.io.IOException("Could not open selected file")
+            }
+        input.use { src ->
+            out.outputStream().use { dst -> src.copyTo(dst) }
+        }
+        if (out.length() == 0L) {
+            out.delete()
+            throw java.io.IOException("Selected file is empty")
+        }
+        return out
+    }
+
+    private fun sanitizeFileName(raw: String): String =
+        raw.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
 }

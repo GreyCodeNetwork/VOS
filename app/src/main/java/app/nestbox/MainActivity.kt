@@ -46,6 +46,11 @@ class MainActivity : ComponentActivity() {
         (application as? NestboxApp)?.syncHover()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) vm.syncHostClipboard()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)

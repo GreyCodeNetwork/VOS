@@ -14,6 +14,7 @@ import android.os.RemoteException
 import android.view.MotionEvent
 import android.view.Surface
 import androidx.core.content.ContextCompat
+import app.nestbox.adb.GuestEntry
 import app.nestbox.service.Heartbeat
 import app.nestbox.service.VmProtocol
 import app.nestbox.service.VmService
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -62,6 +64,7 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
     private val slots = SlotRegistry(context)
     private val states = ConcurrentHashMap<String, MutableStateFlow<VmState>>()
     private val healths = ConcurrentHashMap<String, MutableSharedFlow<Health>>()
+    private val guestClipboard = MutableSharedFlow<String>(extraBufferCapacity = 8)
     private val links = ConcurrentHashMap<String, Link>()
     private val pendingSurface = ConcurrentHashMap<String, android.os.Bundle>()
     private val calls = ConcurrentHashMap<Int, kotlinx.coroutines.CompletableDeferred<Result<String>>>()
@@ -103,6 +106,7 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
                             else Result.failure(java.io.IOException(d.getString("text").orEmpty().ifBlank { "The machine did not answer" })),
                         )
                     }
+                    VmProtocol.MSG_CLIPBOARD -> msg.data.getString("text")?.let { guestClipboard.tryEmit(it) }
                 }
             }
         })
@@ -251,6 +255,22 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
     override suspend fun installApk(vmId: String, apks: List<File>): Result<String> =
         request(vmId, VmProtocol.OP_INSTALL, 300_000) { putStringArrayList("files", ArrayList(apks.map { it.path })) }
 
+    override suspend fun listGuestDir(vmId: String, guestDir: String): Result<List<GuestEntry>> =
+        request(vmId, VmProtocol.OP_LIST_DIR, 30_000) { putString("guestPath", guestDir) }
+            .mapCatching { raw -> json.decodeFromString(ListSerializer(GuestEntry.serializer()), raw) }
+
+    override suspend fun pushFile(vmId: String, hostFile: File, guestDir: String): Result<String> =
+        request(vmId, VmProtocol.OP_PUSH_FILE, 300_000) {
+            putString("hostPath", hostFile.path)
+            putString("guestPath", guestDir)
+        }
+
+    override suspend fun pullFile(vmId: String, guestFilePath: String, hostDir: File): Result<File> =
+        request(vmId, VmProtocol.OP_PULL_FILE, 300_000) {
+            putString("guestPath", guestFilePath)
+            putString("hostPath", hostDir.path)
+        }.map { File(it) }
+
     override suspend fun applySpoof(vmId: String, spoof: app.nestbox.vm.SpoofProfile): Result<Unit> =
         request(vmId, VmProtocol.OP_SPOOF, 60_000) { putString("spoof", json.encodeToString(app.nestbox.vm.SpoofProfile.serializer(), spoof)) }.map { }
 
@@ -258,6 +278,11 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
         request(vmId, VmProtocol.OP_HARDWARE, 60_000) { putString("hardware", json.encodeToString(app.nestbox.vm.HardwareProfile.serializer(), hardware)) }.map { }
 
     override suspend fun syncShared(vmId: String): Result<Unit> = request(vmId, VmProtocol.OP_SYNC, 300_000) { }.map { }
+
+    override suspend fun pushClipboard(vmId: String, text: String): Result<Unit> =
+        request(vmId, VmProtocol.OP_CLIPBOARD, 5_000) { putString("text", text) }.map { }
+
+    override fun clipboardEvents(): Flow<String> = guestClipboard
 
     override suspend fun reconnect(vm: VmConfig): Boolean {
         val hb = Heartbeat.read(context, vm.id)

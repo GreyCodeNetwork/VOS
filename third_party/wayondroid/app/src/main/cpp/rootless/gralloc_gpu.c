@@ -185,7 +185,7 @@ int vine_gpu_alloc(int w, int h, int format, int usage, const void** handle, int
         width = w * h;
         height = 1;
     } else if (!fi.bpp) {
-        s = (w + 15) & ~15u;
+        s = (format == FMT_YV12) ? ((w + 31) & ~31u) : ((w + 15) & ~15u);
         size = s * h + 2 * (((s / 2 + 15) & ~15u) * ((h + 1) / 2));
     } else {
         /* gfxstream transfers ColorBuffers tightly packed, whatever
@@ -319,11 +319,45 @@ int vine_gpu_lock_ycbcr(const void* handle, int usage, struct vine_ycbcr* out) {
     return 0;
 }
 
+/* Pack YV12 (ystride >= w, cstride >= w/2, Y-Cr-Cb) tightly to (w, w/2, Y-Cr-Cb) in-place
+ * so host ColorBufferVk::updateFromBytes (rowLength=w) receives unpadded rows without allocations. */
+static void pack_yv12_for_host(cb_handle* cb) {
+    uint8_t* base = (uint8_t*)(uintptr_t)cb->bufferPtr64;
+    if (!base) return;
+    uint32_t w = width_of(cb), h = height_of(cb), s = cb->stride;
+    uint32_t cw = w / 2, ch = h / 2;
+    uint32_t cs = (s / 2 + 15) & ~15u;
+    if (w == s && cw == cs && ch == (h + 1) / 2) return;
+
+    uint32_t src_ch = (h + 1) / 2;
+    const uint8_t* src_cr = base + (size_t)s * h;
+    const uint8_t* src_cb = src_cr + (size_t)cs * src_ch;
+
+    if (w != s) {
+        for (uint32_t r = 1; r < h; ++r) {
+            memmove(base + (size_t)r * w, base + (size_t)r * s, w);
+        }
+    }
+    uint8_t* dst_cr = base + (size_t)w * h;
+    for (uint32_t r = 0; r < ch; ++r) {
+        memmove(dst_cr + (size_t)r * cw, src_cr + (size_t)r * cs, cw);
+    }
+    uint8_t* dst_cb = dst_cr + (size_t)cw * ch;
+    for (uint32_t r = 0; r < ch; ++r) {
+        memmove(dst_cb + (size_t)r * cw, src_cb + (size_t)r * cs, cw);
+    }
+}
+
 int vine_gpu_unlock(const void* handle) {
     cb_handle* cb = from(handle);
     if (!cb) return -EINVAL;
     int r = 0;
-    if (cb->lockState & USAGE_SW_WRITE_MASK) r = transfer(cb, 1) ? -EIO : 0;
+    if (cb->lockState & USAGE_SW_WRITE_MASK) {
+        if (cb->format == FMT_YV12 && (cb->usage & USAGE_GPU_ANY) && !(cb->usage & USAGE_SW_READ_MASK)) {
+            pack_yv12_for_host(cb);
+        }
+        r = transfer(cb, 1) ? -EIO : 0;
+    }
     cb->lockState = 0;
     return r;
 }

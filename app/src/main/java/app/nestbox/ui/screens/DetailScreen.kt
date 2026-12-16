@@ -137,7 +137,7 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 nav.navigate(Routes.spoof(v.id))
             }
             Tile(NbIcons.Transfer, "Transfer", "Apps · files", Modifier.weight(1f)) { nav.navigate(Routes.transfer(v.id)) }
-            Tile(NbIcons.Terminal, "ADB", "port 5556", Modifier.weight(1f)) { vm.copyAdb() }
+            Tile(NbIcons.Terminal, "ADB", "port ${vm.adbPort(v.id)}", Modifier.weight(1f)) { vm.copyAdb(v.id) }
         }
         Section("System") {
             CardRows(sysToggles) { t ->

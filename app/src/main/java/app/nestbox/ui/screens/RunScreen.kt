@@ -103,7 +103,10 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         view.keepScreenOn = settings.keepScreenOn
         onDispose { view.keepScreenOn = false }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.setVisible(id, true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        vm.setVisible(id, true)
+        vm.syncHostClipboard()
+    }
     // Leaving the app (home, recents) minimizes too, so coming back shows the card.
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (running) minimize() }
     BackHandler {

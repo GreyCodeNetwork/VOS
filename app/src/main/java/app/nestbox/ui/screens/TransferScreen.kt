@@ -43,6 +43,7 @@ import app.nestbox.ui.components.NbIcon
 import app.nestbox.ui.components.NbIcons
 import app.nestbox.ui.components.NbToggle
 import app.nestbox.ui.components.PillButton
+import app.nestbox.ui.components.SectionLabel
 import app.nestbox.ui.theme.Nb
 import app.nestbox.ui.theme.mono
 import app.nestbox.ui.theme.ui
@@ -50,7 +51,8 @@ import java.util.Locale
 
 private fun sizeText(bytes: Long): String = when {
     bytes >= 1_000_000_000 -> String.format(Locale.US, "%.1f GB", bytes / 1e9)
-    else -> "${(bytes / 1e6).toInt().coerceAtLeast(1)} MB"
+    bytes >= 1_000_000 -> String.format(Locale.US, "%.1f MB", bytes / 1e6)
+    else -> "${(bytes + 999) / 1000} KB"
 }
 
 @Composable
@@ -60,10 +62,15 @@ fun TransferScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     val tab by vm.transferTab.collectAsStateWithLifecycle()
     val apps by vm.hostApps.collectAsStateWithLifecycle()
     val copied by vm.copied.collectAsStateWithLifecycle()
-    val clip by vm.clipboardSync.collectAsStateWithLifecycle()
+    val installing by vm.installing.collectAsStateWithLifecycle()
+    val clip = v.hardware.clipboardSync
     val shared by vm.sharedFiles.collectAsStateWithLifecycle()
+    val guestFiles by vm.guestFiles.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.installApkFrom(v.id, uri)
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.sendFileToMachine(v.id, uri)
     }
     LaunchedEffect(Unit) { vm.loadHostApps() }
     LaunchedEffect(tab) { if (tab == "files") vm.refreshShared(v.id) }
@@ -92,7 +99,9 @@ fun TransferScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
                 if (apps.isNotEmpty()) CardRows(apps) { a ->
-                    val done = (v.id + a.pkg) in copied
+                    val key = v.id + a.pkg
+                    val done = key in copied
+                    val busy = key in installing
                     Row(
                         Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -105,8 +114,11 @@ fun TransferScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                             Text(a.name, style = ui(Nb.T14, 500), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(sizeText(a.sizeBytes), style = mono(Nb.T11))
                         }
-                        if (done) PillButton("Copied", Nb.Surface, Nb.Accent) {}
-                        else PillButton("Copy") { vm.copyApp(v.id, a) }
+                        when {
+                            done -> PillButton("Copied", Nb.Surface, Nb.Accent) {}
+                            busy -> PillButton("Installing", Nb.Surface, Nb.Text3) {}
+                            else -> PillButton("Copy") { vm.copyApp(v.id, a) }
+                        }
                     }
                 }
                 Row(
@@ -136,24 +148,60 @@ fun TransferScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                     Text("Phone  /sdcard/Nestbox", style = mono(Nb.T13, 400, Nb.Text))
                     Text("Guest  /sdcard/Host", style = mono(Nb.T13, 400, Nb.Text))
                 }
-                if (shared.isNotEmpty()) CardRows(shared) { f ->
-                    val icon = when (f.icon) { "image" -> NbIcons.Image; "zip" -> NbIcons.Zip; else -> NbIcons.Text }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        NbIcon(icon, 20.dp, Nb.Text3)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(f.name, style = ui(Nb.T14), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(f.meta, style = mono(Nb.T11))
+                Row(
+                    Modifier.fillMaxWidth().height(52.dp)
+                        .drawBehind {
+                            drawRoundRect(
+                                Nb.Outline, cornerRadius = CornerRadius(20.dp.toPx()),
+                                style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))),
+                            )
+                        }
+                        .clip(RoundedCornerShape(Nb.R20))
+                        .clickable { filePicker.launch(arrayOf("*/*")) },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NbIcon(NbIcons.UploadFile, 20.dp, Nb.Text2)
+                    Text("Send file to machine", style = ui(Nb.T14, 500, Nb.Text2))
+                }
+                if (shared.isNotEmpty()) {
+                    SectionLabel("Shared folder")
+                    CardRows(shared) { f ->
+                        val icon = when (f.icon) { "image" -> NbIcons.Image; "zip" -> NbIcons.Zip; else -> NbIcons.Text }
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            NbIcon(icon, 20.dp, Nb.Text3)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(f.name, style = ui(Nb.T14), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(f.meta, style = mono(Nb.T11))
+                            }
+                        }
+                    }
+                }
+                if (guestFiles.isNotEmpty()) {
+                    SectionLabel("Guest /sdcard/Download")
+                    CardRows(guestFiles) { e ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            NbIcon(NbIcons.Text, 20.dp, Nb.Text3)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(e.name, style = ui(Nb.T14), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sizeText(e.sizeBytes), style = mono(Nb.T11))
+                            }
+                            PillButton("Pull") { vm.pullGuestFile(v.id, e.path) }
                         }
                     }
                 }
                 ListCard {
                     InfoRow(
                         NbIcons.Paste, "Clipboard sync", "Copy on the phone, paste in the machine", padV = 14.dp,
-                        onClick = { vm.clipboardSync.value = !clip },
+                        onClick = { vm.toggleClipboardSync(v.id) },
                     ) { NbToggle(clip) }
                 }
             }

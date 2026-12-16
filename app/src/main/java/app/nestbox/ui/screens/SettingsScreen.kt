@@ -86,7 +86,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
             Item.Switch(NbIcons.Phone, "Avoid camera cutout", "Keep the guest screen below the camera hole", { it.avoidCutout }) { it.copy(avoidCutout = !it.avoidCutout) },
             Item.Switch(
                 NbIcons.Touch, "Floating hover button",
-                "Show a minimizable overlay with system info, ADB app install and file copy while a guest runs",
+                "Show a sleek edge sidebar handle with system info, ADB app install and file copy while a guest runs",
                 { it.hoverButton },
             ) { it.copy(hoverButton = !it.hoverButton) },
         ),

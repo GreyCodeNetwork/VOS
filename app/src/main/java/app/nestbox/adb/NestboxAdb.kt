@@ -27,7 +27,12 @@ import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
+import java.security.interfaces.RSAPublicKey
 import java.security.spec.PKCS8EncodedKeySpec
+import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
 import java.util.Date
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -101,5 +106,38 @@ class NestboxAdb private constructor(context: Context) : AbsAdbConnectionManager
 
         fun get(context: Context): NestboxAdb =
             instance ?: synchronized(this) { instance ?: NestboxAdb(context.applicationContext).also { instance = it } }
+
+        /** Returns NestBox's ADB public key formatted as an Android `adb_keys` line. */
+        fun publicKeyLine(context: Context): String {
+            val key = get(context).publicKey() as RSAPublicKey
+            return Base64.getEncoder().encodeToString(encodePublicKey(key)) + " nestbox@nestbox\n"
+        }
+
+        /**
+         * Encodes [key] in `adbd`'s RSA public key struct (`android_pubkey.c`), all little-endian:
+         * u32 modulus_words, u32 n0inv (-1/n mod 2^32), modulus, R^2 mod n (R = 2^bits), u32 e.
+         */
+        internal fun encodePublicKey(key: RSAPublicKey): ByteArray {
+            val n = key.modulus
+            val words = ((n.bitLength() + 31) / 32).coerceAtLeast(1)
+            val bytes = words * 4
+            val r32 = BigInteger.ONE.shiftLeft(32)
+            val n0inv = r32.subtract(n.mod(r32).modInverse(r32)).toLong()
+            val rr = BigInteger.ONE.shiftLeft(bytes * 8 * 2).mod(n)
+            val buf = ByteBuffer.allocate(4 + 4 + bytes + bytes + 4).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putInt(words)
+            buf.putInt(n0inv.toInt())
+            buf.put(toLittleEndian(n, bytes))
+            buf.put(toLittleEndian(rr, bytes))
+            buf.putInt(key.publicExponent.toInt())
+            return buf.array()
+        }
+
+        private fun toLittleEndian(v: BigInteger, size: Int): ByteArray {
+            val be = v.toByteArray()
+            val out = ByteArray(size)
+            for (i in 0 until minOf(size, be.size)) out[i] = be[be.size - 1 - i]
+            return out
+        }
     }
 }

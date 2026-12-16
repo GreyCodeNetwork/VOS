@@ -4,6 +4,10 @@ import android.content.Context
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import app.nestbox.adb.GuestAdb
+import app.nestbox.adb.GuestEntry
+import app.nestbox.adb.NestboxAdb
+import app.nestbox.bridge.SharedFolder
 import app.nestbox.bridge.Spoof
 import app.nestbox.bridge.hw.HwBridgeServer
 import app.nestbox.engine.BootLogs
@@ -19,12 +23,15 @@ import app.nestbox.vm.Health
 import app.nestbox.vm.SpoofProfile
 import app.nestbox.vm.VmConfig
 import com.hexadecinull.vineos.`native`.VineRuntime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
@@ -47,12 +54,16 @@ import java.util.zip.ZipFile
 class ModernEngine(
     private val context: Context,
     private val settings: AppSettings,
+    slot: Int = 1,
 ) : VmEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val host = HostInfo(context)
     private val roms = RomStore(context)
     private val base = File(context.filesDir, "vms")
+    private val adbPort = GuestAdb.portForSlot(slot)
+    private val adbKeyLine by lazy { runCatching { NestboxAdb.publicKeyLine(context) }.getOrNull() }
     private val state = MutableStateFlow<VmState>(VmState.Stopped)
+    private val _clipboardEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     private val log = ArrayList<String>()
     private var vm: VmConfig? = null
     private var helper: HelperLink? = null
@@ -172,8 +183,12 @@ class ModernEngine(
                         wifiSyncJob = scope.launch { applyNetworkTransport(curVm, explicitSwitch = false) }
                     }
                 },
+                onGuestClipboardChanged = { text -> _clipboardEvents.tryEmit(text) },
             ).also { it.start() }
-            GuestProps.writeOverlay(guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir, context.assets, vkHwui, host.hostSim())
+            GuestProps.writeOverlay(
+                guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir,
+                context.assets, vkHwui, host.hostSim(), adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+            )
             if (vm.root) line("[nestbox] root on (su)", 0.46f)
             if (vm.shared) line("[nestbox] shared folder: /sdcard/Nestbox ↔ /sdcard/Host", 0.46f)
             if (settings.lowMemory) line("[nestbox] low memory mode on", 0.46f)
@@ -236,7 +251,23 @@ class ModernEngine(
             startLocation(p)
         }
         vm?.let { applyNetworkTransport(it) }
+        ensureGuestAdb()
         startBatterySync()
+    }
+
+    /** Ensures guest `adbd` is enabled, authorized for NestBox, and listening on [adbPort]. */
+    private suspend fun ensureGuestAdb() {
+        val hexPort = String.format(Locale.ROOT, "%04X", adbPort)
+        val cmd = buildString {
+            append("mkdir -p /data/misc/adb && chmod 755 /data/misc/adb; ")
+            append("if [ -f /system/product/etc/nestbox_adb_keys ]; then cp -f /system/product/etc/nestbox_adb_keys /data/misc/adb/adb_keys && chmod 644 /data/misc/adb/adb_keys; fi; ")
+            append("settings put global adb_enabled 1; ")
+            append("setprop persist.adb.tcp.port $adbPort; ")
+            append("setprop service.adb.tcp.port $adbPort; ")
+            append("setprop sys.usb.config adb; ")
+            append("if ! grep -qi ':$hexPort .* 0A ' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then stop adbd; start adbd; fi")
+        }
+        runCatching { sh(cmd, 15_000) }
     }
 
     /** Runs a shell command line in the guest as root. Returns "exit=N" and the output. */
@@ -254,6 +285,9 @@ class ModernEngine(
         runCatching {
             if (state.value !is VmState.Running) throw IOException("Start the machine first")
             if (apks.isEmpty()) throw IOException("No APK was given")
+            for (apk in apks) {
+                if (!apk.isFile) throw IOException("Missing APK: ${apk.name}")
+            }
             // The guest's /data is a folder of this app, so the APKs are staged there directly.
             val stage = File(guestDir(vmId), "rootless/data/local/tmp/nestbox-${System.currentTimeMillis()}")
             if (!stage.mkdirs()) throw IOException("Could not stage the APK in the machine")
@@ -266,13 +300,15 @@ class ModernEngine(
                     n
                 }
                 val g = "/data/local/tmp/${stage.name}"
-                val out = if (names.size == 1) sh("pm install -r -t $g/base.apk", 240_000)
-                else {
+                val out = if (names.size == 1) {
+                    sh("pm install -r -t -S ${apks.first().length()} < $g/base.apk", 240_000)
+                } else {
                     val created = sh("pm install-create -r -t", 30_000)
                     val session = Regex("""\[(\d+)]""").find(created)?.groupValues?.get(1)
                         ?: throw IOException(pmError(created))
-                    for (n in names) {
-                        val w = sh("pm install-write $session $n $g/$n", 180_000)
+                    for ((idx, n) in names.withIndex()) {
+                        val size = apks[idx].length()
+                        val w = sh("pm install-write -S $size $session $n - < $g/$n", 180_000)
                         if ("Success" !in w) {
                             runCatching { sh("pm install-abandon $session", 15_000) }
                             throw IOException(pmError(w))
@@ -288,8 +324,85 @@ class ModernEngine(
         }
     }
 
-    private fun pmError(out: String) = out.lineSequence().drop(1).map { it.trim() }.lastOrNull { it.isNotEmpty() }
-        ?: "The package manager refused the app"
+    private fun pmError(out: String) =
+        GuestAdb.extractPmError(out).ifBlank { "The package manager refused the app" }
+
+    override suspend fun listGuestDir(vmId: String, guestDir: String): Result<List<GuestEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (state.value !is VmState.Running) throw IOException("Start the machine first")
+            val dir = guestDir.trimEnd('/').ifEmpty { "/" }
+            val out = sh(GuestAdb.listDirCommand(dir), 15_000)
+            if (out.contains("NB_ERR_NODIR")) throw IOException("Directory not found: $dir")
+            GuestAdb.parseStatListing(out)
+        }
+    }
+
+    override suspend fun pushFile(vmId: String, hostFile: File, guestDir: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (state.value !is VmState.Running) throw IOException("Start the machine first")
+            if (!hostFile.isFile) throw IOException("Source file missing: ${hostFile.name}")
+            val dstDir = guestDir.trimEnd('/').ifEmpty { "/sdcard/Download" }
+            val dstPath = "$dstDir/${hostFile.name}"
+
+            if (vm?.shared == true) {
+                GuestAdb.tryCopyDirectToShared(hostFile, dstDir)?.let { return@runCatching it }
+            }
+
+            val stageDir = File(guestDir(vmId), "rootless/data/local/tmp/.nb_push_${System.currentTimeMillis()}")
+            if (!stageDir.mkdirs()) throw IOException("Could not stage ${hostFile.name}")
+            stageDir.setReadable(true, false)
+            stageDir.setExecutable(true, false)
+            try {
+                val stagedHost = File(stageDir, "file")
+                hostFile.copyTo(stagedHost, overwrite = true).setReadable(true, false)
+                val guestStage = "/data/local/tmp/${stageDir.name}/file"
+                val q = GuestAdb::quote
+                val cmd = "mkdir -p ${q(dstDir)} && cp -f ${q(guestStage)} ${q(dstPath)} && chmod 664 ${q(dstPath)} && " +
+                    "case ${q(dstPath)} in /sdcard/*|/data/media/*|/storage/*) chown 1023:1023 ${q(dstPath)} 2>/dev/null || true ;; esac && " +
+                    "echo NB_OK"
+                val res = sh(cmd, 120_000)
+                if (!res.contains("NB_OK")) {
+                    throw IOException(pmError(res).ifBlank { "Could not write $dstPath" })
+                }
+                dstPath
+            } finally {
+                stageDir.deleteRecursively()
+            }
+        }
+    }
+
+    override suspend fun pullFile(vmId: String, guestFilePath: String, hostDir: File): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (state.value !is VmState.Running) throw IOException("Start the machine first")
+            if (!hostDir.isDirectory && !hostDir.mkdirs()) {
+                throw IOException("Cannot access ${hostDir.path} (grant storage permission)")
+            }
+            val name = guestFilePath.substringAfterLast('/').ifBlank { "file" }
+            val dst = File(hostDir, name)
+
+            if (vm?.shared == true) {
+                GuestAdb.tryCopyDirectFromShared(guestFilePath, dst)?.let { return@runCatching it }
+            }
+
+            val stageDir = File(guestDir(vmId), "rootless/data/local/tmp/.nb_pull_${System.currentTimeMillis()}")
+            if (!stageDir.mkdirs()) throw IOException("Could not stage $name")
+            stageDir.setReadable(true, false)
+            stageDir.setExecutable(true, false)
+            try {
+                val stagedHost = File(stageDir, "file")
+                val guestStage = "/data/local/tmp/${stageDir.name}/file"
+                val q = GuestAdb::quote
+                val res = sh("cp -f ${q(guestFilePath)} ${q(guestStage)} && chmod 644 ${q(guestStage)} && echo NB_OK", 120_000)
+                if (!res.contains("NB_OK") || !stagedHost.isFile) {
+                    throw IOException(pmError(res).ifBlank { "Could not read $guestFilePath" })
+                }
+                stagedHost.copyTo(dst, overwrite = true)
+                dst
+            } finally {
+                stageDir.deleteRecursively()
+            }
+        }
+    }
 
     override suspend fun applySpoof(vmId: String, spoof: SpoofProfile): Result<Unit> = runCatching {
         val v = vm ?: throw IOException("The machine is not running")
@@ -298,7 +411,10 @@ class ModernEngine(
         val rom = Catalog.rom(v.romId)
         val vkHwui = settings.gpuAcceleration && rom.sdk >= 33 && settings.skiaVulkan
         val sim = host.hostSim()
-        GuestProps.writeOverlay(guestDir(vmId), rom, settings.lowMemory, vm!!, context.applicationInfo.nativeLibraryDir, context.assets, vkHwui, sim)
+        GuestProps.writeOverlay(
+            guestDir(vmId), rom, settings.lowMemory, vm!!, context.applicationInfo.nativeLibraryDir,
+            context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+        )
         hwBridge?.updateConfig(vm!!)
         if (state.value !is VmState.Running) return@runCatching
         sh(Spoof.liveCommands(spoof, sim).joinToString("; "), 20_000)
@@ -312,7 +428,10 @@ class ModernEngine(
         val rom = Catalog.rom(updated.romId)
         val vkHwui = settings.gpuAcceleration && rom.sdk >= 33 && settings.skiaVulkan
         val sim = host.hostSim()
-        GuestProps.writeOverlay(guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir, context.assets, vkHwui, sim)
+        GuestProps.writeOverlay(
+            guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir,
+            context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+        )
         hwBridge?.updateConfig(updated)
         if (state.value is VmState.Running) {
             startLocation(updated.spoof)
@@ -404,10 +523,18 @@ class ModernEngine(
         }
     }
 
+    /** Runs [sh] safely inside coroutines without swallowing [CancellationException]. */
+    private suspend fun shSafe(cmd: String, timeoutMs: Long): String? = try {
+        sh(cmd, timeoutMs)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
     /**
-     * Location through Android's test providers ("cmd location", Android 12 and later), run as
-     * the shell user that holds the mock-location permission. Refreshed every few seconds so apps
-     * that ask for updates keep getting them.
+     * Location through Android's native nestbox-gnss AIDL HAL when available, with mock-provider
+     * fallback ("cmd location") only if no native GNSS HAL exists in the image.
      */
     private fun startLocation(p: SpoofProfile) {
         locationJob?.cancel()
@@ -415,18 +542,28 @@ class ModernEngine(
         if (Catalog.rom(v.romId).sdk < 31) return
         val hw = v.hardware
         val providers = listOf("gps", "network")
+        val removeMockCmd = providers.joinToString("; ") { "nb-runas 2000 cmd location providers remove-test-provider $it 2>/dev/null" }
         if (hw.locationMode == "off") {
             locationJob = scope.launch {
-                runCatching { sh(providers.joinToString("; ") { "nb-runas 2000 cmd location providers remove-test-provider $it" }, 15_000) }
+                shSafe(removeMockCmd, 15_000)
             }
             return
         }
         locationJob = scope.launch {
-            // If native nestbox-gnss HAL is running, it supplies non-mock hardware GPS fixes via NB_CH_GNSS.
-            // Keep test-provider injection only when native GNSS isn't active or for network-provider compatibility.
-            val hasNativeGnss = runCatching { sh("[ \"$(getprop init.svc.nestbox-gnss)\" = \"running\" ] && echo Y", 5_000) }.getOrDefault("").contains("Y")
+            val checkCmd = "[ \"\$(getprop init.svc.nestbox-gnss)\" = \"running\" ] || " +
+                "service check android.hardware.gnss.IGnss/default 2>/dev/null | grep -q 'found'; echo \"RC=\$?\""
+            var checkOut = shSafe(checkCmd, 12_000)
+            if (checkOut == null || !checkOut.contains("RC=0")) {
+                delay(400)
+                ensureActive()
+                checkOut = shSafe(checkCmd, 12_000)
+            }
+            ensureActive()
+            // Never install mock test-providers if exec failed (checkOut == null) or native GNSS is present;
+            // adding a test-provider overrides hardware IGnss and stops LocationManager from polling HwBridgeServer.
+            val hasNativeGnss = checkOut == null || checkOut.contains("RC=0")
             if (hasNativeGnss) {
-                runCatching { sh("cmd location set-location-enabled true", 10_000) }
+                shSafe("$removeMockCmd; cmd location set-location-enabled true", 15_000)
                 return@launch
             }
             val setup = listOf("appops set com.android.shell android:mock_location allow", "cmd location set-location-enabled true") +
@@ -436,15 +573,17 @@ class ModernEngine(
                         "nb-runas 2000 cmd location providers set-test-provider-enabled $it true",
                     )
                 }
-            runCatching { sh(setup.joinToString("; "), 20_000) }
+            shSafe(setup.joinToString("; "), 20_000)
             while (isActive && state.value is VmState.Running) {
-                val coords = hwBridge?.currentLocationCoords() ?: (p.lat?.let { lat -> p.lng?.let { lng -> lat to lng } })
+                val curVm = vm ?: v
+                val coords = hwBridge?.currentLocationCoords()
+                    ?: (curVm.spoof.lat?.let { lat -> curVm.spoof.lng?.let { lng -> lat to lng } })
                 if (coords != null) {
                     val at = String.format(Locale.ROOT, "%.6f,%.6f", coords.first, coords.second)
                     val update = providers.joinToString("; ") {
                         "nb-runas 2000 cmd location providers set-test-provider-location $it --location $at --accuracy 5"
                     }
-                    runCatching { sh(update, 10_000) }
+                    shSafe(update, 10_000)
                 }
                 delay(4_000)
             }
@@ -617,6 +756,12 @@ class ModernEngine(
     }
 
     override fun state(vmId: String): StateFlow<VmState> = state
+
+    override suspend fun pushClipboard(vmId: String, text: String): Result<Unit> = runCatching {
+        hwBridge?.pushClipboardToGuest(text)
+    }
+
+    override fun clipboardEvents(): Flow<String> = _clipboardEvents
 
     override fun health(vmId: String): Flow<Health> = flow {
         while (true) {

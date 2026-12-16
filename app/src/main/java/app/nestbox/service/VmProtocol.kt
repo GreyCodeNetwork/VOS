@@ -22,11 +22,17 @@ object VmProtocol {
     const val MSG_HEALTH = 11
     /** Answer to MSG_CALL: data "call", "ok", "text". */
     const val MSG_RESULT = 12
+    /** Guest clipboard updated: data "text". */
+    const val MSG_CLIPBOARD = 13
 
     const val OP_INSTALL = "install"
     const val OP_SPOOF = "spoof"
     const val OP_HARDWARE = "hardware"
     const val OP_SYNC = "sync"
+    const val OP_LIST_DIR = "list_dir"
+    const val OP_PUSH_FILE = "push_file"
+    const val OP_PULL_FILE = "pull_file"
+    const val OP_CLIPBOARD = "clipboard"
 
     // Intents
     const val ACTION_START = "io.greycode.vos.action.START"

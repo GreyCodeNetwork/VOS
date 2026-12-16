@@ -9,6 +9,7 @@
 #include "../common/nb_aidl_util.h"
 #include "../common/nb_hw_client.h"
 #include "../common/nb_json.h"
+#include "nb_jpeg.h"
 
 #include <android/hardware_buffer.h>
 #include <android/log.h>
@@ -501,6 +502,9 @@ void write_nv21_to_buffer(const CachedNativeHandle& nh, const ConfiguredStream& 
                          AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
                          AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
     bool is_vine_cb = false;
+    uint32_t cb_alloc_w = 0;
+    uint32_t cb_alloc_h = 0;
+    uint32_t cb_buf_size = 0;
     if (nh.fds.size() == 2 && nh.ints.size() == 17) {
         const auto* vcb = reinterpret_cast<const VineCbHandle*>(raw.data());
         if (vcb->magic == 0xABFABF05u) {
@@ -508,8 +512,34 @@ void write_nv21_to_buffer(const CachedNativeHandle& nh, const ConfiguredStream& 
             if (vcb->format != 0) buf_fmt = vcb->format;
             if (vcb->stride != 0) buf_stride = vcb->stride;
             if (vcb->usage != 0) buf_usage = vcb->usage;
+            cb_alloc_w = static_cast<uint32_t>(vcb->mmapedOffset & 0xFFFFFFFFULL);
+            cb_alloc_h = static_cast<uint32_t>(vcb->mmapedOffset >> 32);
+            cb_buf_size = vcb->bufferSize;
         }
     }
+
+    auto write_jpeg_blob = [&](uint8_t* dst, size_t max_bytes) -> bool {
+        struct Camera3JpegBlob {
+            uint16_t jpeg_blob_id;
+            uint32_t jpeg_size;
+        };
+        if (!dst || max_bytes <= sizeof(Camera3JpegBlob)) return false;
+        std::vector<uint8_t> jpeg;
+        int quality = 88;
+        while (quality >= 30) {
+            if (!nestbox::cam::encode_nv21_to_jpeg(nv21, fw, fh, w, h, quality, jpeg)) return false;
+            if (jpeg.size() + sizeof(Camera3JpegBlob) <= max_bytes) break;
+            quality -= 20;
+        }
+        if (jpeg.size() + sizeof(Camera3JpegBlob) > max_bytes) return false;
+        std::memcpy(dst, jpeg.data(), jpeg.size());
+        Camera3JpegBlob trailer{};
+        trailer.jpeg_blob_id = 0x00FF;
+        trailer.jpeg_size = static_cast<uint32_t>(jpeg.size());
+        std::memcpy(dst + max_bytes - sizeof(Camera3JpegBlob), &trailer, sizeof(trailer));
+        ALOGI("encoded JPEG %dx%d size=%zu/%zu q=%d", w, h, jpeg.size(), max_bytes, quality);
+        return true;
+    };
 
     // 1. Direct Wayondroid gralloc.default.so path when cb_handle matches Vine/gfxstream
     if (is_vine_cb) {
@@ -518,7 +548,23 @@ void write_nv21_to_buffer(const CachedNativeHandle& nh, const ConfiguredStream& 
             if (reg_rc == 0) {
                 const int lock_usage = 0x30; // GRALLOC_USAGE_SW_WRITE_OFTEN
                 bool wrote = false;
-                if (buf_fmt == 35 || buf_fmt == 0x32315659 /* YV12 */) {
+                if (buf_fmt == 33 /* HAL_PIXEL_FORMAT_BLOB */) {
+                    const size_t logical_sz = (cb_alloc_w > 0 && cb_alloc_h > 0)
+                                                  ? static_cast<size_t>(cb_alloc_w) * cb_alloc_h
+                                                  : static_cast<size_t>(cb_buf_size);
+                    const size_t max_bytes = (cb_buf_size > 0)
+                                                 ? std::min(logical_sz, static_cast<size_t>(cb_buf_size))
+                                                 : logical_sz;
+                    const int lw = cb_alloc_w > 0 ? static_cast<int>(cb_alloc_w) : static_cast<int>(max_bytes);
+                    const int lh = cb_alloc_h > 0 ? static_cast<int>(cb_alloc_h) : 1;
+                    void* vaddr = nullptr;
+                    const int lk_rc = gm->lock ? gm->lock(gm, handle, lock_usage, 0, 0, lw, lh, &vaddr) : -1;
+                    if (lk_rc == 0 && vaddr) {
+                        wrote = write_jpeg_blob(static_cast<uint8_t*>(vaddr), max_bytes);
+                    } else if (log_diag) {
+                        ALOGW("gralloc lock blob failed rc=%d sz=%zu", lk_rc, max_bytes);
+                    }
+                } else if (buf_fmt == 35 || buf_fmt == 0x32315659 /* YV12 */) {
                     if (gm->lock_ycbcr) {
                         GrallocYcbcr ycbcr{};
                         const int ly_rc = gm->lock_ycbcr(gm, handle, lock_usage, 0, 0, w, h, &ycbcr);
@@ -749,10 +795,13 @@ binder_status_t session_on_transact(AIBinder* b, transaction_code_t code, const 
                 r = AParcel_writeInt32(out, 1);
                 if (r == STATUS_OK) {
                     const int32_t ovr_fmt = (cs.format == 34 || cs.format == 35) ? 35 : cs.format;
-                    r = nestbox::aidl::write_parcelable(out, [&cs, ovr_fmt](AParcel* p) {
+                    const int64_t ovr_usage = (cs.format == 33)
+                                                  ? (AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN)
+                                                  : (AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE);
+                    r = nestbox::aidl::write_parcelable(out, [&cs, ovr_fmt, ovr_usage](AParcel* p) {
                         binder_status_t hr = AParcel_writeInt32(p, cs.id);
                         if (hr == STATUS_OK) hr = AParcel_writeInt32(p, ovr_fmt);
-                        if (hr == STATUS_OK) hr = AParcel_writeInt64(p, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE);
+                        if (hr == STATUS_OK) hr = AParcel_writeInt64(p, ovr_usage);
                         if (hr == STATUS_OK) hr = AParcel_writeInt64(p, 0);
                         if (hr == STATUS_OK) hr = AParcel_writeInt32(p, 4); // maxBuffers
                         if (hr == STATUS_OK) hr = AParcel_writeInt32(p, cs.data_space); // overrideDataSpace (unchanged)

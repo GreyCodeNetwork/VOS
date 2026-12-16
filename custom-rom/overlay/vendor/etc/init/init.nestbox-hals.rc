@@ -31,3 +31,9 @@ service wpa_supplicant /vendor/bin/nestbox-supplicant
     user wifi
     group wifi inet
     onrestart restart wpa_supplicant
+
+service nestbox-clip /system/bin/app_process /system/bin app.nestbox.guest.NestboxClip
+    class late_start
+    user shell
+    group shell inet
+    setenv CLASSPATH /system/framework/nestbox-clip.jar

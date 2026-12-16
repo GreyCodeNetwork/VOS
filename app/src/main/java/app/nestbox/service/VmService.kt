@@ -1,8 +1,10 @@
 package app.nestbox.service
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -16,7 +18,9 @@ import android.os.RemoteException
 import android.view.MotionEvent
 import android.view.Surface
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.core.os.BundleCompat
+import app.nestbox.adb.GuestEntry
 import app.nestbox.engine.FakeEngine
 import app.nestbox.engine.VmEngine
 import app.nestbox.engine.VmState
@@ -33,6 +37,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 /**
@@ -106,11 +111,24 @@ abstract class VmService : Service() {
                     }
                 op == VmProtocol.OP_HARDWARE -> runCatching { json.decodeFromString(app.nestbox.vm.HardwareProfile.serializer(), hwJson!!) }
                     .mapCatching { h ->
-                        vm = vm?.copy(hardware = h)
+                        vm = vm?.copy(hardware = h)?.also { refreshForegroundType(it) }
                         e.applyHardware(id, h).getOrThrow()
                         ""
                     }
                 op == VmProtocol.OP_SYNC -> e.syncShared(id).map { "" }
+                op == VmProtocol.OP_LIST_DIR -> e.listGuestDir(id, data.getString("guestPath").orEmpty())
+                    .map { entries -> json.encodeToString(ListSerializer(GuestEntry.serializer()), entries) }
+                op == VmProtocol.OP_PUSH_FILE -> e.pushFile(
+                    id,
+                    java.io.File(data.getString("hostPath").orEmpty()),
+                    data.getString("guestPath").orEmpty(),
+                )
+                op == VmProtocol.OP_PULL_FILE -> e.pullFile(
+                    id,
+                    data.getString("guestPath").orEmpty(),
+                    java.io.File(data.getString("hostPath").orEmpty()),
+                ).map { it.path }
+                op == VmProtocol.OP_CLIPBOARD -> e.pushClipboard(id, data.getString("text").orEmpty()).map { "" }
                 else -> Result.failure(IllegalArgumentException("Unknown request $op"))
             }
             val reply = android.os.Bundle().apply {
@@ -144,7 +162,32 @@ abstract class VmService : Service() {
     /** Demo engine on emulators (no arm64), otherwise the rootless container engine. */
     private fun engineFor(config: VmConfig, settings: AppSettings): VmEngine = when {
         !HostInfo.realEngines -> FakeEngine(HostInfo(this))
-        else -> ModernEngine(this, settings)
+        else -> ModernEngine(this, settings, slot)
+    }
+
+    private fun fgsTypes(): Int {
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT >= 29 && (hasFine || hasCoarse)) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        }
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT >= 30 && hasMic) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        return types
+    }
+
+    private fun refreshForegroundType(config: VmConfig) {
+        val text = if (state is VmState.Running) "Running" else "Starting"
+        runCatching {
+            ServiceCompat.startForeground(
+                this, NOTIFICATION_BASE + slot,
+                Notifications.machine(this, slot, config.id, config.name, text, javaClass),
+                fgsTypes(),
+            )
+        }
     }
 
     private fun startMachine(config: VmConfig, settings: AppSettings) {
@@ -152,7 +195,7 @@ abstract class VmService : Service() {
         ServiceCompat.startForeground(
             this, NOTIFICATION_BASE + slot,
             Notifications.machine(this, slot, config.id, config.name, "Starting", javaClass),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            fgsTypes(),
         )
         if (vm?.id == config.id && (state is VmState.Running || state is VmState.Booting)) return
         vm = config
@@ -166,6 +209,12 @@ abstract class VmService : Service() {
             scope.launch {
                 e.health(config.id).collect { h ->
                     clients.toList().forEach { send(it, VmProtocol.MSG_HEALTH, VmProtocol.healthToBundle(h)) }
+                }
+            },
+            scope.launch {
+                e.clipboardEvents().collect { text ->
+                    val b = android.os.Bundle().apply { putString("text", text) }
+                    clients.toList().forEach { send(it, VmProtocol.MSG_CLIPBOARD, b) }
                 }
             },
             scope.launch {

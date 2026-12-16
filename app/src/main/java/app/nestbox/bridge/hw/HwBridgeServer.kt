@@ -37,6 +37,7 @@ class HwBridgeServer(
     initialVm: VmConfig,
     private val tawcrootDir: java.io.File? = null,
     private val onHostWifiChanged: ((WifiBridge.WifiStateSnapshot) -> Unit)? = null,
+    private val onGuestClipboardChanged: ((String) -> Unit)? = null,
 ) {
     @Volatile
     private var vm: VmConfig = initialVm
@@ -52,6 +53,8 @@ class HwBridgeServer(
     private var wifiSyncJob: Job? = null
     @Volatile
     private var lastWifiKey: Triple<String, Boolean, String?>? = null
+    @Volatile
+    private var lastClipboardText: String? = null
     private val clients = CopyOnWriteArrayList<ClientSession>()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -132,12 +135,16 @@ class HwBridgeServer(
         val simPayload = sim.stateJson(updated.spoof, updated.hardware).encodeToByteArray()
         val wifiPayload = wifi.stateJson(wifiSnap).encodeToByteArray()
         val cfgPayload = configSnapshotJson(updated).encodeToByteArray()
+        val fixPayload = gnss.fixJson(updated.spoof, updated.hardware).encodeToByteArray()
         for (c in clients) {
             runCatching {
                 synchronized(c.out) {
                     HwProtocol.writeFrame(c.out, HwProtocol.CH_SYSTEM, HwProtocol.OP_SYS_CONFIG, HwProtocol.FLAG_PUSH, 0, cfgPayload)
                     HwProtocol.writeFrame(c.out, HwProtocol.CH_SIM, HwProtocol.OP_SIM_EVENT, HwProtocol.FLAG_PUSH, 0, simPayload)
                     HwProtocol.writeFrame(c.out, HwProtocol.CH_WIFI, HwProtocol.OP_WIFI_EVENT, HwProtocol.FLAG_PUSH, 0, wifiPayload)
+                    if (c.gnssActive) {
+                        HwProtocol.writeFrame(c.out, HwProtocol.CH_GNSS, HwProtocol.OP_GNSS_FIX, HwProtocol.FLAG_PUSH, 0, fixPayload)
+                    }
                 }
             }
         }
@@ -188,6 +195,17 @@ class HwBridgeServer(
                 HwProtocol.OP_SYS_HELLO -> {
                     session.role = obj?.get("role")?.jsonPrimitive?.content ?: "unknown"
                     replyJson(session, f, configSnapshotJson(cur))
+                    if (session.role == "clipboard" && cur.hardware.clipboardSync) {
+                        val initialClip = lastClipboardText
+                        if (!initialClip.isNullOrEmpty()) {
+                            val payload = clipboardPayload(initialClip)
+                            runCatching {
+                                synchronized(session.out) {
+                                    HwProtocol.writeFrame(session.out, HwProtocol.CH_SYSTEM, HwProtocol.OP_SYS_CLIPBOARD, HwProtocol.FLAG_PUSH, 0, payload)
+                                }
+                            }
+                        }
+                    }
                 }
                 HwProtocol.OP_SYS_CONFIG -> replyJson(session, f, configSnapshotJson(cur))
                 HwProtocol.OP_SYS_PING -> replyJson(session, f, """{"pong":true}""")
@@ -315,15 +333,35 @@ class HwBridgeServer(
         }
     }
 
+    fun pushClipboardToGuest(text: String) {
+        if (!vm.hardware.clipboardSync || text.isEmpty() || text == lastClipboardText) return
+        lastClipboardText = text
+        val payload = clipboardPayload(text)
+        for (c in clients) {
+            if (c.role != "clipboard") continue
+            runCatching {
+                synchronized(c.out) {
+                    HwProtocol.writeFrame(c.out, HwProtocol.CH_SYSTEM, HwProtocol.OP_SYS_CLIPBOARD, HwProtocol.FLAG_PUSH, 0, payload)
+                }
+            }
+        }
+    }
+
+    private fun clipboardPayload(text: String): ByteArray = buildJsonObject {
+        put("enabled", true)
+        put("text", text)
+    }.toString().encodeToByteArray()
+
     private fun handleClipboard(vm: VmConfig, obj: kotlinx.serialization.json.JsonObject?): String {
         if (!vm.hardware.clipboardSync) return """{"enabled":false,"text":""}"""
-        val setText = obj?.get("text")?.jsonPrimitive?.content
+        val setText = runCatching { obj?.get("text")?.jsonPrimitive?.takeIf { it.isString }?.content }.getOrNull()
         var result = ""
         val done = java.util.concurrent.CountDownLatch(1)
         Handler(Looper.getMainLooper()).post {
             runCatching {
                 val cm = context.getSystemService(ClipboardManager::class.java)
                 if (setText != null) {
+                    lastClipboardText = setText
                     cm?.setPrimaryClip(ClipData.newPlainText("nestbox", setText))
                     result = setText
                 } else {
@@ -333,6 +371,9 @@ class HwBridgeServer(
             done.countDown()
         }
         runCatching { done.await(500, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        if (setText != null && setText.isNotEmpty()) {
+            onGuestClipboardChanged?.invoke(setText)
+        }
         return buildJsonObject {
             put("enabled", true)
             put("text", result)

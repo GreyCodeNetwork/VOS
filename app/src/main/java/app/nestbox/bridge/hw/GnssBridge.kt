@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Handler
 import android.os.HandlerThread
 import androidx.core.content.ContextCompat
 import app.nestbox.vm.HardwareProfile
@@ -30,32 +33,83 @@ import kotlin.math.abs
 class GnssBridge(private val context: Context) {
     private var thread: HandlerThread? = null
     private var listener: LocationListener? = null
+    private var cancelSignal: CancellationSignal? = null
     @Volatile
     private var lastHostLocation: Location? = null
 
+    private fun hasLocationPermission(): Pair<Boolean, Boolean> {
+        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        return fine to coarse
+    }
+
+    private fun candidateProviders(lm: LocationManager, hasFine: Boolean): List<String> {
+        val out = LinkedHashSet<String>()
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (runCatching { lm.hasProvider(LocationManager.FUSED_PROVIDER) && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)) {
+                out += LocationManager.FUSED_PROVIDER
+            }
+        }
+        if (hasFine && runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
+            out += LocationManager.GPS_PROVIDER
+        }
+        if (runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+            out += LocationManager.NETWORK_PROVIDER
+        }
+        if (runCatching { lm.isProviderEnabled(LocationManager.PASSIVE_PROVIDER) }.getOrDefault(false)) {
+            out += LocationManager.PASSIVE_PROVIDER
+        }
+        return out.toList()
+    }
+
     @Synchronized
     fun startHostUpdates() {
+        val (hasFine, hasCoarse) = hasLocationPermission()
+        if (!hasFine && !hasCoarse) return
         if (thread != null) return
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return
         val lm = context.getSystemService(LocationManager::class.java) ?: return
         val t = HandlerThread("nestbox-gnss").apply { start() }
         thread = t
+        val handler = Handler(t.looper)
         val l = LocationListener { loc -> updateBestHostLocation(loc) }
         listener = l
         @SuppressLint("MissingPermission")
         runCatching {
-            val providers = listOf(
-                LocationManager.GPS_PROVIDER,
-                LocationManager.NETWORK_PROVIDER,
-                LocationManager.PASSIVE_PROVIDER,
-            ).filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
+            val providers = candidateProviders(lm, hasFine)
             for (p in providers) {
                 runCatching { lm.getLastKnownLocation(p) }.getOrNull()?.let { updateBestHostLocation(it) }
                 runCatching { lm.requestLocationUpdates(p, 1000L, 0f, l, t.looper) }
             }
+            if (Build.VERSION.SDK_INT >= 30) {
+                val cur = lastHostLocation
+                val stale = cur == null || (System.currentTimeMillis() - cur.time > 60_000L)
+                if (stale) {
+                    val sig = CancellationSignal()
+                    cancelSignal = sig
+                    val activeProvider = providers.firstOrNull { it != LocationManager.PASSIVE_PROVIDER }
+                    if (activeProvider != null) {
+                        runCatching {
+                            lm.getCurrentLocation(activeProvider, sig, { r -> handler.post(r) }) { loc ->
+                                if (loc != null) updateBestHostLocation(loc)
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    private fun refreshLastKnownFallback(): Location? {
+        val (hasFine, hasCoarse) = hasLocationPermission()
+        if (!hasFine && !hasCoarse) return null
+        val lm = context.getSystemService(LocationManager::class.java) ?: return lastHostLocation
+        @SuppressLint("MissingPermission")
+        for (p in candidateProviders(lm, hasFine)) {
+            runCatching { lm.getLastKnownLocation(p) }.getOrNull()?.let { updateBestHostLocation(it) }
+        }
+        return lastHostLocation
     }
 
     private fun updateBestHostLocation(candidate: Location) {
@@ -64,20 +118,25 @@ class GnssBridge(private val context: Context) {
             lastHostLocation = candidate
             return
         }
-        val newer = candidate.time >= cur.time - 2_000L
+        val dt = candidate.time - cur.time
+        val nearSimultaneous = dt >= -2_000L
         val candidateIsGps = candidate.provider == LocationManager.GPS_PROVIDER
+        val candidateIsFused = Build.VERSION.SDK_INT >= 31 && candidate.provider == LocationManager.FUSED_PROVIDER
         val curIsGps = cur.provider == LocationManager.GPS_PROVIDER
-        if ((candidateIsGps && newer) || (!curIsGps && newer) || candidate.time - cur.time > 15_000L) {
+        val betterAccuracy = candidate.hasAccuracy() && (!cur.hasAccuracy() || candidate.accuracy <= cur.accuracy)
+        if (dt > 15_000L || (nearSimultaneous && (candidateIsGps || !curIsGps || candidateIsFused || betterAccuracy))) {
             lastHostLocation = candidate
         }
     }
 
-    fun hostCoordinates(): Pair<Double, Double>? = lastHostLocation?.let { it.latitude to it.longitude }
+    fun hostCoordinates(): Pair<Double, Double>? = (lastHostLocation ?: refreshLastKnownFallback())?.let { it.latitude to it.longitude }
 
     fun isHostPollingActive(): Boolean = listener != null
 
     @Synchronized
     fun stop() {
+        runCatching { cancelSignal?.cancel() }
+        cancelSignal = null
         val l = listener
         listener = null
         if (l != null) {
@@ -103,7 +162,7 @@ class GnssBridge(private val context: Context) {
             val sLng = spoof.lng ?: 139.7671
             Fix(sLat, sLng, 35.0, 0f, 0f, 5f, System.currentTimeMillis())
         } else {
-            val loc = lastHostLocation
+            val loc = lastHostLocation ?: refreshLastKnownFallback()
             if (loc == null) {
                 return buildJsonObject { put("mode", "wait") }.toString()
             }
