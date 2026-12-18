@@ -33,6 +33,9 @@ object VmProtocol {
     const val OP_PUSH_FILE = "push_file"
     const val OP_PULL_FILE = "pull_file"
     const val OP_CLIPBOARD = "clipboard"
+    const val OP_LIST_APPS = "list_apps"
+    const val OP_APP_ICON = "app_icon"
+    const val OP_LAUNCH_APP = "launch_app"
 
     // Intents
     const val ACTION_START = "io.greycode.vos.action.START"

@@ -3,6 +3,7 @@ package io.greycode.vos.engine
 import android.view.MotionEvent
 import android.view.Surface
 import io.greycode.vos.adb.GuestEntry
+import io.greycode.vos.vm.GuestApp
 import io.greycode.vos.vm.HardwareProfile
 import io.greycode.vos.vm.Health
 import io.greycode.vos.vm.SpoofProfile
@@ -60,6 +61,15 @@ interface VmEngine {
     suspend fun pushClipboard(vmId: String, text: String): Result<Unit> = Result.success(Unit)
     /** Emits text copied inside a running guest. */
     fun clipboardEvents(): Flow<String> = emptyFlow()
+    /** Lists launchable apps installed inside the running guest. */
+    suspend fun listGuestApps(vmId: String): Result<List<GuestApp>> =
+        Result.failure(UnsupportedOperationException("Guest app listing is not supported"))
+    /** Writes the launcher icon PNG for [pkg] inside the running guest directly to [outFile]. */
+    suspend fun getGuestAppIcon(vmId: String, pkg: String, outFile: File): Result<File> =
+        Result.failure(UnsupportedOperationException("Guest app icons are not supported"))
+    /** Launches [pkg] inside the running guest. */
+    suspend fun launchGuestApp(vmId: String, pkg: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Guest app launching is not supported"))
     /**
      * Reconnects to a machine that was running when the app last closed.
      * Returns false and reports [VmState.Killed] if the system stopped it meanwhile.

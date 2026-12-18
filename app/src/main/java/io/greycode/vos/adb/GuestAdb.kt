@@ -442,6 +442,49 @@ object GuestAdb {
             ((b[at + 2].toInt() and 0xFF) shl 16) or
             ((b[at + 3].toInt() and 0xFF) shl 24)
 
+    /** Fallback: lists installed packages inside the guest via ADB when VosBridge is not connected. */
+    suspend fun listLauncherApps(
+        context: Context,
+        port: Int = PORT,
+    ): Result<List<io.greycode.vos.vm.GuestApp>> = withConnection(context, port) { adb ->
+        val userPkgs = shell(adb, "pm list packages -3")
+            .lineSequence()
+            .map { it.trim().removePrefix("package:") }
+            .filter { it.isNotEmpty() && !it.startsWith("io.greycode.vos.") }
+            .toSet()
+        val launchable = shell(adb, "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER")
+            .lineSequence()
+            .mapNotNull { line ->
+                val t = line.trim()
+                if ('/' !in t) null else t.substringBefore('/')
+            }
+            .filter { it.contains('.') && !it.startsWith("io.greycode.vos.") }
+            .distinct()
+            .toList()
+        val pkgs = if (launchable.isNotEmpty()) launchable else userPkgs.toList()
+        pkgs.map { pkg ->
+            val shortLabel = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            io.greycode.vos.vm.GuestApp(
+                pkg = pkg,
+                label = shortLabel,
+                isSystem = pkg !in userPkgs,
+            )
+        }.sortedBy { it.label.lowercase() }
+    }
+
+    /** Fallback: launches a guest package via ADB monkey when VosBridge is not connected. */
+    suspend fun launchApp(
+        context: Context,
+        pkg: String,
+        port: Int = PORT,
+    ): Result<Unit> = withConnection(context, port) { adb ->
+        val safePkg = quote(pkg)
+        val out = shell(adb, "monkey -p $safePkg -c android.intent.category.LAUNCHER 1")
+        if (out.contains("No activities found") || out.contains("aborted")) {
+            throw IOException("Could not launch $pkg")
+        }
+    }
+
     internal fun readFully(input: InputStream, n: Int): ByteArray {
         val b = ByteArray(n)
         var off = 0

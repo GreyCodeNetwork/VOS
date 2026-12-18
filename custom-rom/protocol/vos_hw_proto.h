@@ -49,10 +49,12 @@ enum NbHwChannel {
 
 /* NB_CH_SYSTEM ops */
 enum NbSystemOp {
-    NB_OP_SYS_HELLO      = 1, /* guest -> host: {"role":"gnss|camera|ril|wifi|sensors|agent"} */
+    NB_OP_SYS_HELLO      = 1, /* guest -> host: {"role":"gnss|camera|ril|wifi|sensors|agent|bridge"} */
     NB_OP_SYS_CONFIG     = 2, /* host <-> guest: current hardware profile snapshot */
     NB_OP_SYS_PING       = 3,
     NB_OP_SYS_CLIPBOARD  = 4, /* bidirectional clipboard sync */
+    NB_OP_SYS_NOTIF      = 5, /* guest -> host push: posted/removed guest notification */
+    NB_OP_SYS_APPS       = 6, /* host -> guest RPC: list apps, fetch icon PNG, launch app */
 };
 
 /* NB_CH_SIM ops */

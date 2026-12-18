@@ -144,6 +144,32 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 InfoRow(t.icon, t.label, t.sub, onClick = { vm.toggle(v.id, t.key) }) { NbToggle(t.on(v)) }
             }
         }
+        Section("Launcher & notifications") {
+            val allowedCount = v.hardware.notificationAllowedApps.size
+            val appsSub = when {
+                !v.hardware.notificationForwarding -> "Pin icons · notifications off"
+                allowedCount == 0 -> "Pin icons · pick apps to notify"
+                allowedCount == 1 -> "Pin icons · 1 app notifies"
+                else -> "Pin icons · $allowedCount apps notify"
+            }
+            CardRows(listOf("forward", "apps")) { key ->
+                if (key == "forward") {
+                    InfoRow(
+                        NbIcons.Notifications,
+                        "Push notifications to host",
+                        "Forward alerts from selected VM apps",
+                        onClick = { vm.toggleNotificationForwarding(v.id) },
+                    ) { NbToggle(v.hardware.notificationForwarding) }
+                } else {
+                    InfoRow(
+                        NbIcons.Apps,
+                        "VM apps & shortcuts",
+                        appsSub,
+                        onClick = { nav.navigate(Routes.apps(v.id)) },
+                    ) { Text("Open", style = ui(Nb.T13, 500, Nb.Accent)) }
+                }
+            }
+        }
         Section("Performance") {
             CardRows(
                 listOf(

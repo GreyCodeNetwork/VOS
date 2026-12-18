@@ -18,6 +18,7 @@ import io.greycode.vos.engine.rom.RomStore
 import io.greycode.vos.host.HostInfo
 import io.greycode.vos.settings.AppSettings
 import io.greycode.vos.vm.Catalog
+import io.greycode.vos.vm.GuestApp
 import io.greycode.vos.vm.HardwareProfile
 import io.greycode.vos.vm.Health
 import io.greycode.vos.vm.SpoofProfile
@@ -762,6 +763,33 @@ class ModernEngine(
     }
 
     override fun clipboardEvents(): Flow<String> = _clipboardEvents
+
+    override suspend fun listGuestApps(vmId: String): Result<List<GuestApp>> = withContext(Dispatchers.IO) {
+        val bridge = hwBridge
+        if (bridge != null && bridge.hasAppBridge()) {
+            val res = bridge.listGuestApps()
+            if (res.isSuccess) return@withContext res
+        }
+        GuestAdb.listLauncherApps(context, adbPort)
+    }
+
+    override suspend fun getGuestAppIcon(vmId: String, pkg: String, outFile: File): Result<File> = withContext(Dispatchers.IO) {
+        val bridge = hwBridge ?: return@withContext Result.failure(IOException("Guest bridge is not running"))
+        bridge.fetchGuestAppIcon(pkg).mapCatching { png ->
+            outFile.parentFile?.mkdirs()
+            outFile.writeBytes(png)
+            outFile
+        }
+    }
+
+    override suspend fun launchGuestApp(vmId: String, pkg: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val bridge = hwBridge
+        if (bridge != null && bridge.hasAppBridge()) {
+            val res = bridge.launchGuestApp(pkg)
+            if (res.isSuccess) return@withContext res
+        }
+        GuestAdb.launchApp(context, pkg, adbPort)
+    }
 
     override fun health(vmId: String): Flow<Health> = flow {
         while (true) {

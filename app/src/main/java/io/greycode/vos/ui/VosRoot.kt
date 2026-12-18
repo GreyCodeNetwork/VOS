@@ -22,6 +22,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import io.greycode.vos.ui.components.ToastCard
+import io.greycode.vos.ui.screens.AppsScreen
 import io.greycode.vos.ui.screens.DetailScreen
 import io.greycode.vos.ui.screens.HomeScreen
 import io.greycode.vos.ui.screens.RunScreen
@@ -40,6 +41,7 @@ object Routes {
     fun detail(id: String) = "detail/$id"
     fun spoof(id: String) = "spoof/$id"
     fun transfer(id: String) = "transfer/$id"
+    fun apps(id: String) = "apps/$id"
     fun run(id: String) = "run/$id"
 }
 
@@ -83,6 +85,7 @@ fun VosRoot(vm: AppViewModel = viewModel()) {
             composable("detail/{id}") { DetailScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
             composable("spoof/{id}") { SpoofScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
             composable("transfer/{id}") { TransferScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
+            composable("apps/{id}") { AppsScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
             composable("run/{id}") { RunScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
         }
         toast?.let {

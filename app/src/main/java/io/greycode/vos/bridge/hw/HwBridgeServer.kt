@@ -7,23 +7,34 @@ import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import io.greycode.vos.host.HostInfo
+import io.greycode.vos.service.Notifications
+import io.greycode.vos.vm.GuestApp
+import io.greycode.vos.vm.GuestNotificationEvent
 import io.greycode.vos.vm.VmConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Per-VM host hardware bridge server listening on abstract Unix socket `vos-hw-<vmId>`.
@@ -56,6 +67,8 @@ class HwBridgeServer(
     @Volatile
     private var lastClipboardText: String? = null
     private val clients = CopyOnWriteArrayList<ClientSession>()
+    private val pendingRpc = ConcurrentHashMap<Int, CompletableDeferred<Result<String>>>()
+    private val nextRpcSeq = AtomicInteger(10_000)
     private val json = Json { ignoreUnknownKeys = true }
 
     private class ClientSession(
@@ -161,6 +174,10 @@ class HwBridgeServer(
         serverSocket = null
         for (c in clients) runCatching { c.socket.close() }
         clients.clear()
+        for ((k, d) in pendingRpc) {
+            pendingRpc.remove(k)
+            d.complete(Result.failure(IOException("Hardware bridge stopped")))
+        }
         camera.close()
         wifi.stopMonitor()
         gnss.stop()
@@ -180,6 +197,12 @@ class HwBridgeServer(
         } finally {
             session.gnssActive = false
             clients.remove(session)
+            if (session.role == "bridge" && clients.none { it.role == "bridge" }) {
+                for ((k, d) in pendingRpc) {
+                    pendingRpc.remove(k)
+                    d.complete(Result.failure(IOException("Guest bridge disconnected")))
+                }
+            }
             syncGnssHostPolling()
             runCatching { socket.close() }
         }
@@ -210,6 +233,18 @@ class HwBridgeServer(
                 HwProtocol.OP_SYS_CONFIG -> replyJson(session, f, configSnapshotJson(cur))
                 HwProtocol.OP_SYS_PING -> replyJson(session, f, """{"pong":true}""")
                 HwProtocol.OP_SYS_CLIPBOARD -> replyJson(session, f, handleClipboard(cur, obj))
+                HwProtocol.OP_SYS_NOTIF -> handleGuestNotification(cur, body)
+                HwProtocol.OP_SYS_APPS -> {
+                    if ((f.flags and HwProtocol.FLAG_REPLY) != 0) {
+                        val isErr = (f.flags and HwProtocol.FLAG_ERROR) != 0
+                        pendingRpc.remove(f.seq)?.complete(
+                            if (isErr) Result.failure(IOException(body.ifBlank { "Guest bridge error" }))
+                            else Result.success(body)
+                        )
+                    } else {
+                        replyJson(session, f, "{}")
+                    }
+                }
                 else -> replyJson(session, f, "{}")
             }
 
@@ -380,6 +415,83 @@ class HwBridgeServer(
         }.toString()
     }
 
+    private fun handleGuestNotification(cur: VmConfig, raw: String) {
+        val event = runCatching { json.decodeFromString(GuestNotificationEvent.serializer(), raw) }.getOrNull() ?: return
+        when (event.action) {
+            "post" -> {
+                if (!cur.hardware.notificationForwarding) return
+                if (event.pkg !in cur.hardware.notificationAllowedApps) return
+                runCatching { Notifications.postGuestNotification(context, cur.id, cur.name, event) }
+            }
+            "remove" -> {
+                runCatching { Notifications.cancelGuestNotification(context, cur.id, event.key) }
+            }
+        }
+    }
+
+    fun hasAppBridge(): Boolean = clients.any { it.role == "bridge" }
+
+    private suspend fun callBridgeApps(payloadJson: String, timeoutMs: Long): Result<String> {
+        val target = clients.firstOrNull { it.role == "bridge" }
+            ?: return Result.failure(IOException("Guest app bridge is not connected"))
+        val seq = nextRpcSeq.getAndIncrement()
+        val deferred = CompletableDeferred<Result<String>>()
+        pendingRpc[seq] = deferred
+        val writeOk = runCatching {
+            synchronized(target.out) {
+                HwProtocol.writeFrame(
+                    target.out,
+                    HwProtocol.CH_SYSTEM,
+                    HwProtocol.OP_SYS_APPS,
+                    0,
+                    seq,
+                    payloadJson.encodeToByteArray(),
+                )
+            }
+        }.isSuccess
+        if (!writeOk) {
+            pendingRpc.remove(seq)
+            return Result.failure(IOException("Failed writing to guest bridge"))
+        }
+        return withTimeoutOrNull(timeoutMs) { deferred.await() }
+            ?: Result.failure<String>(IOException("Guest bridge timed out")).also { pendingRpc.remove(seq) }
+    }
+
+    suspend fun listGuestApps(timeoutMs: Long = 8_000): Result<List<GuestApp>> =
+        callBridgeApps("""{"cmd":"list"}""", timeoutMs).mapCatching { raw ->
+            val arr = json.parseToJsonElement(raw).jsonObject["apps"]?.jsonArray ?: return@mapCatching emptyList()
+            arr.mapNotNull { el ->
+                val o = el.jsonObject
+                val pkg = o["pkg"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val label = o["label"]?.jsonPrimitive?.content?.ifBlank { pkg } ?: pkg
+                val isSystem = o["isSystem"]?.jsonPrimitive?.booleanOrNull ?: false
+                GuestApp(pkg, label, isSystem)
+            }
+        }
+
+    suspend fun fetchGuestAppIcon(pkg: String, timeoutMs: Long = 6_000): Result<ByteArray> =
+        callBridgeApps(buildJsonObject {
+            put("cmd", "icon")
+            put("pkg", pkg)
+        }.toString(), timeoutMs).mapCatching { raw ->
+            val b64 = json.parseToJsonElement(raw).jsonObject["iconPng"]?.jsonPrimitive?.content.orEmpty()
+            if (b64.isEmpty()) throw IOException("No icon returned for $pkg")
+            Base64.decode(b64, Base64.DEFAULT)
+        }
+
+    suspend fun launchGuestApp(pkg: String, timeoutMs: Long = 6_000): Result<Unit> =
+        callBridgeApps(buildJsonObject {
+            put("cmd", "launch")
+            put("pkg", pkg)
+        }.toString(), timeoutMs).mapCatching { raw ->
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+            if (!ok) {
+                val err = obj["error"]?.jsonPrimitive?.content ?: "Could not launch $pkg"
+                throw IOException(err)
+            }
+        }
+
     private fun configSnapshotJson(vm: VmConfig): String = buildJsonObject {
         put("vmId", vm.id)
         put("simMode", vm.hardware.simMode)
@@ -390,6 +502,8 @@ class HwBridgeServer(
         put("sensorMode", vm.hardware.sensorMode)
         put("bluetoothEnabled", vm.hardware.bluetoothEnabled)
         put("clipboardSync", vm.hardware.clipboardSync)
+        put("notifForwarding", vm.hardware.notificationForwarding)
+        put("notifApps", buildJsonArray { vm.hardware.notificationAllowedApps.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
     }.toString()
 
     companion object {

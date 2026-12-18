@@ -37,17 +37,22 @@ object GuestProps {
         "dalvik.vm.dex2oat-Xmx=512m",
     )
 
+    private val COMMON_RUNTIME_COMMANDS = listOf(
+        listOf("device_config", "put", "activity_manager", "max_phantom_processes", "2147483647"),
+        listOf("cmd", "notification", "allow_listener", "io.greycode.vos.guestbridge/io.greycode.vos.guestbridge.VosNotifService"),
+        // Exempt VosBridge from Android 13 background-activity-launch blocks when opening pinned shortcuts.
+        listOf("cmd", "appops", "set", "io.greycode.vos.guestbridge", "SYSTEM_ALERT_WINDOW", "allow"),
+    )
+
     /** Run in the guest once it has booted (ActivityManager reads these live). */
     val RUNTIME_COMMANDS = listOf(
         listOf("device_config", "put", "activity_manager", "max_cached_processes", "8"),
-        listOf("device_config", "put", "activity_manager", "max_phantom_processes", "2147483647"),
-    )
+    ) + COMMON_RUNTIME_COMMANDS
 
     /** Restores normal cached-process capacity when Low memory mode is off. */
     val FULL_RUNTIME_COMMANDS = listOf(
         listOf("device_config", "put", "activity_manager", "max_cached_processes", "32"),
-        listOf("device_config", "put", "activity_manager", "max_phantom_processes", "2147483647"),
-    )
+    ) + COMMON_RUNTIME_COMMANDS
 
     fun release(sdk: Int) = when (sdk) { 29 -> "10"; 30 -> "11"; 31, 32 -> "12"; else -> "13" }
 

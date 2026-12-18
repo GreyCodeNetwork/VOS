@@ -20,6 +20,7 @@ import io.greycode.vos.service.VmProtocol
 import io.greycode.vos.service.VmService
 import io.greycode.vos.settings.AppSettings
 import io.greycode.vos.vm.Catalog
+import io.greycode.vos.vm.GuestApp
 import io.greycode.vos.vm.Health
 import io.greycode.vos.vm.VmConfig
 import kotlinx.coroutines.delay
@@ -283,6 +284,19 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
         request(vmId, VmProtocol.OP_CLIPBOARD, 5_000) { putString("text", text) }.map { }
 
     override fun clipboardEvents(): Flow<String> = guestClipboard
+
+    override suspend fun listGuestApps(vmId: String): Result<List<GuestApp>> =
+        request(vmId, VmProtocol.OP_LIST_APPS, 15_000) { }
+            .mapCatching { raw -> json.decodeFromString(ListSerializer(GuestApp.serializer()), raw) }
+
+    override suspend fun getGuestAppIcon(vmId: String, pkg: String, outFile: File): Result<File> =
+        request(vmId, VmProtocol.OP_APP_ICON, 10_000) {
+            putString("pkg", pkg)
+            putString("hostPath", outFile.path)
+        }.map { File(it.ifBlank { outFile.path }) }
+
+    override suspend fun launchGuestApp(vmId: String, pkg: String): Result<Unit> =
+        request(vmId, VmProtocol.OP_LAUNCH_APP, 15_000) { putString("pkg", pkg) }.map { }
 
     override suspend fun reconnect(vm: VmConfig): Boolean {
         val hb = Heartbeat.read(context, vm.id)

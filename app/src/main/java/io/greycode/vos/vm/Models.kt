@@ -52,6 +52,35 @@ data class HardwareProfile(
     val bluetoothEnabled: Boolean = false,
     val bluetoothName: String = "VOS",
     val clipboardSync: Boolean = true,
+    /** Forward notifications from allowlisted guest apps to the host notification shade. */
+    val notificationForwarding: Boolean = true,
+    /** Guest package names permitted to push notifications to the host system. */
+    val notificationAllowedApps: List<String> = emptyList(),
+)
+
+/** Launchable app installed inside a guest VM. */
+@Serializable
+data class GuestApp(
+    val pkg: String,
+    val label: String,
+    val isSystem: Boolean = false,
+)
+
+/** Notification event pushed from a running guest VM's VosBridge service. */
+@Serializable
+data class GuestNotificationEvent(
+    val action: String, // "post" | "remove"
+    val key: String,
+    val pkg: String,
+    val appName: String = "",
+    val id: Int = 0,
+    val tag: String = "",
+    val title: String = "",
+    val text: String = "",
+    val subText: String = "",
+    val whenMs: Long = 0L,
+    val ongoing: Boolean = false,
+    val iconPng: String? = null,
 )
 
 @Serializable

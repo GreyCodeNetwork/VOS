@@ -99,10 +99,29 @@ mkdir -p "$CLIP_OUT/classes"
 "$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$CLIP_OUT/classes" "$HERE/hals/clip/VosClip.java"
 "$BT/d8" --min-api 33 --lib "$ANDROID_JAR" --output "$OUT/vos-clip.jar" $(find "$CLIP_OUT/classes" -name '*.class')
 
+# Build guest bridge APK (VosBridge.apk: notification forwarding + launcher apps/icons/launch)
+BRIDGE_OUT="$OUT/bridge"
+rm -rf "$BRIDGE_OUT"
+mkdir -p "$BRIDGE_OUT/classes" "$BRIDGE_OUT/dex"
+"$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$BRIDGE_OUT/classes" "$HERE/hals/bridge/src/io/greycode/vos/guestbridge/VosNotifService.java"
+"$BT/d8" --min-api 29 --lib "$ANDROID_JAR" --output "$BRIDGE_OUT/dex" $(find "$BRIDGE_OUT/classes" -name '*.class')
+"$BT/aapt2" link \
+    -o "$BRIDGE_OUT/unsigned.apk" \
+    --manifest "$HERE/hals/bridge/AndroidManifest.xml" \
+    -I "$ANDROID_JAR"
+(cd "$BRIDGE_OUT/dex" && zip -q "$BRIDGE_OUT/unsigned.apk" classes.dex)
+"$BT/zipalign" -f 4 "$BRIDGE_OUT/unsigned.apk" "$BRIDGE_OUT/aligned.apk"
+if [ -f "$KS" ]; then
+    "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --out "$OUT/VosBridge.apk" "$BRIDGE_OUT/aligned.apk"
+else
+    cp "$BRIDGE_OUT/aligned.apk" "$OUT/VosBridge.apk"
+fi
+
 STAGE="$ROOT/app/src/main/assets/guest/common"
 rm -f "$STAGE/system/product/overlay/VosConnectivityOverlay.apk"
 mkdir -p "$STAGE/vendor/bin" "$STAGE/vendor/etc/init" "$STAGE/vendor/etc/vintf/manifest" \
-         "$STAGE/vendor/etc/permissions" "$STAGE/system/product/overlay" "$STAGE/system/framework" "$STAGE/system/etc"
+         "$STAGE/vendor/etc/permissions" "$STAGE/system/product/overlay" "$STAGE/system/framework" \
+         "$STAGE/system/app/VosBridge" "$STAGE/system/etc"
 cp "$OUT/vos-hwd" "$STAGE/vendor/bin/vos-hwd"
 cp "$OUT/vos-rild" "$STAGE/vendor/bin/vos-rild"
 cp "$OUT/vos-gnss" "$STAGE/vendor/bin/vos-gnss"
@@ -110,6 +129,7 @@ cp "$OUT/vos-sensors" "$STAGE/vendor/bin/vos-sensors"
 cp "$OUT/vos-camera" "$STAGE/vendor/bin/vos-camera"
 cp "$OUT/vos-supplicant" "$STAGE/vendor/bin/vos-supplicant"
 cp "$OUT/vos-clip.jar" "$STAGE/system/framework/vos-clip.jar"
+cp "$OUT/VosBridge.apk" "$STAGE/system/app/VosBridge/VosBridge.apk"
 cp "$OUT/VosFrameworkOverlay.apk" "$STAGE/system/product/overlay/VosFrameworkOverlay.apk"
 cp "$HERE/overlay/system/etc/apns-conf.xml" "$STAGE/system/etc/apns-conf.xml"
 cp "$HERE/overlay/system/etc/media_profiles.xml" "$STAGE/system/etc/media_profiles.xml"
@@ -126,6 +146,7 @@ chmod 755 "$STAGE/vendor/bin/vos-hwd" "$STAGE/vendor/bin/vos-rild" \
           "$STAGE/vendor/bin/vos-camera" "$STAGE/vendor/bin/vos-supplicant"
 chmod 644 "$STAGE/system/product/overlay/VosFrameworkOverlay.apk" \
           "$STAGE/system/framework/vos-clip.jar" \
+          "$STAGE/system/app/VosBridge/VosBridge.apk" \
           "$STAGE/system/etc/apns-conf.xml" \
           "$STAGE/system/etc/media_profiles.xml" \
           "$STAGE/vendor/etc/init/init.vos-hals.rc" \
@@ -137,4 +158,4 @@ chmod 644 "$STAGE/system/product/overlay/VosFrameworkOverlay.apk" \
           "$STAGE/vendor/etc/vintf/manifest/vos-wifi.xml" \
           "$STAGE/vendor/etc/permissions/android.hardware.telephony.gsm.xml"
 
-echo "Built and staged all 6 guest HAL binaries + vos-clip.jar + VosFrameworkOverlay.apk ($(stat -c %s "$STAGE/system/product/overlay/VosFrameworkOverlay.apk") bytes)"
+echo "Built and staged all 6 guest HAL binaries + vos-clip.jar + VosBridge.apk ($(stat -c %s "$STAGE/system/app/VosBridge/VosBridge.apk") bytes) + VosFrameworkOverlay.apk ($(stat -c %s "$STAGE/system/product/overlay/VosFrameworkOverlay.apk") bytes)"

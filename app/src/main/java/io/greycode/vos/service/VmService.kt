@@ -28,6 +28,7 @@ import io.greycode.vos.engine.modern.ModernEngine
 import io.greycode.vos.host.HostInfo
 import io.greycode.vos.settings.AppSettings
 import io.greycode.vos.vm.Catalog
+import io.greycode.vos.vm.GuestApp
 import io.greycode.vos.vm.VmConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -129,6 +130,14 @@ abstract class VmService : Service() {
                     java.io.File(data.getString("hostPath").orEmpty()),
                 ).map { it.path }
                 op == VmProtocol.OP_CLIPBOARD -> e.pushClipboard(id, data.getString("text").orEmpty()).map { "" }
+                op == VmProtocol.OP_LIST_APPS -> e.listGuestApps(id)
+                    .map { apps -> json.encodeToString(ListSerializer(GuestApp.serializer()), apps) }
+                op == VmProtocol.OP_APP_ICON -> e.getGuestAppIcon(
+                    id,
+                    data.getString("pkg").orEmpty(),
+                    java.io.File(data.getString("hostPath").orEmpty()),
+                ).map { it.path }
+                op == VmProtocol.OP_LAUNCH_APP -> e.launchGuestApp(id, data.getString("pkg").orEmpty()).map { "" }
                 else -> Result.failure(IllegalArgumentException("Unknown request $op"))
             }
             val reply = android.os.Bundle().apply {

@@ -56,8 +56,10 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
-    /** A tap on a machine's notification opens its display. */
+    /** A tap on a machine notification or pinned guest app shortcut opens its display (and app). */
     private fun handle(intent: Intent?) {
-        intent?.getStringExtra(Notifications.EXTRA_OPEN_VM)?.let { vm.openVm.value = it }
+        val vmId = intent?.getStringExtra(Notifications.EXTRA_OPEN_VM) ?: return
+        val pkg = intent.getStringExtra(Notifications.EXTRA_LAUNCH_PKG)
+        vm.openFromIntent(vmId, pkg)
     }
 }

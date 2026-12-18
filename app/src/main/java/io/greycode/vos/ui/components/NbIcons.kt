@@ -1,11 +1,13 @@
 package io.greycode.vos.ui.components
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Balance
 import androidx.compose.material.icons.rounded.BatterySaver
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhotoCamera
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.rounded.PictureInPicture
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.ScreenLockPortrait
@@ -70,6 +74,10 @@ object NbIcons {
     val Play = Icons.Rounded.PlayArrow
     val OpenInFull = Icons.Rounded.OpenInFull
     val Add = Icons.Rounded.Add
+    val AddToHome = Icons.AutoMirrored.Rounded.AddToHomeScreen
+    val Apps = Icons.Rounded.Apps
+    val Notifications = Icons.Rounded.Notifications
+    val Refresh = Icons.Rounded.Refresh
     val CheckCircle = Icons.Rounded.CheckCircle
     val Pip = Icons.Rounded.PictureInPicture
 

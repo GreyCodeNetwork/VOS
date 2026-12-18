@@ -33,6 +33,8 @@ object HwProtocol {
     const val OP_SYS_CONFIG = 2
     const val OP_SYS_PING = 3
     const val OP_SYS_CLIPBOARD = 4
+    const val OP_SYS_NOTIF = 5
+    const val OP_SYS_APPS = 6
 
     const val OP_SIM_GET_STATE = 1
     const val OP_SIM_EVENT = 2

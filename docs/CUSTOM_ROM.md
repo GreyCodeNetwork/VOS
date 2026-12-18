@@ -24,6 +24,7 @@ Guest Container (tawcroot + binderd + gfxstream + libvine_vk_shim.so)
      ├─ vos-supplicant   (Wi-Fi / supplicant binder NDK service + netemu wlan0)
      ├─ vos-sensors      (ISensors binder NDK service -> host/simulated IMU)
      ├─ vos-clip.jar     (Guest clipboard sync daemon)
+     ├─ VosBridge.apk    (Guest notification listener + app list/icon/launch RPCs)
      └─ VosFrameworkOverlay.apk (Static RRO: voice/SMS/SIM slot config)
 ```
 
@@ -55,9 +56,9 @@ Guest Container (tawcroot + binderd + gfxstream + libvine_vk_shim.so)
 
 ---
 
-## Step 1: Build & Stage the Guest HAL Daemons, Clipboard Service & RRO
+## Step 1: Build & Stage the Guest HAL Daemons, Bridge & RRO
 
-Compiles all 6 NDK binaries (`vos-hwd`, `vos-rild`, `vos-gnss`, `vos-sensors`, `vos-camera`, `vos-supplicant`), `vos-clip.jar`, and `VosFrameworkOverlay.apk` using your local Android SDK + NDK `28.2.13676358`, and stages everything into `app/src/main/assets/guest/common/` (deployed automatically on boot by `GuestProps.writeOverlay()`):
+Compiles all 6 NDK binaries (`vos-hwd`, `vos-rild`, `vos-gnss`, `vos-sensors`, `vos-camera`, `vos-supplicant`), `vos-clip.jar`, `VosBridge.apk`, and `VosFrameworkOverlay.apk` using your local Android SDK + NDK `28.2.13676358`, and stages everything into `app/src/main/assets/guest/common/` (deployed automatically on boot by `GuestProps.writeOverlay()`):
 
 ```bash
 bash custom-rom/build_hals.sh "$ANDROID_HOME"

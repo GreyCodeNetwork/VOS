@@ -4,6 +4,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import io.greycode.vos.host.HostInfo
 import io.greycode.vos.vm.Catalog
+import io.greycode.vos.vm.GuestApp
 import io.greycode.vos.vm.Health
 import io.greycode.vos.vm.VmConfig
 import io.greycode.vos.vm.VmStatus
@@ -81,6 +82,19 @@ class FakeEngine(private val host: HostInfo) : VmEngine {
         delay(400)
         return Result.success("Success")
     }
+
+    override suspend fun listGuestApps(vmId: String): Result<List<GuestApp>> = Result.success(
+        listOf(
+            GuestApp("com.android.settings", "Settings", isSystem = true),
+            GuestApp("com.android.chrome", "Browser", isSystem = true),
+            GuestApp("org.mozilla.firefox", "Firefox", isSystem = false),
+            GuestApp("com.whatsapp", "WhatsApp", isSystem = false),
+            GuestApp("org.telegram.messenger", "Telegram", isSystem = false),
+            GuestApp("com.spotify.music", "Spotify", isSystem = false),
+        )
+    )
+
+    override suspend fun launchGuestApp(vmId: String, pkg: String): Result<Unit> = Result.success(Unit)
 
     override suspend fun reconnect(vm: VmConfig): Boolean = flowFor(vm.id).value == VmState.Running
 

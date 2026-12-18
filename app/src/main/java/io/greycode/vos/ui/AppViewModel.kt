@@ -33,6 +33,7 @@ import io.greycode.vos.host.HostInfo
 import io.greycode.vos.engine.VmState
 import io.greycode.vos.settings.AppSettings
 import io.greycode.vos.vm.Catalog
+import io.greycode.vos.vm.GuestApp
 import io.greycode.vos.vm.HardwareProfile
 import io.greycode.vos.vm.Snapshot
 import io.greycode.vos.vm.SpoofProfile
@@ -50,7 +51,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import io.greycode.vos.bridge.HostApp
 import io.greycode.vos.bridge.HostApps
+import io.greycode.vos.bridge.LauncherShortcuts
 import io.greycode.vos.bridge.SharedFolder
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -120,8 +124,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val spoofDraft = MutableStateFlow(SpoofProfile())
     val hwDraft = MutableStateFlow(HardwareProfile())
 
-    /** Machine whose display should open, set by a notification tap. */
+    /** Machine whose display should open, set by a notification tap or pinned shortcut. */
     val openVm = MutableStateFlow<String?>(null)
+    private var launchJob: Job? = null
+
+    // Guest apps & notifications
+    private val _guestApps = MutableStateFlow<Map<String, List<GuestApp>>>(emptyMap())
+    val guestApps: StateFlow<Map<String, List<GuestApp>>> = _guestApps.asStateFlow()
+    private val _guestAppIcons = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val guestAppIcons: StateFlow<Map<String, Bitmap>> = _guestAppIcons.asStateFlow()
+    private val _guestAppsLoading = MutableStateFlow(false)
+    val guestAppsLoading: StateFlow<Boolean> = _guestAppsLoading.asStateFlow()
+    private val appsJson = Json { ignoreUnknownKeys = true }
 
     // Running screen
     val floating = MutableStateFlow(false)
@@ -426,12 +440,173 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (st == VmStatus.Running || st == VmStatus.Booting) engine.stop(id)
             withContext(Dispatchers.IO) {
                 repeat(10) { if (Heartbeat.read(app, id)?.fresh() == true && Heartbeat.read(app, id)?.stopped == false) delay(500) }
+                LauncherShortcuts.removeShortcutsForVm(app, id)
                 MachineFiles.delete(app, id)
             }
             repo.remove(id)
             showToast("${vm.name} deleted")
             done()
         }
+    }
+
+    /** Handles taps on a VM notification, guest app notification, or pinned home-screen shortcut. */
+    fun openFromIntent(vmId: String, launchPkg: String?) {
+        val vm = repo.get(vmId) ?: return
+        openVm.value = vmId
+        if (launchPkg.isNullOrBlank()) return
+        launchJob?.cancel()
+        launchJob = viewModelScope.launch {
+            val st = status(vm)
+            if (st != VmStatus.Running && st != VmStatus.Booting) {
+                start(vmId)
+            }
+            var ready = false
+            for (i in 0 until 120) {
+                val cur = repo.get(vmId) ?: return@launch
+                if (status(cur) == VmStatus.Running) {
+                    ready = true
+                    break
+                }
+                if (_states.value[vmId] is VmState.Failed) return@launch
+                delay(1000)
+            }
+            if (!ready) return@launch
+            // Give VosBridge/adbd a brief beat after boot completes on cold start
+            var lastErr: String? = null
+            for (attempt in 0 until 5) {
+                val res = engine.launchGuestApp(vmId, launchPkg)
+                if (res.isSuccess) return@launch
+                lastErr = res.exceptionOrNull()?.message
+                delay(1500)
+            }
+            showToast(lastErr ?: "Could not open app inside ${vm.name}")
+        }
+    }
+
+    private fun guestAppsCacheFile(vmId: String) = File(app.filesDir, "vms/$vmId/guest_apps.json")
+
+    fun loadCachedGuestApps(vmId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val f = guestAppsCacheFile(vmId)
+            if (f.isFile) {
+                runCatching {
+                    val list = appsJson.decodeFromString(ListSerializer(GuestApp.serializer()), f.readText())
+                    _guestApps.update { it + (vmId to list) }
+                    loadCachedIcons(vmId, list)
+                }
+            }
+        }
+    }
+
+    private fun loadCachedIcons(vmId: String, apps: List<GuestApp>) {
+        val found = mutableMapOf<String, Bitmap>()
+        for (a in apps) {
+            val key = "$vmId:${a.pkg}"
+            if (_guestAppIcons.value.containsKey(key)) continue
+            LauncherShortcuts.loadCachedIcon(app, vmId, a.pkg)?.let { found[key] = it }
+        }
+        if (found.isNotEmpty()) _guestAppIcons.update { it + found }
+    }
+
+    fun refreshGuestApps(vmId: String) {
+        val vm = repo.get(vmId) ?: return
+        loadCachedGuestApps(vmId)
+        if (status(vm) != VmStatus.Running) return
+        _guestAppsLoading.value = true
+        viewModelScope.launch {
+            val res = engine.listGuestApps(vmId)
+            _guestAppsLoading.value = false
+            res.onSuccess { list ->
+                _guestApps.update { it + (vmId to list) }
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val f = guestAppsCacheFile(vmId)
+                        f.parentFile?.mkdirs()
+                        f.writeText(appsJson.encodeToString(ListSerializer(GuestApp.serializer()), list))
+                    }
+                    loadCachedIcons(vmId, list)
+                }
+                // Fetch missing icons in background (non-system first for snappy preview)
+                launch(Dispatchers.IO) {
+                    val ordered = list.sortedBy { it.isSystem }
+                    for (a in ordered) {
+                        val key = "$vmId:${a.pkg}"
+                        if (_guestAppIcons.value.containsKey(key)) continue
+                        val outFile = LauncherShortcuts.iconFile(app, vmId, a.pkg)
+                        val iconRes = engine.getGuestAppIcon(vmId, a.pkg, outFile)
+                        if (iconRes.isSuccess) {
+                            LauncherShortcuts.loadCachedIcon(app, vmId, a.pkg)?.let { bmp ->
+                                _guestAppIcons.update { it + (key to bmp) }
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: "Could not load VM apps")
+            }
+        }
+    }
+
+    fun toggleNotificationForwarding(id: String) {
+        val vm = repo.get(id) ?: return
+        val next = !vm.hardware.notificationForwarding
+        repo.update(id) { it.copy(hardware = it.hardware.copy(notificationForwarding = next)) }
+        val updated = repo.get(id) ?: return
+        if (next && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) _events.tryEmit(UiEvent.AskNotifications)
+        if (status(updated) == VmStatus.Running) {
+            viewModelScope.launch { engine.applyHardware(id, updated.hardware) }
+        }
+    }
+
+    fun toggleAppNotification(vmId: String, pkg: String) {
+        val vm = repo.get(vmId) ?: return
+        val cur = vm.hardware.notificationAllowedApps.toMutableSet()
+        val added = if (pkg in cur) {
+            cur.remove(pkg); false
+        } else {
+            cur.add(pkg); true
+        }
+        repo.update(vmId) { it.copy(hardware = it.hardware.copy(notificationAllowedApps = cur.sorted())) }
+        val updated = repo.get(vmId) ?: return
+        if (added && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) _events.tryEmit(UiEvent.AskNotifications)
+        if (status(updated) == VmStatus.Running) {
+            viewModelScope.launch { engine.applyHardware(vmId, updated.hardware) }
+        }
+    }
+
+    fun pinGuestAppShortcut(vmId: String, guestApp: GuestApp) {
+        val vm = repo.get(vmId) ?: return
+        viewModelScope.launch {
+            var bmp = _guestAppIcons.value["$vmId:${guestApp.pkg}"]
+                ?: withContext(Dispatchers.IO) { LauncherShortcuts.loadCachedIcon(app, vmId, guestApp.pkg) }
+            if (bmp == null && status(vm) == VmStatus.Running) {
+                val outFile = LauncherShortcuts.iconFile(app, vmId, guestApp.pkg)
+                engine.getGuestAppIcon(vmId, guestApp.pkg, outFile)
+                bmp = withContext(Dispatchers.IO) { LauncherShortcuts.loadCachedIcon(app, vmId, guestApp.pkg) }
+                if (bmp != null) _guestAppIcons.update { it + ("$vmId:${guestApp.pkg}" to bmp) }
+            }
+            val res = withContext(Dispatchers.Main) {
+                LauncherShortcuts.pinAppShortcut(app, vmId, vm.name, guestApp.pkg, guestApp.label, bmp)
+            }
+            res.onSuccess {
+                showToast("Shortcut requested for ${guestApp.label}")
+            }.onFailure { err ->
+                showToast(err.message ?: "Could not add shortcut")
+            }
+        }
+    }
+
+    fun previewBadgedIcon(vmId: String, guestApp: GuestApp): Bitmap {
+        val raw = _guestAppIcons.value["$vmId:${guestApp.pkg}"]
+        return LauncherShortcuts.badgeIcon(app, raw, guestApp.label, 128)
+    }
+
+    fun launchGuestApp(vmId: String, pkg: String) {
+        openFromIntent(vmId, pkg)
     }
 
     fun toggle(id: String, key: String) {

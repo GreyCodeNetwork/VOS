@@ -49,6 +49,7 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
   - **GNSS / GPS (`vos-gnss`)** — host GPS passthrough or OpenStreetMap + Nominatim map-picker location spoofing with synthesized NMEA
   - **Sensors (`vos-sensors`)** — host accelerometer/gyroscope/magnetometer passthrough or simulated IMU
   - **Bidirectional Clipboard (`vos-clip.jar`)** and **Audio (`vine_pulse` → AAudio)**
+  - **Guest Notifications & App Launcher (`VosBridge.apk`)** — forwards guest notifications to your phone and lets you browse, launch, and pin guest apps directly to your phone's home screen (`AppsScreen`, `LauncherShortcuts`)
 - **OEM background survival (ColorOS & HyperOS)** — OEM-aware first-run setup (`ColorOS setup` / `Xiaomi setup`), kill detection via heartbeat files with **Resume**, and built-in **Wireless debugging ADB pairing** (`libadb-android`) to lift Android's 32-process child limit without a PC
 - **Resource presets, custom CPU/RAM caps & thermal guard** — Battery (2 cores, 2 GB, 30 fps), Balanced (4 cores, 3 GB, 60 fps), Performance (6 cores, 4 GB, 90 fps), custom per-machine CPU/RAM overrides, Low memory mode, live PSS RAM & temperature readout, and thermal throttling (`42°C`)
 - **Guest Root (`su`) & LSPosed switches** — guest-only set-uid `su` (`libnbsu.so`) inside the rootless runtime while the host stays unrooted
@@ -217,6 +218,7 @@ VOS is a multi-layer system combining a **Jetpack Compose Android host app**, a 
   - `vos-camera` (`camera/vos_camera_ndk.cpp`) — `ICameraProvider` binder NDK HAL
   - `vos-supplicant` (`wifi/vos_supplicant_ndk.cpp`) — Wi-Fi / supplicant bridge
 - Compiles **`vos-clip.jar`** (`custom-rom/hals/clip/VosClip.java`) with `javac --release 11` + `d8 --min-api 33` for guest clipboard synchronization.
+- Builds **`VosBridge.apk`** (`custom-rom/hals/bridge/`) with `javac --release 11` + `d8 --min-api 29` + `aapt2` + `zipalign` + `apksigner` for guest notification forwarding (`NB_OP_SYS_NOTIF`) and guest app list/icon/launch RPCs (`NB_OP_SYS_APPS`).
 - Builds **`VosFrameworkOverlay.apk`** (`custom-rom/overlay/rro/`) with `aapt2` + `zipalign` + `apksigner` (enabling `config_num_physical_slots=1`, `config_voice_capable=true`, `config_sms_capable=true`).
 - Stages all outputs plus VINTF manifests, init `.rc` files, `apns-conf.xml`, and `media_profiles.xml` into `app/src/main/assets/guest/common/`.
 
