@@ -1,0 +1,344 @@
+diff --git a/src/gfxstream/guest/GoldfishAddressSpace/AddressSpaceStream.cpp b/src/gfxstream/guest/GoldfishAddressSpace/AddressSpaceStream.cpp
+index 9eebd0d50e0..81963a68cc4 100644
+--- a/src/gfxstream/guest/GoldfishAddressSpace/AddressSpaceStream.cpp
++++ b/src/gfxstream/guest/GoldfishAddressSpace/AddressSpaceStream.cpp
+@@ -5,10 +5,24 @@
+ #include "AddressSpaceStream.h"
+ 
+ #include <errno.h>
++#include <limits.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ #include <unistd.h>
++#if defined(__linux__)
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#endif
++
++static inline void guestCpuYield() {
++#if defined(__aarch64__) || defined(__arm__)
++    __asm__ volatile("yield" ::: "memory");
++#elif defined(__x86_64__) || defined(__i386__)
++    __builtin_ia32_pause();
++#endif
++}
+ 
+ #include "VirtGpu.h"
+ #include "util/log.h"
+@@ -252,7 +266,7 @@ int AddressSpaceStream::writeFully(const void* buf, size_t size) {
+         }
+ 
+         if (sentChunks == 0) {
+-            ring_buffer_yield();
++            wakeHostFutex();
+             backoff();
+         }
+ 
+@@ -267,6 +281,8 @@ int AddressSpaceStream::writeFully(const void* buf, size_t size) {
+ 
+     if (!isRenderingAfter) {
+         notifyAvailable();
++    } else {
++        wakeHostFutex();
+     }
+ 
+     ensureType3Finished();
+@@ -320,7 +336,7 @@ int AddressSpaceStream::writeFullyAsync(const void* buf, size_t size) {
+         }
+ 
+         if (sentChunks == 0) {
+-            ring_buffer_yield();
++            wakeHostFutex();
+             backoff();
+         }
+ 
+@@ -336,6 +352,8 @@ int AddressSpaceStream::writeFullyAsync(const void* buf, size_t size) {
+ 
+     if (!isRenderingAfter) {
+         notifyAvailable();
++    } else {
++        wakeHostFutex();
+     }
+ 
+     resetBackoff();
+@@ -384,8 +402,15 @@ ssize_t AddressSpaceStream::speculativeRead(unsigned char* readBuffer, size_t tr
+                 &m_context.from_host_large_xfer.view);
+ 
+         if (!readAvail) {
+-            ring_buffer_yield();
+-            backoff();
++            waitHostFutex([this]() {
++                return ring_buffer_available_read(
++                           m_context.from_host_large_xfer.ring,
++                           &m_context.from_host_large_xfer.view) > 0 ||
++                       isInError();
++            });
++            if (isInError()) {
++                return -1;
++            }
+             continue;
+         }
+ 
+@@ -406,8 +431,68 @@ ssize_t AddressSpaceStream::speculativeRead(unsigned char* readBuffer, size_t tr
+     return actuallyRead;
+ }
+ 
++void AddressSpaceStream::wakeHostFutex() {
++#if defined(__linux__)
++    if (__atomic_load_n(&m_context.ring_config->futex_caps, __ATOMIC_ACQUIRE) !=
++        ASG_FUTEX_CAPS_MAGIC) {
++        return;
++    }
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++    uint32_t* gword = &m_context.ring_config->guest_futex_word;
++    // Fast path: skip atomic write & cacheline invalidation unless consumer set WAIT_BIT.
++    if (__builtin_expect((__atomic_load_n(gword, __ATOMIC_RELAXED) & ASG_FUTEX_WAIT_BIT) != 0, 0)) {
++        __atomic_fetch_add(gword, 2u, __ATOMIC_RELAXED);
++        syscall(SYS_futex, gword, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
++    }
++#endif
++}
++
++template <typename Pred>
++void AddressSpaceStream::waitHostFutex(Pred&& ready, bool wakeHostWhenWaiting) {
++    if (ready()) return;
++
++    for (uint32_t spin = 0; spin < 8; ++spin) {
++        guestCpuYield();
++        if (ready()) return;
++    }
++
++#if defined(__linux__)
++    if (__atomic_load_n(&m_context.ring_config->futex_caps, __ATOMIC_ACQUIRE) ==
++        ASG_FUTEX_CAPS_MAGIC) {
++        uint32_t* hword = &m_context.ring_config->host_futex_word;
++        while (!ready()) {
++            uint32_t cur = __atomic_or_fetch(hword, ASG_FUTEX_WAIT_BIT, __ATOMIC_SEQ_CST);
++            __atomic_thread_fence(__ATOMIC_SEQ_CST);
++            if (wakeHostWhenWaiting) {
++                wakeHostFutex();
++            }
++            if (ready()) {
++                __atomic_fetch_and(hword, ~ASG_FUTEX_WAIT_BIT, __ATOMIC_RELAXED);
++                return;
++            }
++            struct timespec ts = {0, 5000000L}; // 5ms safety wakeup
++            syscall(SYS_futex, hword, FUTEX_WAIT, cur, &ts, nullptr, 0);
++            __atomic_fetch_and(hword, ~ASG_FUTEX_WAIT_BIT, __ATOMIC_RELAXED);
++        }
++        return;
++    }
++#endif
++
++    while (!ready()) {
++        backoff();
++    }
++}
++
+ void AddressSpaceStream::notifyAvailable() {
+     MESA_TRACE_SCOPE("PING");
++#if defined(__linux__)
++    if (__atomic_load_n(&m_context.ring_config->futex_caps, __ATOMIC_ACQUIRE) ==
++        ASG_FUTEX_CAPS_MAGIC) {
++        wakeHostFutex();
++        ++m_notifs;
++        return;
++    }
++#endif
+     struct address_space_ping request;
+     request.metadata = ASG_NOTIFY_AVAILABLE;
+     request.resourceId = m_resourceId;
+@@ -429,62 +514,29 @@ void AddressSpaceStream::advanceWrite() {
+ 
+ void AddressSpaceStream::ensureConsumerFinishing() {
+     uint32_t currAvailRead = ring_buffer_available_read(m_context.to_host, 0);
++    if (!currAvailRead) return;
+ 
+-    while (currAvailRead) {
+-        ring_buffer_yield();
++    waitHostFutex([this, currAvailRead]() {
+         uint32_t nextAvailRead = ring_buffer_available_read(m_context.to_host, 0);
+-
+-        if (nextAvailRead != currAvailRead) {
+-            break;
+-        }
+-
+-        if (*(m_context.host_state) != ASG_HOST_STATE_CAN_CONSUME &&
+-            *(m_context.host_state) != ASG_HOST_STATE_RENDERING) {
+-            notifyAvailable();
+-            break;
+-        }
+-
+-        backoff();
+-    }
++        return nextAvailRead != currAvailRead || nextAvailRead == 0 || isInError();
++    }, true);
+ }
+ 
+ void AddressSpaceStream::ensureType1Finished() {
+     MESA_TRACE_SCOPE("ensureType1Finished");
+-
+-    uint32_t currAvailRead =
+-        ring_buffer_available_read(m_context.to_host, 0);
+-
+-    while (currAvailRead) {
+-        backoff();
+-        ring_buffer_yield();
+-        currAvailRead = ring_buffer_available_read(m_context.to_host, 0);
+-        if (isInError()) {
+-            return;
+-        }
+-    }
++    waitHostFutex([this]() {
++        return ring_buffer_available_read(m_context.to_host, 0) == 0 || isInError();
++    }, true);
+ }
+ 
+ void AddressSpaceStream::ensureType3Finished() {
+     MESA_TRACE_SCOPE("ensureType3Finished");
+-    uint32_t availReadLarge =
+-        ring_buffer_available_read(
+-            m_context.to_host_large_xfer.ring,
+-            &m_context.to_host_large_xfer.view);
+-    while (availReadLarge) {
+-        ring_buffer_yield();
+-        backoff();
+-        availReadLarge =
+-            ring_buffer_available_read(
+-                m_context.to_host_large_xfer.ring,
+-                &m_context.to_host_large_xfer.view);
+-        if (*(m_context.host_state) != ASG_HOST_STATE_CAN_CONSUME &&
+-            *(m_context.host_state) != ASG_HOST_STATE_RENDERING) {
+-            notifyAvailable();
+-        }
+-        if (isInError()) {
+-            return;
+-        }
+-    }
++    waitHostFutex([this]() {
++        return ring_buffer_available_read(
++                   m_context.to_host_large_xfer.ring,
++                   &m_context.to_host_large_xfer.view) == 0 ||
++               isInError();
++    }, true);
+ }
+ 
+ int AddressSpaceStream::type1Write(uint32_t bufferOffset, size_t size) {
+@@ -508,10 +560,13 @@ int AddressSpaceStream::type1Write(uint32_t bufferOffset, size_t size) {
+ 
+     if (maxSteps > 1) maxOutstanding = maxSteps - 1;
+ 
+-    uint32_t ringAvailReadNow = ring_buffer_available_read(m_context.to_host, 0);
++    waitHostFutex([this, maxOutstanding, sizeForRing]() {
++        return ring_buffer_available_read(m_context.to_host, 0) < maxOutstanding * sizeForRing ||
++               isInError();
++    }, true);
+ 
+-    while (ringAvailReadNow >= maxOutstanding * sizeForRing) {
+-        ringAvailReadNow = ring_buffer_available_read(m_context.to_host, 0);
++    if (isInError()) {
++        return -1;
+     }
+ 
+     bool hostPinged = false;
+@@ -522,15 +577,13 @@ int AddressSpaceStream::type1Write(uint32_t bufferOffset, size_t size) {
+             writeBufferBytes + sent,
+             sizeForRing - sent, 1);
+ 
+-        if (!hostPinged &&
+-            *(m_context.host_state) != ASG_HOST_STATE_CAN_CONSUME &&
+-            *(m_context.host_state) != ASG_HOST_STATE_RENDERING) {
+-            notifyAvailable();
+-            hostPinged = true;
+-        }
+-
+         if (sentChunks == 0) {
+-            ring_buffer_yield();
++            if (!hostPinged &&
++                *(m_context.host_state) != ASG_HOST_STATE_CAN_CONSUME &&
++                *(m_context.host_state) != ASG_HOST_STATE_RENDERING) {
++                notifyAvailable();
++                hostPinged = true;
++            }
+             backoff();
+         }
+ 
+@@ -545,6 +598,9 @@ int AddressSpaceStream::type1Write(uint32_t bufferOffset, size_t size) {
+ 
+     if (!isRenderingAfter) {
+         notifyAvailable();
++    } else if (__atomic_load_n(&m_context.ring_config->guest_futex_word, __ATOMIC_RELAXED) &
++               ASG_FUTEX_WAIT_BIT) {
++        wakeHostFutex();
+     }
+ 
+     m_written += size;
+@@ -562,18 +618,21 @@ int AddressSpaceStream::type1Write(uint32_t bufferOffset, size_t size) {
+ }
+ 
+ void AddressSpaceStream::backoff() {
+-    static const uint32_t kBackoffItersThreshold = 50000000;
+-    static const uint32_t kBackoffFactorDoublingIncrement = 50000000;
++    static const uint32_t kBackoffItersThreshold = 64;
++    static const uint32_t kBackoffFactorDoublingIncrement = 16;
+     ++m_backoffIters;
+ 
+-    if (m_backoffIters > kBackoffItersThreshold) {
+-        usleep(m_backoffFactor);
+-        uint32_t itersSoFarAfterThreshold = m_backoffIters - kBackoffItersThreshold;
+-        if (itersSoFarAfterThreshold > kBackoffFactorDoublingIncrement) {
+-            m_backoffFactor = m_backoffFactor << 1;
+-            if (m_backoffFactor > 1000) m_backoffFactor = 1000;
+-            m_backoffIters = kBackoffItersThreshold;
+-        }
++    if (m_backoffIters <= kBackoffItersThreshold) {
++        guestCpuYield();
++        return;
++    }
++
++    usleep(m_backoffFactor * 25);
++    uint32_t itersSoFarAfterThreshold = m_backoffIters - kBackoffItersThreshold;
++    if (itersSoFarAfterThreshold > kBackoffFactorDoublingIncrement) {
++        m_backoffFactor = m_backoffFactor << 1;
++        if (m_backoffFactor > 40) m_backoffFactor = 40;
++        m_backoffIters = kBackoffItersThreshold;
+     }
+ }
+ 
+diff --git a/src/gfxstream/guest/GoldfishAddressSpace/include/AddressSpaceStream.h b/src/gfxstream/guest/GoldfishAddressSpace/include/AddressSpaceStream.h
+index 2fe9ce25448..41fb0aae3f4 100644
+--- a/src/gfxstream/guest/GoldfishAddressSpace/include/AddressSpaceStream.h
++++ b/src/gfxstream/guest/GoldfishAddressSpace/include/AddressSpaceStream.h
+@@ -46,6 +46,9 @@ private:
+ 
+     void backoff();
+     void resetBackoff();
++    void wakeHostFutex();
++    template <typename Pred>
++    void waitHostFutex(Pred&& ready, bool wakeHostWhenWaiting = false);
+ 
+     VirtGpuResourceMappingPtr m_mapping = nullptr;
+     struct address_space_ops m_ops;
+diff --git a/src/gfxstream/guest/GoldfishAddressSpace/include/address_space_graphics_types.h b/src/gfxstream/guest/GoldfishAddressSpace/include/address_space_graphics_types.h
+index 311afaf76c5..c2c8c0a8e4f 100644
+--- a/src/gfxstream/guest/GoldfishAddressSpace/include/address_space_graphics_types.h
++++ b/src/gfxstream/guest/GoldfishAddressSpace/include/address_space_graphics_types.h
+@@ -247,8 +247,16 @@ struct asg_ring_config {
+ 
+     // error state
+     uint32_t in_error;
++
++    // Cross-process shared futex words (LSB = waiter bit, upper 31 bits = monotonic seq)
++    uint32_t host_futex_word;
++    uint32_t guest_futex_word;
++    uint32_t futex_caps;
+ };
+ 
++#define ASG_FUTEX_CAPS_MAGIC 0x46545831u
++#define ASG_FUTEX_WAIT_BIT 1u
++
+ // State/config changes may only occur if the ring is empty, or the state
+ // is transitioning to Error. That way, the host and guest have a chance to
+ // synchronize on the same state.

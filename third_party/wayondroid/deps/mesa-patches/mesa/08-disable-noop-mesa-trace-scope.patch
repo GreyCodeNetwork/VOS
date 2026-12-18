@@ -1,0 +1,15 @@
+diff --git a/src/util/perf/cpu_trace.h b/src/util/perf/cpu_trace.h
+index 27b7a72b4ef..0b7b4d89f12 100644
+--- a/src/util/perf/cpu_trace.h
++++ b/src/util/perf/cpu_trace.h
+@@ -112,7 +112,9 @@ struct mesa_trace_flow {
+ 
+ #endif /* HAVE_SYSPROF */
+ 
+-#if __has_attribute(cleanup) && __has_attribute(unused)
++#if __has_attribute(cleanup) && __has_attribute(unused) && \
++    (defined(HAVE_PERFETTO) || (DETECT_OS_ANDROID && !defined(__cplusplus)) || \
++     defined(HAVE_GPUVIS) || defined(HAVE_SYSPROF))
+ 
+ #include <stdarg.h>
+ #include <stdio.h>

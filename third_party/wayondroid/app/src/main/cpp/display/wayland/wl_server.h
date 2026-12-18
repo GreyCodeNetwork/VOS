@@ -44,6 +44,9 @@ public:
     // last gpu_frame; a sink without a host frees replaced buffers at once.
     virtual uint32_t gpu_seq() const { return 0; }
     virtual bool gpu_shown_after(uint32_t /*seq*/) const { return true; }
+    // Optional readable fd (e.g. inotify) signaled when gpu_shown_after may advance
+    virtual int notify_fd() const { return -1; }
+    virtual void drain_notify() {}
 };
 
 class Client;

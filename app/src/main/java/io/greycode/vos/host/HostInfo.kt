@@ -16,12 +16,11 @@ class HostInfo(private val context: Context) {
     enum class Oem { Xiaomi, ColorOS, Other }
 
     val oem: Oem = run {
-        val m = Build.MANUFACTURER.lowercase()
-        val b = Build.BRAND.lowercase()
+        val isMiui = prop("ro.mi.os.version.name").isNotBlank() || prop("ro.miui.ui.version.name").isNotBlank()
+        val isColorOs = prop("ro.build.version.oplusrom").isNotBlank() || prop("ro.build.version.oplusrom.display").isNotBlank()
         when {
-            prop("ro.mi.os.version.name").isNotBlank() || m == "xiaomi" || b in setOf("xiaomi", "redmi", "poco") -> Oem.Xiaomi
-            prop("ro.build.version.oplusrom").isNotBlank() || prop("ro.build.version.oplusrom.display").isNotBlank() ||
-                m in setOf("oneplus", "oppo", "realme") || b in setOf("oneplus", "oppo", "realme") -> Oem.ColorOS
+            isMiui -> Oem.Xiaomi
+            isColorOs -> Oem.ColorOS
             else -> Oem.Other
         }
     }
@@ -63,6 +62,7 @@ class HostInfo(private val context: Context) {
     val socName: String = SOC_NAMES[socModel.uppercase()] ?: socModel
 
     val gpu: String = when (socModel.uppercase()) {
+        "SDM845" -> "Adreno 630"
         "SM7635" -> "Adreno 810"
         "SM8550" -> "Adreno 740"
         "SM8650" -> "Adreno 750"
@@ -125,6 +125,7 @@ class HostInfo(private val context: Context) {
         val realEngines: Boolean = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
 
         private val SOC_NAMES = mapOf(
+            "SDM845" to "Snapdragon 845",
             "SM7635" to "Snapdragon 7s Gen 3",
             "SM8475" to "Snapdragon 8+ Gen 1",
             "SM8550" to "Snapdragon 8 Gen 2",

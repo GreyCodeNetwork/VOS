@@ -1,28 +1,30 @@
-# VOS Custom ROM & Hardware Bridge (LineageOS 20 · Android 13)
+# VOS Custom ROM, Guest HALs & Hardware Bridge (LineageOS 20 · Android 13)
 
-This guide documents the **Hybrid Overlay + Full Custom ROM** architecture for running a custom Android 13 (`lineage-20.0`, `arm64_only`) `.vrom` inside VOS's rootless Wayondroid engine with simulated and host-shared hardware.
+This guide documents VOS's **Hybrid Overlay + Full Custom ROM** architecture for running LineageOS 20 (`lineage-20.0`, `arm64_only`) `.vrom` images inside VOS's rootless `tawcroot` + `binderd` + `gfxstream` engine with host-shared and simulated hardware.
 
 ## Architecture Overview
 
-```
+```text
 VOS Host App (:vmN process, Android SDK)
  └─ HwBridgeServer (abstract AF_UNIX socket: \0vos-hw-<vmId>)
      ├─ SimBridge      (Simulated SIM + Host TelephonyManager/SubscriptionManager sharing)
-     ├─ CameraBridge   (Host Camera2 YUV_420_888 + MediaCodec MP4/RTSP/stream + test pattern)
+     ├─ CameraBridge   (Host Camera2 YUV_420_888 + MediaCodec video/stream + SMPTE pattern)
      ├─ WifiBridge     (Host WifiManager/ConnectivityManager mirror + simulated APs)
-     ├─ GnssBridge     (Host LocationManager GPS + spoofed pin with synthesized NMEA)
+     ├─ GnssBridge     (Host LocationManager GPS + OSM map-picker spoof with NMEA)
      └─ SensorBridge   (Host SensorManager IMU + simulated resting/motion sensors)
             ▲
             │  20-byte NBHW binary header + JSON / NV21 frames (custom-rom/protocol/vos_hw_proto.h)
             ▼
-Guest Container (tawcroot + binderd + gfxstream)
- ├─ Hybrid Overlay (app/src/main/assets/guest/common/ -> /vendor/bin/vos-hwd)
- └─ Full Custom ROM HALs (/vendor/bin/hw/*, LineageOS 20)
-     ├─ android.hardware.gnss-service.vos            (IGnss -> non-mock GPS + NMEA)
-     ├─ android.hardware.camera.provider-service.vos (ICameraProvider -> Camera2)
-     ├─ android.hardware.radio-service.vos           (IRadioSim/Network/Modem -> RIL)
-     ├─ android.hardware.wifi-service.vos            (IWifi + wlan0)
-     └─ android.hardware.sensors-service.vos         (ISensors -> IMU)
+Guest Container (tawcroot + binderd + gfxstream + libvine_vk_shim.so)
+ └─ Guest Overlay (app/src/main/assets/guest/common/) & Custom ROM HALs (/vendor/bin/*)
+     ├─ vos-hwd          (System properties, shared state, agent channel)
+     ├─ vos-rild         (Legacy/HIDL/AIDL RIL bridge -> SIM/operator/signal state)
+     ├─ vos-gnss         (IGnss binder NDK service -> non-mock GPS + $GPGGA NMEA)
+     ├─ vos-camera       (ICameraProvider binder NDK service -> Camera2)
+     ├─ vos-supplicant   (Wi-Fi / supplicant binder NDK service + netemu wlan0)
+     ├─ vos-sensors      (ISensors binder NDK service -> host/simulated IMU)
+     ├─ vos-clip.jar     (Guest clipboard sync daemon)
+     └─ VosFrameworkOverlay.apk (Static RRO: voice/SMS/SIM slot config)
 ```
 
 ## Subsystems
@@ -30,54 +32,60 @@ Guest Container (tawcroot + binderd + gfxstream)
 ### 1. SIM Simulation & Real Device SIM Sharing (`NB_CH_SIM`)
 - **Simulated mode (`simMode = "simulated"`)**: `SimBridge` serves carrier name, MCC/MNC, ISO country, phone number, ICCID, IMSI, IMEI, network type (`LTE`/`NR`), and signal dBm.
 - **Host SIM sharing (`simMode = "host_share"`)**: `SimBridge` reads the phone's active `TelephonyManager` and `SubscriptionManager` metadata (`READ_PHONE_STATE`, `READ_PHONE_NUMBERS`) and mirrors it into the guest.
-- **Guest side**:
-  - Hybrid overlay: `vos-hwd` keeps `gsm.*` system properties updated live and writes `/run/user/1000/vos/sim.json`.
-  - Full ROM: `android.hardware.radio-service.vos` implements `IRadioSim` and enables `com.android.phone` via `config_voice_capable=true` and `android.hardware.telephony.gsm.xml`.
-  - *Android security note*: Unrooted host apps cannot open raw cellular voice channels or forward arbitrary UICC APDUs without carrier privileges/OMAPI or root/Shizuku, so host SIM sharing mirrors subscription/operator/network state and metadata while simulated mode provides full synthetic SIM identity.
+- **Guest side**: `vos-hwd` and `vos-rild` keep `gsm.*` properties and RIL state updated live alongside `VosFrameworkOverlay.apk` (`config_num_physical_slots=1`, `config_voice_capable=true`, `config_sms_capable=true`) and `android.hardware.telephony.gsm.xml`.
+- *Android security note*: Unrooted host apps cannot open raw cellular voice channels or forward arbitrary UICC APDUs without carrier privileges/OMAPI or root/Shizuku, so host SIM sharing mirrors subscription/operator/network state while simulated mode provides a synthetic SIM identity.
 
 ### 2. Camera (`NB_CH_CAMERA`)
-- **Host Camera (`host_back`, `host_front`)**: `CameraBridge` opens `CameraManager` (`Camera2`), captures `ImageFormat.YUV_420_888` frames via `ImageReader`, and converts them to tight `NV21`.
-- **Custom Streaming (`stream`)**: `CameraBridge` decodes local video files / `content://` URIs or streams via `MediaExtractor` + `MediaCodec` (with an animated SMPTE color-bars NV21 fallback if no stream URI is set).
-- **Full ROM requirement**: `a13gapps` (64_32 Waydroid image) strips 32-bit `mediaserver`/camera binaries on 64-bit-only hosts (`rootless_prep.cpp`). Building `lineage_vos_arm64-userdebug` (`core_64_bit_only.mk`) ensures `cameraserver` and `mediaserver` are native 64-bit binaries alongside `android.hardware.camera.provider-service.vos`.
+- **Host Camera (`host_both`, `host_back`, `host_front`)**: `CameraBridge` opens `CameraManager` (`Camera2`), captures `ImageFormat.YUV_420_888` frames via `ImageReader`, and converts them to tight `NV21` for `vos-camera`.
+- **Custom Streaming (`stream`)**: `CameraBridge` decodes local video files or `content://` URIs via `MediaExtractor` + `MediaCodec` (falling back to animated SMPTE color bars if no stream URI is set).
+- **Full ROM note**: `a13gapps` (`64_32` Waydroid image) strips 32-bit `mediaserver`/camera binaries on 64-bit-only hosts (`rootless_prep.cpp`). Building `lineage_vos_arm64-userdebug` (`core_64_bit_only.mk`) keeps `cameraserver` and `mediaserver` native 64-bit binaries.
 
-### 3. Wi-Fi (`NB_CH_WIFI`)
-- **Host Mirror (`wifiMode = "host_mirror"`)**: `WifiBridge` reads the host's `ConnectivityManager`/`WifiInfo` (SSID when `ACCESS_FINE_LOCATION` is granted, BSSID, RSSI, frequency, link speed).
-- **Simulated (`wifiMode = "simulated"`)**: Emulates a configurable SSID/BSSID/RSSI and scan list.
-- **Full ROM + `tawcroot`**: `tawcroot/src/netemu.c` (`--fake-net`) exposes `lo` (index 1), `eth0` (index 2), and `wlan0` (index 3, `DEVTYPE=wlan`) over `rtnetlink`, `SIOC*` ioctls, `/sys/class/net/wlan0`, and `/proc/sys/net/*/wlan0`. Full framework `TRANSPORT_WIFI` pairs this with `android.hardware.wifi-service.vos` (and `nl80211`/wificond support in the ROM).
+### 3. Wi-Fi & Networking (`NB_CH_WIFI`)
+- **Host Mirror (`wifiMode = "host_mirror"`)**: `WifiBridge` reads the host's `ConnectivityManager` / `WifiInfo` (SSID when `ACCESS_FINE_LOCATION` is granted, BSSID, RSSI, frequency, link speed) and syncs state to `tawcroot`'s `netemu` as well as `vos-supplicant`.
+- **Simulated / Ethernet / Mobile (`simulated`, `ethernetEnabled`)**: Emulates configurable SSID/BSSID/RSSI scan lists, switches to virtual `eth0`, or falls back to cellular data via `tawcroot/src/netemu.c` (`lo`, `eth0`, `wlan0`).
 
 ### 4. Location / GNSS (`NB_CH_GNSS`)
-- **Stock `.vrom` fallback**: `ModernEngine.startLocation()` injects coordinates via `cmd location providers add-test-provider` (detectable via `Location.isMock()`).
-- **Custom ROM (`android.hardware.gnss-service.vos`)**: Registers `IGnss/default`, streams `GnssLocation` fixes + valid `$GPGGA` NMEA from `GnssBridge` (`auto`, `host_gps`, `spoof`), and reports genuine hardware GNSS fixes with `isFromMockProvider() == false`.
+- **Custom HAL (`vos-gnss`)**: Registers `IGnss` via NDK binder (`libbinder_ndk`), streams `GnssLocation` fixes and `$GPGGA` NMEA sentences from `GnssBridge` (`auto`, `host_gps`, `spoof`), and reports hardware GNSS fixes (`isFromMockProvider() == false`). Host location polling is gated on active guest GNSS requests.
+- **Stock `.vrom` fallback**: `ModernEngine` can also inject coordinates via `cmd location` when needed.
 
-### 5. Sensors & Extras (`NB_CH_SENSORS`, `NB_CH_BT`, `NB_CH_SYSTEM`)
-- `SensorBridge` forwards host `SensorManager` accelerometer/gyroscope/magnetometer events or provides simulated resting IMU values to `android.hardware.sensors-service.vos` (replacing `waydroid.stub_sensors_hal=1`).
+### 5. Sensors, Clipboard & GPU (`NB_CH_SENSORS`, `NB_OP_SYS_CLIPBOARD`, `gfxstream`)
+- **Sensors (`vos-sensors`)**: `SensorBridge` forwards host `SensorManager` accelerometer/gyroscope/magnetometer events or provides simulated resting IMU values.
+- **Clipboard (`vos-clip.jar`)**: Bidirectional text clipboard sync between host `ClipboardManager` and guest Android via `NB_OP_SYS_CLIPBOARD`.
+- **GPU & Adreno Compatibility (`scripts/vk_ahb_shim.c`)**: `libvine_vk_shim.so` is loaded via `ANDROID_EMU_VK_LOADER_PATH` for `libvine_kumquat.so`. On drivers such as Adreno 740 (ColorOS 17) and Adreno 630 where `vkAllocateMemory` with AHardwareBuffer export fails on formats like `VK_FORMAT_R8_UNORM` or `BGRA_8888`, it allocates an `AHardwareBuffer` directly and imports it via `VkImportAndroidHardwareBufferInfoANDROID`, and falls back `vkQueueSubmit2` to `vkQueueSubmit` when absent. `GuestProps` defaults SurfaceFlinger to `debug.renderengine.backend=gles` (unless Skia Vulkan HWUI is enabled) to avoid ANGLE `EGLImage`/`VkImageView` churn.
 
 ---
 
-## Step 1: Build & Test the Hybrid Overlay (Immediate)
+## Step 1: Build & Stage the Guest HAL Daemons, Clipboard Service & RRO
 
-Compiles `vos-hwd`, `vos-rild`, and `VosFrameworkOverlay.apk` (static RRO enabling `config_num_physical_slots=1`, `config_voice_capable=true`, `config_sms_capable=true`) using the local Android SDK/NDK and stages them into `app/src/main/assets/guest/common/` (deployed automatically by `GuestProps.writeOverlay()`):
-
-```bash
-bash custom-rom/build_hals.sh /home/googa/Android/Sdk
-```
-
-To bake the overlay directly into a standalone `.vrom` offline (without a 300 GB LineageOS source checkout, using `e2fsck`/`resize2fs`/`debugfs`):
+Compiles all 6 NDK binaries (`vos-hwd`, `vos-rild`, `vos-gnss`, `vos-sensors`, `vos-camera`, `vos-supplicant`), `vos-clip.jar`, and `VosFrameworkOverlay.apk` using your local Android SDK + NDK `28.2.13676358`, and stages everything into `app/src/main/assets/guest/common/` (deployed automatically on boot by `GuestProps.writeOverlay()`):
 
 ```bash
-python3 custom-rom/repack_vrom.py waydroid-lineage20-gapps.vrom VOS-Custom.vrom
+bash custom-rom/build_hals.sh "$ANDROID_HOME"
 ```
 
-Inside a running guest shell (`adb` or `exec`), test the connection to the host bridge:
+## Step 2: Repack a Standalone `.vrom` Offline (No AOSP Checkout Required)
+
+Uses `e2fsck`, `resize2fs`, and `debugfs` (`e2fsprogs`) to inject VOS's guest overlay directly into an existing `.vrom` or official Waydroid OTA images:
+
+```bash
+# Repack an existing .vrom
+python3 custom-rom/repack_vrom.py waydroid-lineage20-gapps.vrom VOS-Custom-a13gapps.vrom
+
+# Or download Waydroid OTA images, rebuild HALs, and pack a .vrom directly
+python3 custom-rom/repack_vrom.py --waydroid-ota --arch arm64 --system-type GAPPS --build-hals --sdk "$ANDROID_HOME" -o VOS-Custom-a13gapps.vrom
+
+# Inspect HALs and properties inside a .vrom
+python3 custom-rom/repack_vrom.py --inspect VOS-Custom-a13gapps.vrom
+```
+
+Inside a running guest shell (`adb` or helper `exec`), verify the hardware bridge connection:
 ```sh
 /vendor/bin/vos-hwd --oneshot
 ```
 
----
+## Step 3: Build the Full LineageOS 20 Custom ROM (`.vrom`)
 
-## Step 2: Build the Full LineageOS 20 Custom ROM (`.vrom`)
-
-Requires a Linux / WSL2 build machine with ~300 GB free disk and 32 GB RAM:
+Requires a Linux / WSL2 build machine with ~300+ GB free disk and 32 GB RAM:
 
 ```bash
 mkdir -p ~/lineage20 && cd ~/lineage20
@@ -86,3 +94,9 @@ bash /path/to/VOS/custom-rom/lineage20/build_rom.sh ~/lineage20 ~/VOS-Lineage20-
 ```
 
 Import `VOS-Lineage20-Custom.vrom` in VOS (`New machine` -> `Import ROM`).
+
+## GitHub Actions CI
+
+- `.github/workflows/build-rom-and-apk.yml`: builds guest HALs, `libtawcroot.so`, `libvine_helper.so` (+ runtime/Wayland/pulse/gralloc/shims), runs `tawcroot` netemu host tests, builds `app-debug.apk` + Gradle unit tests, and optionally repacks & publishes `VOS-Custom-a13gapps.vrom`.
+- `.github/workflows/build-rom.yml`: manual workflow to repack a `.vrom` from Wayondroid or Waydroid OTA (`GAPPS` / `VANILLA` / `FOSS`).
+- `.github/workflows/build-lineage20-rom.yml`: manual workflow to build the full LineageOS 20 custom ROM on a self-hosted/large runner.

@@ -19,7 +19,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sched.h>
 #include <string>
+#include <sys/resource.h>
+#include <vector>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -55,10 +58,42 @@ int send_lines(const char* path, int n, char** lines) {
     return ok ? 0 : 1;
 }
 
+void pin_performance_cpus() {
+    std::vector<std::pair<int, unsigned long long>> cpus;
+    unsigned long long min_khz = ~0ULL;
+    unsigned long long max_khz = 0;
+    for (int cpu = 0; cpu < CPU_SETSIZE && cpu < 64; ++cpu) {
+        char path[96];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+        FILE* f = fopen(path, "r");
+        if (!f) continue;
+        unsigned long long khz = 0;
+        const int parsed = fscanf(f, "%llu", &khz);
+        fclose(f);
+        if (parsed == 1 && khz > 0) {
+            cpus.push_back({cpu, khz});
+            if (khz < min_khz) min_khz = khz;
+            if (khz > max_khz) max_khz = khz;
+        }
+    }
+    if (cpus.size() < 4 || max_khz <= min_khz) return;
+    std::vector<int> fast;
+    for (const auto& entry : cpus) {
+        if (entry.second > min_khz) fast.push_back(entry.first);
+    }
+    if (fast.size() < 3) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int cpu : fast) CPU_SET(cpu, &set);
+    sched_setaffinity(0, sizeof(set), &set);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc >= 3 && !strcmp(argv[1], "--send")) return send_lines(argv[2], argc - 3, argv + 3);
+    setpriority(PRIO_PROCESS, 0, -8);
+    pin_performance_cpus();
     std::string socket_path, vinefb_path, input_path;
     unsigned w = 0, h = 0, refresh = 60;
     for (int i = 1; i < argc; ++i) {

@@ -4,9 +4,37 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/inotify.h>
 #include <unistd.h>
 
 namespace vine::wl {
+
+VineFbSink::~VineFbSink() {
+    if (inotify_fd_ >= 0) close(inotify_fd_);
+}
+
+bool VineFbSink::open(const std::string& path) {
+    if (!writer_.open(path.c_str())) return false;
+    if (inotify_fd_ >= 0) {
+        close(inotify_fd_);
+        inotify_fd_ = -1;
+    }
+    const int fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    if (fd >= 0) {
+        if (inotify_add_watch(fd, path.c_str(), IN_MODIFY) >= 0) {
+            inotify_fd_ = fd;
+        } else {
+            close(fd);
+        }
+    }
+    return true;
+}
+
+void VineFbSink::drain_notify() {
+    if (inotify_fd_ < 0) return;
+    char buf[512];
+    while (read(inotify_fd_, buf, sizeof buf) > 0) {}
+}
 
 namespace {
 

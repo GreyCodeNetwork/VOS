@@ -26,14 +26,18 @@ PY="$(command -v python3 || command -v python)"
 "$CMAKE" -S "$SRC" -B "$OUT" -G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
-  -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_CXX_FLAGS=-std=c++17 -Wall -Wextra -Wpedantic" >/dev/null
-"$CMAKE" --build "$OUT" --target vine_helper vine_gralloc vine_pulse
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DCMAKE_CXX_FLAGS=-std=c++17 -Wall -Wextra -Wpedantic" >/dev/null
+"$CMAKE" --build "$OUT" --target vine_helper vine_gralloc vine_pulse vine_runtime vine_wl
 "$BIN/llvm-strip" -o "$JNI/libvine_helper.so" "$OUT/libvine_helper.so"
 echo "staged $(stat -c %s "$JNI/libvine_helper.so") bytes at jniLibs/arm64-v8a/libvine_helper.so"
 "$BIN/llvm-strip" -o "$JNI/libvine_gralloc.so" "$OUT/libvine_gralloc.so"
 echo "staged $(stat -c %s "$JNI/libvine_gralloc.so") bytes at jniLibs/arm64-v8a/libvine_gralloc.so"
 "$BIN/llvm-strip" -o "$JNI/libvine_pulse.so" "$OUT/libvine_pulse.so"
 echo "staged $(stat -c %s "$JNI/libvine_pulse.so") bytes at jniLibs/arm64-v8a/libvine_pulse.so"
+"$BIN/llvm-strip" -o "$JNI/libvine_runtime.so" "$OUT/libvine_runtime.so"
+echo "staged $(stat -c %s "$JNI/libvine_runtime.so") bytes at jniLibs/arm64-v8a/libvine_runtime.so"
+"$BIN/llvm-strip" -o "$JNI/libvine_wl.so" "$OUT/libvine_wl.so"
+echo "staged $(stat -c %s "$JNI/libvine_wl.so") bytes at jniLibs/arm64-v8a/libvine_wl.so"
 "$BIN/clang" --target=aarch64-linux-android29 -O2 -fPIE -pie -Wall -o "$OUT/nbsu" "$HERE/nbsu.c"
 "$BIN/llvm-strip" -o "$JNI/libnbsu.so" "$OUT/nbsu"
 echo "staged $(stat -c %s "$JNI/libnbsu.so") bytes at jniLibs/arm64-v8a/libnbsu.so"

@@ -1,0 +1,43 @@
+diff --git a/host/ring_stream.cpp b/host/ring_stream.cpp
+index 5bb92edeb..61e9c1199 100644
+--- a/host/ring_stream.cpp
++++ b/host/ring_stream.cpp
+@@ -48,8 +48,9 @@ inline void asgCpuYield() {
+ inline void asgFutexWake(uint32_t* word) {
+ #if defined(__linux__)
+     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+-    uint32_t prev = __atomic_fetch_add(word, 2u, __ATOMIC_SEQ_CST);
+-    if (prev & ASG_FUTEX_WAIT_BIT) {
++    // Fast path: skip atomic write & cacheline invalidation unless peer set WAIT_BIT.
++    if (__builtin_expect((__atomic_load_n(word, __ATOMIC_RELAXED) & ASG_FUTEX_WAIT_BIT) != 0, 0)) {
++        __atomic_fetch_add(word, 2u, __ATOMIC_RELAXED);
+         syscall(SYS_futex, word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+     }
+ #else
+diff --git a/host/address_space/address_space_graphics.cpp b/host/address_space/address_space_graphics.cpp
+index 844db12ce..b6f735def 100644
+--- a/host/address_space/address_space_graphics.cpp
++++ b/host/address_space/address_space_graphics.cpp
+@@ -576,6 +576,8 @@ AddressSpaceGraphicsContext::~AddressSpaceGraphicsContext() {
+             __atomic_thread_fence(__ATOMIC_SEQ_CST);
+             __atomic_fetch_add(&rc->guest_futex_word, 2u, __ATOMIC_SEQ_CST);
+             syscall(SYS_futex, &rc->guest_futex_word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
++            __atomic_fetch_add(&rc->host_futex_word, 2u, __ATOMIC_SEQ_CST);
++            syscall(SYS_futex, &rc->host_futex_word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+             if (__atomic_load_n(&rc->futex_caps, __ATOMIC_ACQUIRE) == ASG_FUTEX_CAPS_MAGIC) {
+                 mConsumerMessages.stop();
+             }
+@@ -636,8 +638,11 @@ void AddressSpaceGraphicsContext::perform(AddressSpaceDevicePingInfo* info) {
+             auto* rc = reinterpret_cast<struct asg_ring_config*>(rb->config);
+             if (__atomic_load_n(&rc->futex_caps, __ATOMIC_ACQUIRE) == ASG_FUTEX_CAPS_MAGIC) {
+                 __atomic_thread_fence(__ATOMIC_SEQ_CST);
+-                uint32_t prev = __atomic_fetch_add(&rc->guest_futex_word, 2u, __ATOMIC_SEQ_CST);
+-                if (prev & ASG_FUTEX_WAIT_BIT) {
++                if (__builtin_expect(
++                        (__atomic_load_n(&rc->guest_futex_word, __ATOMIC_RELAXED) &
++                         ASG_FUTEX_WAIT_BIT) != 0,
++                        0)) {
++                    __atomic_fetch_add(&rc->guest_futex_word, 2u, __ATOMIC_RELAXED);
+                     syscall(SYS_futex, &rc->guest_futex_word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+                 }
+                 info->metadata = 0;

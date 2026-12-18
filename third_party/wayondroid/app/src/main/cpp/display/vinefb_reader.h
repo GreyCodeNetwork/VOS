@@ -42,6 +42,9 @@ public:
     // Current frame sequence number: 0 before the first frame, odd while the guest is writing, even when stable.
     uint32_t sequence() const;
 
+    // Blocks via shared futex up to timeout_ms until frame_seq advances to a new even frame.
+    bool wait_for_frame(uint32_t last_seq, int timeout_ms) const;
+
     // Header as it is right now. False when the file does not hold a valid vinefb header yet.
     bool header(FrameInfo* info) const;
 

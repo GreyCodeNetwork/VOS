@@ -148,6 +148,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _guestFiles = MutableStateFlow<List<GuestEntry>>(emptyList())
     val guestFiles: StateFlow<List<GuestEntry>> = _guestFiles.asStateFlow()
 
+    /** Real memory (PSS) per machine, from the engines' health reports. */
+    private val _ram = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val ram: StateFlow<Map<String, Long>> = _ram.asStateFlow()
+
     init {
         refreshSetup()
         viewModelScope.launch {
@@ -209,10 +213,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-
-    /** Real memory (PSS) per machine, from the engines' health reports. */
-    private val _ram = MutableStateFlow<Map<String, Long>>(emptyMap())
-    val ram: StateFlow<Map<String, Long>> = _ram.asStateFlow()
 
     private fun watch(id: String) {
         if (!watched.add(id)) return

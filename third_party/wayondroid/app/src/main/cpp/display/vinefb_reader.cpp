@@ -5,10 +5,13 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
+#include <linux/futex.h>
 #include <sched.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace vine::display {
@@ -55,6 +58,20 @@ void VineFbReader::close() {
 uint32_t VineFbReader::sequence() const {
     if (!base_) return 0;
     return __atomic_load_n(&hdr()->frame_seq, __ATOMIC_ACQUIRE);
+}
+
+bool VineFbReader::wait_for_frame(uint32_t last_seq, int timeout_ms) const {
+    if (!base_) return false;
+    const uint32_t cur = sequence();
+    if (cur != last_seq && (cur & 1u) == 0) return true;
+    struct timespec ts {
+        timeout_ms / 1000,
+        (long)(timeout_ms % 1000) * 1000000L,
+    };
+    const uint32_t expected = (cur & 1u) ? cur : last_seq;
+    syscall(SYS_futex, const_cast<uint32_t*>(&hdr()->frame_seq), FUTEX_WAIT, expected, &ts, nullptr, 0);
+    const uint32_t after = sequence();
+    return after != last_seq && (after & 1u) == 0;
 }
 
 bool VineFbReader::valid_geometry(const VineFbHeader& h) const {

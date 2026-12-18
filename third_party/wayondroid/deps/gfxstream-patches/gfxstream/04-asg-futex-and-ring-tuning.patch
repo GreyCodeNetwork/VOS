@@ -1,0 +1,513 @@
+diff --git a/host/address_space/address_space_graphics.cpp b/host/address_space/address_space_graphics.cpp
+index fb5482bec..844db12ce 100644
+--- a/host/address_space/address_space_graphics.cpp
++++ b/host/address_space/address_space_graphics.cpp
+@@ -14,8 +14,14 @@
+ 
+ #include "gfxstream/host/address_space_graphics.h"
+ 
++#include <limits.h>
+ #include <memory>
+ #include <optional>
++#if defined(__linux__)
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++#endif
+ 
+ #include "gfxstream/AlignedBuf.h"
+ #include "gfxstream/host/address_space_device.h"
+@@ -561,6 +567,20 @@ AddressSpaceGraphicsContext::AddressSpaceGraphicsContext(
+ AddressSpaceGraphicsContext::~AddressSpaceGraphicsContext() {
+     if (mCurrentConsumer) {
+         mExiting = 1;
++        if (mRingAllocation.buffer) {
++            auto* rb = reinterpret_cast<struct ring_buffer*>(mRingAllocation.buffer);
++            auto* rc = reinterpret_cast<struct asg_ring_config*>(rb->config);
++            __atomic_store_n(&rc->in_error, 1u, __ATOMIC_RELEASE);
++            __atomic_store_n(&rb->state, static_cast<uint32_t>(ASG_HOST_STATE_EXIT), __ATOMIC_RELEASE);
++#if defined(__linux__)
++            __atomic_thread_fence(__ATOMIC_SEQ_CST);
++            __atomic_fetch_add(&rc->guest_futex_word, 2u, __ATOMIC_SEQ_CST);
++            syscall(SYS_futex, &rc->guest_futex_word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
++            if (__atomic_load_n(&rc->futex_caps, __ATOMIC_ACQUIRE) == ASG_FUTEX_CAPS_MAGIC) {
++                mConsumerMessages.stop();
++            }
++#endif
++        }
+         mConsumerMessages.send(ConsumerCommand::Exit);
+         mConsumerInterface.destroy(mCurrentConsumer);
+     }
+@@ -610,6 +630,21 @@ void AddressSpaceGraphicsContext::perform(AddressSpaceDevicePingInfo* info) {
+         break;
+     }
+     case ASG_NOTIFY_AVAILABLE:
++#if defined(__linux__)
++        if (mRingAllocation.buffer) {
++            auto* rb = reinterpret_cast<struct ring_buffer*>(mRingAllocation.buffer);
++            auto* rc = reinterpret_cast<struct asg_ring_config*>(rb->config);
++            if (__atomic_load_n(&rc->futex_caps, __ATOMIC_ACQUIRE) == ASG_FUTEX_CAPS_MAGIC) {
++                __atomic_thread_fence(__ATOMIC_SEQ_CST);
++                uint32_t prev = __atomic_fetch_add(&rc->guest_futex_word, 2u, __ATOMIC_SEQ_CST);
++                if (prev & ASG_FUTEX_WAIT_BIT) {
++                    syscall(SYS_futex, &rc->guest_futex_word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
++                }
++                info->metadata = 0;
++                break;
++            }
++        }
++#endif
+         mConsumerMessages.trySend(ConsumerCommand::Wakeup);
+         info->metadata = 0;
+         break;
+diff --git a/host/address_space/include/gfxstream/host/address_space_device.h b/host/address_space/include/gfxstream/host/address_space_device.h
+index 2dec65837..f98f6d2ff 100644
+--- a/host/address_space/include/gfxstream/host/address_space_device.h
++++ b/host/address_space/include/gfxstream/host/address_space_device.h
+@@ -22,8 +22,8 @@
+ namespace gfxstream {
+ namespace host {
+ 
+-constexpr const int kAsgWriteBufferSize = 1048576;
+-constexpr const int kAsgWriteStepSize = 262144;
++constexpr const int kAsgWriteBufferSize = 2097152;
++constexpr const int kAsgWriteStepSize = 65536;
+ constexpr const int kAsgDataRingSize = 524288;
+ constexpr const int kAsgDrawFlushInterval = 10000;
+ 
+diff --git a/host/address_space/include/gfxstream/host/address_space_graphics_types.h b/host/address_space/include/gfxstream/host/address_space_graphics_types.h
+index ec3d73520..a2c4fd933 100644
+--- a/host/address_space/include/gfxstream/host/address_space_graphics_types.h
++++ b/host/address_space/include/gfxstream/host/address_space_graphics_types.h
+@@ -253,6 +253,17 @@ struct asg_ring_config {
+ 
+     // error state
+     uint32_t in_error;
++
++    // Cross-process shared futex words (LSB = waiter bit, upper 31 bits = monotonic seq)
++    uint32_t host_futex_word;
++    uint32_t guest_futex_word;
++    uint32_t futex_caps;
+ };
+ 
++#define ASG_FUTEX_CAPS_MAGIC 0x46545831u
++#define ASG_FUTEX_WAIT_BIT 1u
++
++static_assert(sizeof(struct asg_ring_config) <= NUM_CONFIG_FIELDS * sizeof(uint32_t),
++              "asg_ring_config must fit within ring_buffer::config");
++
+ }  // extern "C"
+\ No newline at end of file
+diff --git a/host/address_space/ring_buffer.cpp b/host/address_space/ring_buffer.cpp
+index f4c33a6dd..83f1c53a7 100644
+--- a/host/address_space/ring_buffer.cpp
++++ b/host/address_space/ring_buffer.cpp
+@@ -19,7 +19,7 @@
+ #ifdef _MSC_VER
+ #include "gfxstream/msvc.h"
+ #else
+-#include <sys/time.h>
++#include <time.h>
+ #endif
+ 
+ #ifdef __x86_64__
+@@ -405,6 +405,14 @@ long ring_buffer_view_read(
+     return (long)steps;
+ }
+ 
++static inline void ring_buffer_cpu_pause() {
++#if defined(__aarch64__) || defined(__arm__)
++    __asm__ volatile("yield" ::: "memory");
++#elif defined(__x86_64__) || defined(__i386__)
++    _mm_pause();
++#endif
++}
++
+ void ring_buffer_yield() {
+ #ifdef _WIN32
+     _mm_pause();
+@@ -415,22 +423,21 @@ void ring_buffer_yield() {
+ 
+ static void ring_buffer_sleep() {
+ #ifdef _WIN32
+-    Sleep(2);
++    Sleep(1);
+ #else
+-    usleep(2000);
++    struct timespec ts = { 0, 100000 }; // 100 us instead of 2000 us
++    nanosleep(&ts, NULL);
+ #endif
+ }
+ 
+ static uint64_t ring_buffer_curr_us() {
+-    uint64_t res;
+-    struct timeval tv;
+-    gettimeofday(&tv, NULL);
+-    res = tv.tv_sec * 1000000ULL + tv.tv_usec;
+-    return res;
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000ULL);
+ }
+ 
+-static const uint32_t yield_backoff_us = 1000;
+-static const uint32_t sleep_backoff_us = 2000;
++static const uint32_t yield_backoff_us = 20;
++static const uint32_t sleep_backoff_us = 100;
+ 
+ bool ring_buffer_wait_write(
+     const struct ring_buffer* r,
+@@ -438,29 +445,32 @@ bool ring_buffer_wait_write(
+     uint32_t bytes,
+     uint64_t timeout_us) {
+ 
+-    uint64_t start_us = ring_buffer_curr_us();
+-    uint64_t curr_wait_us;
+-
+     bool can_write =
+         v ? ring_buffer_view_can_write(r, v, bytes) :
+             ring_buffer_can_write(r, bytes);
++    if (can_write) return true;
++
++    for (uint32_t spin = 0; spin < 8; ++spin) {
++        ring_buffer_cpu_pause();
++        can_write = v ? ring_buffer_view_can_write(r, v, bytes) : ring_buffer_can_write(r, bytes);
++        if (can_write) return true;
++    }
++
++    uint64_t start_us = ring_buffer_curr_us();
++    uint64_t curr_wait_us;
+ 
+     while (!can_write) {
+-#ifdef __x86_64
+-        _mm_pause();
+-#endif
++        ring_buffer_cpu_pause();
+         curr_wait_us = ring_buffer_curr_us() - start_us;
+ 
+-        if (curr_wait_us > yield_backoff_us) {
+-            ring_buffer_yield();
++        if (curr_wait_us > timeout_us) {
++            return false;
+         }
+ 
+         if (curr_wait_us > sleep_backoff_us) {
+             ring_buffer_sleep();
+-        }
+-
+-        if (curr_wait_us > timeout_us) {
+-            return false;
++        } else if (curr_wait_us > yield_backoff_us) {
++            ring_buffer_yield();
+         }
+ 
+         can_write =
+@@ -477,32 +487,40 @@ bool ring_buffer_wait_read(
+     uint32_t bytes,
+     uint64_t timeout_us) {
+ 
+-    uint64_t start_us = ring_buffer_curr_us();
+-    uint64_t curr_wait_us;
+-
+     bool can_read =
+         v ? ring_buffer_view_can_read(r, v, bytes) :
+             ring_buffer_can_read(r, bytes);
++    if (can_read) {
++        ((struct ring_buffer*)r)->read_live_count++;
++        return true;
++    }
++
++    for (uint32_t spin = 0; spin < 8; ++spin) {
++        ring_buffer_cpu_pause();
++        can_read = v ? ring_buffer_view_can_read(r, v, bytes) : ring_buffer_can_read(r, bytes);
++        if (can_read) {
++            ((struct ring_buffer*)r)->read_live_count++;
++            return true;
++        }
++    }
++
++    uint64_t start_us = ring_buffer_curr_us();
++    uint64_t curr_wait_us;
+ 
+     while (!can_read) {
+-        // TODO(bohu): find aarch64 equivalent
+-#ifdef __x86_64
+-        _mm_pause();
+-#endif
++        ring_buffer_cpu_pause();
+         curr_wait_us = ring_buffer_curr_us() - start_us;
+ 
+-        if (curr_wait_us > yield_backoff_us) {
+-            ring_buffer_yield();
+-            ((struct ring_buffer*)r)->read_yield_count++;
++        if (curr_wait_us > timeout_us) {
++            return false;
+         }
+ 
+         if (curr_wait_us > sleep_backoff_us) {
+             ring_buffer_sleep();
+-            ((struct ring_buffer*)r)->read_sleep_us_count += 2000;
+-        }
+-
+-        if (curr_wait_us > timeout_us) {
+-            return false;
++            ((struct ring_buffer*)r)->read_sleep_us_count += 100;
++        } else if (curr_wait_us > yield_backoff_us) {
++            ring_buffer_yield();
++            ((struct ring_buffer*)r)->read_yield_count++;
+         }
+ 
+         can_read =
+diff --git a/host/ring_stream.cpp b/host/ring_stream.cpp
+index 5bc2edeb2..5bb92edeb 100644
+--- a/host/ring_stream.cpp
++++ b/host/ring_stream.cpp
+@@ -15,7 +15,15 @@
+ #include "ring_stream.h"
+ 
+ #include <assert.h>
++#include <limits.h>
+ #include <memory.h>
++#include <time.h>
++
++#if defined(__linux__)
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++#endif
+ 
+ #include "gfxstream/host/dma_device.h"
+ #include "gfxstream/common/logging.h"
+@@ -27,6 +35,28 @@
+ namespace gfxstream {
+ namespace {
+ 
++inline void asgCpuYield() {
++#if defined(__aarch64__) || defined(__arm__)
++    __asm__ volatile("yield" ::: "memory");
++#elif defined(__x86_64__) || defined(__i386__)
++    __builtin_ia32_pause();
++#else
++    std::atomic_signal_fence(std::memory_order_seq_cst);
++#endif
++}
++
++inline void asgFutexWake(uint32_t* word) {
++#if defined(__linux__)
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++    uint32_t prev = __atomic_fetch_add(word, 2u, __ATOMIC_SEQ_CST);
++    if (prev & ASG_FUTEX_WAIT_BIT) {
++        syscall(SYS_futex, word, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
++    }
++#else
++    (void)word;
++#endif
++}
++
+ struct asg_context CreateContext(const AsgConsumerCreateInfo& info) {
+     struct asg_context context = asg_context_create(info.ring_storage, info.buffer, info.buffer_size);
+ 
+@@ -37,6 +67,13 @@ struct asg_context CreateContext(const AsgConsumerCreateInfo& info) {
+     context.ring_config->transfer_mode = 1;
+     context.ring_config->transfer_size = 0;
+     context.ring_config->in_error = 0;
++    __atomic_store_n(&context.ring_config->host_futex_word, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&context.ring_config->guest_futex_word, 0u, __ATOMIC_RELEASE);
++#if defined(__linux__)
++    __atomic_store_n(&context.ring_config->futex_caps, ASG_FUTEX_CAPS_MAGIC, __ATOMIC_RELEASE);
++#else
++    __atomic_store_n(&context.ring_config->futex_caps, 0u, __ATOMIC_RELEASE);
++#endif
+ 
+     return context;
+ }
+@@ -88,7 +125,7 @@ int RingStream::commitBuffer(size_t size) {
+ 
+     size_t iters = 0;
+     size_t backedOffIters = 0;
+-    const size_t kBackoffIters = 10000000ULL;
++    const size_t kMicroSpins = 6ULL;
+     while (sent < size) {
+         ++iters;
+         auto avail = ring_buffer_available_write(
+@@ -97,14 +134,14 @@ int RingStream::commitBuffer(size_t size) {
+ 
+         // Check if the guest process crashed.
+         if (!avail) {
+-            if (*(mContext.host_state) == ASG_HOST_STATE_EXIT) {
++            if (*(mContext.host_state) == ASG_HOST_STATE_EXIT ||
++                __atomic_load_n(&mContext.ring_config->in_error, __ATOMIC_ACQUIRE)) {
+                 return sent;
++            } else if (iters < kMicroSpins) {
++                asgCpuYield();
+             } else {
+-                ring_buffer_yield();
+-                if (iters > kBackoffIters) {
+-                    gfxstream::base::sleepUs(10);
+-                    ++backedOffIters;
+-                }
++                gfxstream::base::sleepUs(100);
++                ++backedOffIters;
+             }
+             continue;
+         }
+@@ -116,6 +153,7 @@ int RingStream::commitBuffer(size_t size) {
+             mContext.from_host_large_xfer.ring,
+             &mContext.from_host_large_xfer.view,
+             data + sent, todo, 1);
++        asgFutexWake(&mContext.ring_config->host_futex_word);
+ 
+         sent += todo;
+     }
+@@ -137,7 +175,7 @@ const unsigned char* RingStream::readRaw(void* buf, size_t* inout_len) {
+     uint32_t ringAvailable = 0;
+     uint32_t ringLargeXferAvailable = 0;
+ 
+-    const uint32_t maxSpins = 30;
++    const uint32_t maxSpins = 6;
+     uint32_t spins = 0;
+     bool inLargeXfer = true;
+ 
+@@ -216,7 +254,7 @@ const unsigned char* RingStream::readRaw(void* buf, size_t* inout_len) {
+             }
+ 
+             if (++spins < maxSpins) {
+-                ring_buffer_yield();
++                asgCpuYield();
+                 continue;
+             } else {
+                 spins = 0;
+@@ -232,8 +270,35 @@ const unsigned char* RingStream::readRaw(void* buf, size_t* inout_len) {
+ 
+             ++mUnavailableReadCount;
+             if (mUnavailableReadCount >= kMaxUnavailableReads) {
++                mUnavailableReadCount = 0;
+                 *(mContext.host_state) = ASG_HOST_STATE_NEED_NOTIFY;
+ 
++#if defined(__linux__)
++                if (__atomic_load_n(&mContext.ring_config->futex_caps, __ATOMIC_ACQUIRE) ==
++                    ASG_FUTEX_CAPS_MAGIC && !mInSnapshotOperation) {
++                    uint32_t* gword = &mContext.ring_config->guest_futex_word;
++                    uint32_t cur = __atomic_or_fetch(gword, ASG_FUTEX_WAIT_BIT, __ATOMIC_SEQ_CST);
++                    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++                    if (!mShouldExit &&
++                        !ring_buffer_available_read(mContext.to_host, 0) &&
++                        !ring_buffer_available_read(mContext.to_host_large_xfer.ring,
++                                                    &mContext.to_host_large_xfer.view) &&
++                        !__atomic_load_n(&mContext.ring_config->in_error, __ATOMIC_ACQUIRE) &&
++                        __atomic_load_n(mContext.host_state, __ATOMIC_ACQUIRE) != ASG_HOST_STATE_EXIT) {
++                        struct timespec ts = {0, 10000000L}; // 10ms safety wakeup
++                        syscall(SYS_futex, gword, FUTEX_WAIT, cur, &ts, nullptr, 0);
++                    }
++                    __atomic_fetch_and(gword, ~ASG_FUTEX_WAIT_BIT, __ATOMIC_RELEASE);
++                    if (__atomic_load_n(&mContext.ring_config->in_error, __ATOMIC_ACQUIRE) ||
++                        __atomic_load_n(mContext.host_state, __ATOMIC_ACQUIRE) == ASG_HOST_STATE_EXIT) {
++                        mShouldExit = true;
++                        return nullptr;
++                    }
++                    *(mContext.host_state) = ASG_HOST_STATE_CAN_CONSUME;
++                    continue;
++                }
++#endif
++
+                 bool sleeping = false;
+                 do {
+                     const AsgOnUnavailableReadStatus status = mCallbacks.onUnavailableRead();
+@@ -305,6 +370,7 @@ void RingStream::type1Read(
+                 ring_buffer_advance_read(
+                         mContext.to_host, sizeof(struct asg_type1_xfer), 1);
+                 __atomic_fetch_add(&mContext.ring_config->host_consumed_pos, xfersPtr[i].size, __ATOMIC_RELEASE);
++                asgFutexWake(&mContext.ring_config->host_futex_word);
+             }
+             return;
+         }
+@@ -313,6 +379,7 @@ void RingStream::type1Read(
+         ring_buffer_advance_read(
+                 mContext.to_host, sizeof(struct asg_type1_xfer), 1);
+         __atomic_fetch_add(&mContext.ring_config->host_consumed_pos, xfersPtr[i].size, __ATOMIC_RELEASE);
++        asgFutexWake(&mContext.ring_config->host_futex_word);
+         *current += xfersPtr[i].size;
+         *count += xfersPtr[i].size;
+ 
+@@ -377,6 +444,7 @@ void RingStream::type3Read(
+             &mContext.to_host_large_xfer.view,
+             *current, actuallyRead,
+             1, &mContext.ring_config->in_error);
++    asgFutexWake(&mContext.ring_config->host_futex_word);
+ 
+     *current += actuallyRead;
+     *count += actuallyRead;
+diff --git a/host/ring_stream.h b/host/ring_stream.h
+index b18552404..0e1c7185d 100644
+--- a/host/ring_stream.h
++++ b/host/ring_stream.h
+@@ -71,9 +71,8 @@ class RingStream final : public IOStream {
+     RenderChannel::Buffer mWriteBuffer;
+     size_t mReadBufferLeft = 0;
+ 
+-    // The number of times this RingStream should attempt reading
+-    // before going to sleep.
+-    static const uint32_t kMaxUnavailableReads = 8;
++    // Wait only once after micro-spinning before blocking on futex/callback.
++    static const uint32_t kMaxUnavailableReads = 1;
+     uint32_t mUnavailableReadCount = 0;
+ 
+     size_t mXmits = 0;
+diff --git a/host/virtio_gpu_frontend.cpp b/host/virtio_gpu_frontend.cpp
+index 8b9960b00..153219cca 100644
+--- a/host/virtio_gpu_frontend.cpp
++++ b/host/virtio_gpu_frontend.cpp
+@@ -581,7 +581,7 @@ void VirtioGpuFrontend::fillCaps(uint32_t set, void* caps) {
+ 
+             capset->protocolVersion = 1;
+             capset->ringSize = 12288;
+-            capset->bufferSize = 1048576;
++            capset->bufferSize = 2097152;
+ 
+             auto* fb = FrameBuffer::getFB();
+             if (fb->hasEmulationVk()) {
+@@ -670,7 +670,7 @@ void VirtioGpuFrontend::fillCaps(uint32_t set, void* caps) {
+ 
+             capset->protocolVersion = 1;
+             capset->ringSize = 12288;
+-            capset->bufferSize = 1048576;
++            capset->bufferSize = 2097152;
+             capset->blobAlignment = mPageSize;
+             break;
+         }
+@@ -680,7 +680,7 @@ void VirtioGpuFrontend::fillCaps(uint32_t set, void* caps) {
+ 
+             capset->protocolVersion = 1;
+             capset->ringSize = 12288;
+-            capset->bufferSize = 1048576;
++            capset->bufferSize = 2097152;
+             capset->blobAlignment = mPageSize;
+             break;
+         }
+diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
+index ca305665a..4b9523610 100644
+--- a/host/vulkan/vk_decoder_global_state.cpp
++++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -3649,6 +3649,7 @@ class VkDecoderGlobalState::Impl {
+ 
+         // Ensure that any host operations that reference this fence have completed
+         // before reseting.
++        uint32_t pollIters = 0;
+         while (!pendingUses.empty()) {
+             {
+                 std::lock_guard<std::mutex> lock(mMutex);
+@@ -3675,7 +3676,13 @@ class VkDecoderGlobalState::Impl {
+                                }),
+                 pendingUses.end());
+ 
+-            std::this_thread::yield();
++            if (!pendingUses.empty()) {
++                ++pollIters;
++                if (pollIters > 8) {
++                    std::this_thread::sleep_for(
++                        std::chrono::microseconds(pollIters < 32 ? 50 : 200));
++                }
++            }
+         }
+ 
+         if (!cleanedFences.empty()) {

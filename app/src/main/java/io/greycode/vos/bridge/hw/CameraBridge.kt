@@ -136,11 +136,13 @@ class CameraBridge(private val context: Context) {
         val oldCam: CameraDevice?
         val oldReader: ImageReader?
         val oldThread: HandlerThread?
+        val oldHandler: Handler?
         synchronized(cameraLock) {
             oldSession = captureSession
             oldCam = cameraDevice
             oldReader = imageReader
             oldThread = thread
+            oldHandler = handler
             captureSession = null
             cameraDevice = null
             imageReader = null
@@ -152,7 +154,13 @@ class CameraBridge(private val context: Context) {
         synchronized(cameraLock) {
             runCatching { oldReader?.close() }
         }
-        oldThread?.quitSafely()
+        if (oldCam != null && oldHandler != null) {
+            if (!oldHandler.postDelayed({ runCatching { oldThread?.quitSafely() } }, 500L)) {
+                oldThread?.quitSafely()
+            }
+        } else {
+            oldThread?.quitSafely()
+        }
         latest.set(null)
     }
 

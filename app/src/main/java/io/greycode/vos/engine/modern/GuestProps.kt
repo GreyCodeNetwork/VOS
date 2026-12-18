@@ -65,7 +65,12 @@ object GuestProps {
         adbPort: Int = 5556, adbPublicKeyLine: String? = null,
     ) {
         guest.mkdirs()
-        val extra = if (skiaVulkan) listOf("debug.hwui.renderer=skiavk") else emptyList()
+        val extra = if (skiaVulkan) {
+            listOf("debug.hwui.renderer=skiavk")
+        } else {
+            // GLES RenderEngine avoids SkiaGL's per-frame EGLImage/VkImageView churn over ANGLE.
+            listOf("debug.renderengine.backend=gles")
+        }
         val hwProps = listOf(
             "ro.vos.vm_id=${vm.id}",
             "ro.vos.hw_socket=vos-hw-${vm.id}",
@@ -90,6 +95,7 @@ object GuestProps {
         val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + hwProps + extra
         File(guest, "vos.prop").writeText(props.joinToString(NL, postfix = NL))
         val remove = rom.remove +
+            LEGACY_NESTBOX_PATHS +
             "/system/product/overlay/VosConnectivityOverlay.apk" +
             (if (vm.root) emptyList() else listOf(SU))
         File(guest, "vos.remove").writeText(remove.joinToString(NL, postfix = NL))
@@ -152,6 +158,29 @@ object GuestProps {
 
     private const val SU = "/system/xbin/su"
     private const val NL = "\n"
+
+    /** Leftovers from pre-rebrand Nestbox overlays that would conflict with VOS HAL manifests/init. */
+    private val LEGACY_NESTBOX_PATHS = listOf(
+        "/vendor/etc/vintf/manifest/nestbox-camera.xml",
+        "/vendor/etc/vintf/manifest/nestbox-gnss.xml",
+        "/vendor/etc/vintf/manifest/nestbox-ril.xml",
+        "/vendor/etc/vintf/manifest/nestbox-sensors.xml",
+        "/vendor/etc/vintf/manifest/nestbox-wifi.xml",
+        "/vendor/etc/init/init.nestbox-hals.rc",
+        "/vendor/bin/nestbox-camera",
+        "/vendor/bin/nestbox-gnss",
+        "/vendor/bin/nestbox-hwd",
+        "/vendor/bin/nestbox-rild",
+        "/vendor/bin/nestbox-sensors",
+        "/vendor/bin/nestbox-supplicant",
+        "/system/framework/nestbox-clip.jar",
+        "/system/product/overlay/NestboxFrameworkOverlay.apk",
+        "/system/product/overlay/NestboxConnectivityOverlay.apk",
+        "/system/product/etc/init/nestbox-adb.rc",
+        "/system/product/etc/init/nestbox-shared.rc",
+        "/system/product/etc/nestbox_adb_keys",
+        "/nestbox_host",
+    )
 
     /** Copies an asset folder into [dst]; files under a bin/ folder get 0755, others 0644. */
     private fun copyAssetTree(assets: android.content.res.AssetManager, path: String, dst: File) {

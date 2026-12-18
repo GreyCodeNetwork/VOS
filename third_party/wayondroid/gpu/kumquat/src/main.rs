@@ -143,8 +143,50 @@ impl log::Log for StderrLog {
 
 static LOGGER: StderrLog = StderrLog;
 
+/// On asymmetric big.LITTLE/dynamIQ SoCs, keep GPU worker threads off slow efficiency cores.
+fn pin_performance_cpus() {
+    let mut freqs: Vec<(usize, u64)> = Vec::new();
+    for cpu in 0..64 {
+        let path = format!("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", cpu);
+        if let Ok(s) = std::fs::read_to_string(&path) {
+            if let Ok(khz) = s.trim().parse::<u64>() {
+                freqs.push((cpu, khz));
+            }
+        }
+    }
+    if freqs.len() < 4 {
+        return;
+    }
+    let min_khz = freqs.iter().map(|&(_, k)| k).min().unwrap_or(0);
+    let max_khz = freqs.iter().map(|&(_, k)| k).max().unwrap_or(0);
+    if max_khz <= min_khz {
+        return;
+    }
+    let fast: Vec<usize> = freqs
+        .iter()
+        .filter(|&&(_, k)| k > min_khz)
+        .map(|&(c, _)| c)
+        .collect();
+    if fast.len() < 3 {
+        return;
+    }
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_ZERO(&mut set);
+        for cpu in fast {
+            libc::CPU_SET(cpu, &mut set);
+        }
+        let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+    }
+}
+
 fn main() {
     let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(log::LevelFilter::Warn));
+    // Match guest RenderThread (-10) / RenderEngine (-8) priority so CFS does not starve the GPU server.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, -10);
+    }
+    pin_performance_cpus();
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 && args.len() != 4 {
         eprintln!("usage: vine_kumquat GPU_SOCKET GRALLOC_SOCKET [AHB_SOCKET]");

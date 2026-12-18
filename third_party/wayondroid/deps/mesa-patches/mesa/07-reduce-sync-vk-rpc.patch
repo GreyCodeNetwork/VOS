@@ -1,0 +1,176 @@
+diff --git a/src/gfxstream/guest/platform/kumquat/VirtGpuKumquatSync.cpp b/src/gfxstream/guest/platform/kumquat/VirtGpuKumquatSync.cpp
+index ee7516c5732..8388d1813dc 100644
+--- a/src/gfxstream/guest/platform/kumquat/VirtGpuKumquatSync.cpp
++++ b/src/gfxstream/guest/platform/kumquat/VirtGpuKumquatSync.cpp
+@@ -5,6 +5,8 @@
+ 
+ #include "VirtGpuKumquatSync.h"
+ 
++#include <cerrno>
++#include <poll.h>
+ #include <unistd.h>
+ 
+ namespace gfxstream {
+@@ -12,23 +14,27 @@ namespace gfxstream {
+ VirtGpuKumquatSyncHelper::VirtGpuKumquatSyncHelper() {}
+ 
+ int VirtGpuKumquatSyncHelper::wait(int syncFd, int timeoutMilliseconds) {
+-    (void)timeoutMilliseconds;
+-    // So far, syncfds are EventFd in the Kumquat layer. This may change
+-    uint64_t count = 1;
+-    ssize_t bytes_read = read(syncFd, &count, sizeof(count));
+-
+-    if (bytes_read < 0) {
+-        return bytes_read;
++    if (syncFd < 0) return -1;
++    // So far, syncfds are EventFd in the Kumquat layer. Wait via poll() so
++    // timeoutMilliseconds == 0 is non-blocking (returns -1 with errno == ETIME)
++    // and positive timeouts block up to the requested deadline without draining
++    // or blocking unconditionally in read().
++    struct pollfd pfd = {
++        .fd = syncFd,
++        .events = POLLIN,
++        .revents = 0,
++    };
++    int ret;
++    do {
++        ret = poll(&pfd, 1, timeoutMilliseconds);
++    } while (ret < 0 && errno == EINTR);
++    if (ret == 0) {
++        errno = ETIME;
++        return -1;
+     }
+-
+-    // A successful read decrements the eventfd's counter to zero.  In
+-    // case the eventfd is waited on again, or a dup is waited on, we
+-    // have to write to the eventfd for the next read.
+-    ssize_t bytes_written = write(syncFd, &count, sizeof(count));
+-    if (bytes_written < 0) {
+-        return bytes_written;
++    if (ret < 0) {
++        return -1;
+     }
+-
+     return 0;
+ }
+ 
+diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
+index 4370e3a34cf..f3ad72ac601 100644
+--- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
++++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
+@@ -5533,12 +5533,71 @@ void ResourceTracker::on_vkGetImageMemoryRequirements(void* context, VkDevice de
+     info.baseRequirements = *pMemoryRequirements;
+ }
+ 
++static VkMemoryDedicatedRequirements* findSingleDedicatedRequirements(
++    const void* infoPNext, VkMemoryRequirements2* pMemoryRequirements, bool* cacheable) {
++    *cacheable = (infoPNext == nullptr);
++    if (!*cacheable || pMemoryRequirements->pNext == nullptr) {
++        return nullptr;
++    }
++    VkBaseOutStructure* next = reinterpret_cast<VkBaseOutStructure*>(pMemoryRequirements->pNext);
++    if (next->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS && next->pNext == nullptr) {
++        return reinterpret_cast<VkMemoryDedicatedRequirements*>(next);
++    }
++    *cacheable = false;
++    return nullptr;
++}
++
++template <typename MapT, typename HandleT, typename FetchFn>
++static void getMemoryRequirements2Cached(
++    std::recursive_mutex& lockRef, MapT& map, HandleT handle, const void* infoPNext,
++    VkMemoryRequirements2* pMemoryRequirements, FetchFn&& fetchFromHost) {
++    bool cacheable = false;
++    VkMemoryDedicatedRequirements* dedicatedReqs =
++        findSingleDedicatedRequirements(infoPNext, pMemoryRequirements, &cacheable);
++
++    if (cacheable) {
++        std::unique_lock<std::recursive_mutex> lock(lockRef);
++        auto it = map.find(handle);
++        if (it != map.end()) {
++            const auto& info = it->second;
++            if (info.baseRequirementsKnown && (!dedicatedReqs || info.dedicatedRequirementsKnown)) {
++                pMemoryRequirements->memoryRequirements = info.baseRequirements;
++                if (dedicatedReqs) {
++                    dedicatedReqs->prefersDedicatedAllocation = info.prefersDedicatedAllocation;
++                    dedicatedReqs->requiresDedicatedAllocation = info.requiresDedicatedAllocation;
++                }
++                return;
++            }
++        }
++    }
++
++    fetchFromHost();
++
++    if (cacheable) {
++        std::lock_guard<std::recursive_mutex> lock(lockRef);
++        auto it = map.find(handle);
++        if (it != map.end()) {
++            auto& info = it->second;
++            info.baseRequirementsKnown = true;
++            info.baseRequirements = pMemoryRequirements->memoryRequirements;
++            if (dedicatedReqs) {
++                info.dedicatedRequirementsKnown = true;
++                info.prefersDedicatedAllocation = dedicatedReqs->prefersDedicatedAllocation;
++                info.requiresDedicatedAllocation = dedicatedReqs->requiresDedicatedAllocation;
++            }
++        }
++    }
++}
++
+ void ResourceTracker::on_vkGetImageMemoryRequirements2(void* context, VkDevice device,
+                                                        const VkImageMemoryRequirementsInfo2* pInfo,
+                                                        VkMemoryRequirements2* pMemoryRequirements) {
+-    VkEncoder* enc = (VkEncoder*)context;
+-    enc->vkGetImageMemoryRequirements2(device, pInfo, pMemoryRequirements, true /* do lock */);
+-    transformImageMemoryRequirements2ForGuest(pInfo->image, pMemoryRequirements);
++    getMemoryRequirements2Cached(
++        mLock, info_VkImage, pInfo->image, pInfo->pNext, pMemoryRequirements, [&]() {
++            VkEncoder* enc = (VkEncoder*)context;
++            enc->vkGetImageMemoryRequirements2(device, pInfo, pMemoryRequirements, true /* do lock */);
++            transformImageMemoryRequirements2ForGuest(pInfo->image, pMemoryRequirements);
++        });
+ }
+ 
+ VkResult ResourceTracker::on_vkGetImageDrmFormatModifierPropertiesEXT(
+@@ -5774,9 +5833,13 @@ void ResourceTracker::on_vkGetBufferMemoryRequirements(void* context, VkDevice d
+ void ResourceTracker::on_vkGetBufferMemoryRequirements2(
+     void* context, VkDevice device, const VkBufferMemoryRequirementsInfo2* pInfo,
+     VkMemoryRequirements2* pMemoryRequirements) {
+-    VkEncoder* enc = (VkEncoder*)context;
+-    enc->vkGetBufferMemoryRequirements2(device, pInfo, pMemoryRequirements, true /* do lock */);
+-    transformBufferMemoryRequirements2ForGuest(pInfo->buffer, pMemoryRequirements);
++    getMemoryRequirements2Cached(
++        mLock, info_VkBuffer, pInfo->buffer, pInfo->pNext, pMemoryRequirements, [&]() {
++            VkEncoder* enc = (VkEncoder*)context;
++            enc->vkGetBufferMemoryRequirements2(device, pInfo, pMemoryRequirements,
++                                                true /* do lock */);
++            transformBufferMemoryRequirements2ForGuest(pInfo->buffer, pMemoryRequirements);
++        });
+ }
+ 
+ VkResult ResourceTracker::on_vkCreateSemaphore(void* context, VkResult input_result,
+diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
+index faa55a481f3..bb41c699a56 100644
+--- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
++++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
+@@ -762,6 +762,9 @@ class ResourceTracker {
+         VkDeviceSize currentBackingSize = 0;
+         bool baseRequirementsKnown = false;
+         VkMemoryRequirements baseRequirements;
++        bool dedicatedRequirementsKnown = false;
++        bool prefersDedicatedAllocation = false;
++        bool requiresDedicatedAllocation = false;
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+         bool hasExternalFormat = false;
+         unsigned externalFourccFormat = 0;
+@@ -783,6 +786,9 @@ class ResourceTracker {
+         VkDeviceSize currentBackingSize = 0;
+         bool baseRequirementsKnown = false;
+         VkMemoryRequirements baseRequirements;
++        bool dedicatedRequirementsKnown = false;
++        bool prefersDedicatedAllocation = false;
++        bool requiresDedicatedAllocation = false;
+ #ifdef VK_USE_PLATFORM_FUCHSIA
+         bool isSysmemBackedMemory = false;
+ #endif

@@ -189,6 +189,8 @@ std::string waydroid_prop(int dpi, bool gpu) {
            // with SurfaceFlinger's 2 framebuffers the guest draws into the
            // frame on screen (tearing). 4 give it 2 frames to land.
            "ro.surface_flinger.max_frame_buffer_acquired_buffers=4\n"
+           // Give SurfaceFlinger 9.1ms instead of 5.1ms within an 11.1ms 90Hz vsync window.
+           "ro.surface_flinger.vsync_sf_event_phase_offset_ns=2000000\n"
            "ro.opengles.version=196610\n"
            "ro.sf.lcd_density=" + std::to_string(dpi) + "\n"
            "waydroid.background_start=false\n"

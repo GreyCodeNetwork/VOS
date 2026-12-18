@@ -13,7 +13,8 @@ namespace vine::wl {
 // client's 1x1 calibration buffer) are dropped.
 class VineFbSink : public FrameSink {
 public:
-    bool open(const std::string& path) { return writer_.open(path.c_str()); }
+    ~VineFbSink() override;
+    bool open(const std::string& path);
     uint32_t width() const override { return writer_.width(); }
     uint32_t height() const override { return writer_.height(); }
     void frame(const uint8_t* pixels, uint32_t w, uint32_t h, uint32_t stride, uint32_t shm_format) override;
@@ -22,10 +23,13 @@ public:
     bool gpu_shown_after(uint32_t seq) const override {
         return writer_.is_open() && (int32_t)(writer_.host_shown_seq() - seq) > 0;
     }
+    int notify_fd() const override { return inotify_fd_; }
+    void drain_notify() override;
 
 private:
     vinefb::Writer writer_;
     std::vector<uint8_t> scratch_;
+    int inotify_fd_ = -1;
 };
 
 // Creates (or replaces) a vinefb file for a w x h RGBA display, with room

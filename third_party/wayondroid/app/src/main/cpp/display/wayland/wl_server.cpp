@@ -38,7 +38,7 @@ constexpr size_t kMaxMessage = 4096;
 constexpr size_t kMaxFds = 28;
 // A replaced GPU buffer goes back after this long even if the host never
 // said it moved on (no display attached)
-constexpr uint32_t kHoldMaxMs = 100;
+constexpr uint32_t kHoldMaxMs = 50;
 constexpr int kHoldPollMs = 2;
 
 uint32_t now_ms() {
@@ -986,22 +986,37 @@ bool Server::run() {
     for (;;) {
         bool holding = false;
         const uint32_t now = now_ms();
-        for (auto& c : clients_) holding |= c->release_held(now);
+        for (size_t k = 0; k < clients_.size();) {
+            Client* c = clients_[k].get();
+            holding |= c->release_held(now);
+            if (c->wants_write() && !c->flush()) {
+                clients_.erase(clients_.begin() + (ptrdiff_t)k);
+                log("wayland client gone");
+            } else {
+                ++k;
+            }
+        }
         std::vector<pollfd> pfds;
         pfds.push_back({wake_[0], POLLIN, 0});
         pfds.push_back({listen_fd_, POLLIN, 0});
         pfds.push_back({input_fd_, POLLIN, 0});
+        const int sink_notify = sink_ ? sink_->notify_fd() : -1;
+        const size_t notify_idx = pfds.size();
+        if (sink_notify >= 0) pfds.push_back({sink_notify, POLLIN, 0});
         for (auto& in : inputs_) pfds.push_back({in.fd, POLLIN, 0});
+        const size_t first_input = (sink_notify >= 0) ? (notify_idx + 1) : 3;
         const size_t first_client = pfds.size();
         for (auto& c : clients_) pfds.push_back({c->fd(), (short)(POLLIN | (c->wants_write() ? POLLOUT : 0)), 0});
-        if (poll(pfds.data(), pfds.size(), holding ? kHoldPollMs : -1) < 0) {
+        const int timeout_ms = holding ? (sink_notify >= 0 ? (int)kHoldMaxMs : kHoldPollMs) : -1;
+        if (poll(pfds.data(), pfds.size(), timeout_ms) < 0) {
             if (errno == EINTR) continue;
             return false;
         }
         if (pfds[0].revents) return true;
+        if (sink_notify >= 0 && (pfds[notify_idx].revents & POLLIN)) sink_->drain_notify();
         if (pfds[1].revents & POLLIN) accept_client();
         if (pfds[2].revents & POLLIN) accept_input();
-        for (size_t i = 3, k = 0; i < first_client; ++i) {
+        for (size_t i = first_input, k = 0; i < first_client; ++i) {
             if ((pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) && !read_input(inputs_[k])) {
                 close(inputs_[k].fd);
                 inputs_.erase(inputs_.begin() + (ptrdiff_t)k);

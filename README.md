@@ -10,17 +10,17 @@
 [![Downloads](https://img.shields.io/github/downloads/GreyCodeNetwork/VOS/total?color=4C8DFF)](https://github.com/GreyCodeNetwork/VOS/releases)
 [![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white)](#-device-compatibility)
 [![Guest](https://img.shields.io/badge/guest-LineageOS%2020%20%C2%B7%20Android%2013-1f2f4d)](#-engine)
+[![Tested](https://img.shields.io/badge/tested-OnePlus%2012R%20%C2%B7%20ColorOS%2017-2ea043)](#-device-compatibility)
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/GreyCodeNetwork/VOS?style=flat&logo=github&color=ffb300)](https://github.com/GreyCodeNetwork/VOS/stargazers)
 
 </div>
 
-VOS runs full virtual Android machines inside a normal app, in the style of VMOS. It boots
-**LineageOS 20 (Android 13) with Google apps** on the phone's own GPU, and is tuned to survive Xiaomi's HyperOS, which closes background apps aggressively.
+VOS runs full virtual Android machines inside a normal app, in the style of VMOS — **no root on the phone, no PC required**. It boots **LineageOS 20 (Android 13) with Google apps** on your phone's own Vulkan GPU through a rootless userspace container (`tawcroot` + `binderd` + `gfxstream`), custom NDK hardware HALs, and OEM background-survival tuning for **ColorOS** and **HyperOS**.
 
-> [!WARNING]
-> **Early alpha.** Tested on one phone so far (Redmi Note 14 Pro+, HyperOS 3). Expect bugs, and
-> do not keep anything important only inside a machine yet.
+> [!NOTE]
+> **Tested on OnePlus 12R (CPH2585 · ColorOS 17 · Android 17 · Snapdragon 8 Gen 2 · Adreno 740 · 16 GB RAM)** and **Redmi Note 14 Pro+ (HyperOS 3 · Android 16 · Snapdragon 7s Gen 3 · Adreno 810)**.
+> Still in active alpha — do not keep irreplaceable data solely inside a virtual machine yet.
 
 ## 📑 Contents
 
@@ -31,232 +31,305 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
 - [Download and install](#-download-and-install)
 - [First-time setup](#-first-time-setup)
 - [Using VOS](#-using-vos)
-- [Build from source](#-build-from-source)
+- [How VOS was built (Architecture & Build Guide)](#-how-vos-was-built-architecture--build-guide)
 - [FAQ and troubleshooting](#-faq-and-troubleshooting)
 - [Roadmap](#-roadmap)
-- [Credits and license](#-credits-and-license)
+- [Credits and acknowledgments](#-credits-and-acknowledgments)
 
 ## ✨ Features
 
-- **No root needed** — machines run as normal app processes on the phone's own kernel
-- **Android 13 with Google Play** (an Android 12 engine is in progress, see the roadmap)
-- **GPU acceleration** through gfxstream on the phone's Vulkan driver (Adreno tested)
-- **Full-screen machines, VMOS-style** — no controls on top; tap with **three fingers** to minimize
-- **Machine cards** keep the last screen with **Enter** and **Power off**
-- **Several machines at once**, each in its own process with a Stop notification
-- **Survives HyperOS** — kill detection with **Resume**, plus a guided Xiaomi setup
-- **Lifts Android's 32-process limit by itself** through in-app Wireless debugging pairing, no PC
-- **Low memory mode** — Android Go settings, smaller app heaps and fewer cached apps
-- **Presets** instead of sliders: Battery (pauses when minimized), Balanced, Performance
-- **Boot logs saved automatically** to `/sdcard/VOS/logs` when a machine fails to start
-- **Download or import** systems, and delete machines to free their storage
-- **Root inside the machine** (the phone stays unrooted): `su` for apps and shells
-- **Transfer** — copy installed phone apps (split APKs too) or any APK into a machine, and a
-  shared folder: phone `/sdcard/VOS` ↔ guest `/sdcard/Host`
-- **Spoof** — region (time zone, language, carrier), device model, and location (Android 12+)
+- **No root needed** — machines run as isolated app processes (`:vm1`…`:vm4`) on the phone's own kernel via `tawcroot` seccomp syscall trapping
+- **Android 13 with Google Play** — LineageOS 20 (`arm64_only`) with Play Services, Play Store, and custom `.vrom` support
+- **Hardware-accelerated GPU (`gfxstream` + Vulkan)** — runs guest GLES/Vulkan on the phone's Vulkan driver, with VOS's `libvine_vk_shim.so` AHB-import & `vkQueueSubmit2` compatibility wrapper for Adreno drivers (including Adreno 740 on ColorOS 17 and Adreno 630), cross-process ASG futex wakeups, and performance-core CPU pinning
+- **Full-screen machines + Floating Hover Sidebar** — VMOS-style full-screen view (three-finger tap to minimize) plus an optional sleek edge sidebar (`HoverService`) for live system stats, quick ADB APK installs, and shared-folder transfers while a guest runs
+- **Host hardware bridge & 6 custom guest HAL daemons** (`vos-hw-<vmId>`):
+  - **SIM & RIL (`vos-rild`)** — simulated SIM profiles (carrier, MCC/MNC, phone number, ICCID/IMSI/IMEI, 5G/LTE/3G) or host SIM metadata sharing
+  - **Camera (`vos-camera`)** — host back/front `Camera2` passthrough, local video/`MediaCodec` streaming, or SMPTE test pattern
+  - **Wi-Fi & Networking (`vos-supplicant` + `tawcroot` `netemu`)** — host Wi-Fi scan/connection mirroring, simulated APs, virtual Ethernet (`eth0`), or mobile-data fallback
+  - **GNSS / GPS (`vos-gnss`)** — host GPS passthrough or OpenStreetMap + Nominatim map-picker location spoofing with synthesized NMEA
+  - **Sensors (`vos-sensors`)** — host accelerometer/gyroscope/magnetometer passthrough or simulated IMU
+  - **Bidirectional Clipboard (`vos-clip.jar`)** and **Audio (`vine_pulse` → AAudio)**
+- **OEM background survival (ColorOS & HyperOS)** — OEM-aware first-run setup (`ColorOS setup` / `Xiaomi setup`), kill detection via heartbeat files with **Resume**, and built-in **Wireless debugging ADB pairing** (`libadb-android`) to lift Android's 32-process child limit without a PC
+- **Resource presets, custom CPU/RAM caps & thermal guard** — Battery (2 cores, 2 GB, 30 fps), Balanced (4 cores, 3 GB, 60 fps), Performance (6 cores, 4 GB, 90 fps), custom per-machine CPU/RAM overrides, Low memory mode, live PSS RAM & temperature readout, and thermal throttling (`42°C`)
+- **Guest Root (`su`) & LSPosed switches** — guest-only set-uid `su` (`libnbsu.so`) inside the rootless runtime while the host stays unrooted
+- **App & File Transfer + Built-in Guest ADB** — copy installed phone apps (including split APKs) or local APKs into a guest, and live-share phone `/sdcard/VOS` ↔ guest `/sdcard/Host`
+- **Automatic boot diagnostics** — saves guest logcat, crash reports, kernel log, and engine logs to `/sdcard/VOS/logs` on boot failure
 
 ## 📸 Screenshots
 
+### Tested on OnePlus 12R · ColorOS 17 (Android 17 · Snapdragon 8 Gen 2 · Adreno 740)
+
 <p align="center">
-  <img src="docs/screenshots/home.png" width="23%" alt="Machines" />
-  <img src="docs/screenshots/new-machine.png" width="23%" alt="New machine" />
-  <img src="docs/screenshots/machine.png" width="23%" alt="Minimized machine with Enter and Power off" />
-  <img src="docs/screenshots/setup.png" width="23%" alt="Xiaomi setup" />
+  <img src="docs/screenshots/oneplus-home.png" width="30%" alt="VOS Machines screen on OnePlus 12R ColorOS 17" />
+  <img src="docs/screenshots/oneplus-detail.png" width="30%" alt="VOS Machine detail screen on OnePlus 12R ColorOS 17" />
+  <img src="docs/screenshots/oneplus-guest.png" width="30%" alt="Android 13 LineageOS 20 guest with Google Play running inside VOS on OnePlus 12R" />
 </p>
+
+<p align="center"><sub>Real device screenshots on OnePlus 12R (ColorOS 17, 16 GB RAM): Machines dashboard · Machine controls &amp; 90 fps Performance profile · Running Android 13 + GApps guest</sub></p>
+
+<details>
+<summary>Additional UI screens (Wizard · Setup · Boot console · Settings)</summary>
+
 <p align="center">
+  <img src="docs/screenshots/new-machine.png" width="23%" alt="New machine wizard" />
+  <img src="docs/screenshots/setup.png" width="23%" alt="First-time phone setup" />
   <img src="docs/screenshots/boot.png" width="23%" alt="Boot console" />
   <img src="docs/screenshots/settings.png" width="23%" alt="Settings" />
 </p>
 
-<p align="center"><sub>Machines · New machine · Minimized machine · Xiaomi setup · Boot console · Settings (UI shown on an emulator)</sub></p>
+</details>
 
 ## 🧩 Engine
 
 | | |
 |---|---|
-| Engine | [Wayondroid](https://github.com/yoro1836/wayondroid): tawcroot rootless runtime, userspace binder, gfxstream GPU |
-| Guest | LineageOS 20 · Android 13 (+ Google apps), or your own Wayondroid `.vrom` |
-| Download | 1.2 GB |
+| Container runtime | [Wayondroid](https://github.com/yoro1836/wayondroid) (`tawcroot` seccomp runtime + `binderd` userspace binder + `vine_wl` + `vine_pulse`) |
+| GPU stack | `gfxstream` + `Mesa` (`vulkan.gfxstream.so`) + `rutabaga_gfx` (`vine_kumquat`) + VOS `libvine_vk_shim.so` |
+| Guest OS | LineageOS 20 · Android 13 (`arm64_only`, with Google apps) or custom repacked `.vrom` |
+| Guest HAL layer | 6 NDK daemons (`vos-hwd`, `vos-rild`, `vos-gnss`, `vos-sensors`, `vos-camera`, `vos-supplicant`), `vos-clip.jar`, `VosFrameworkOverlay.apk` |
+| Download size | ~1.2 GB |
 | Storage per machine | ~6 GB |
-| Machines at once | several |
+| Concurrent machines | Multiple (`:vm1`…`:vm4` foreground service processes) |
 
 ## 📱 Device compatibility
 
 | Phone | Status |
 |---|---|
-| Redmi Note 14 Pro+ · Snapdragon 7s Gen 3 · Adreno 810 · HyperOS 3 (Android 16) | ✅ Android 13 boots and runs |
-| Other Snapdragon (Adreno) phones | ❔ untested, expected to work |
-| MediaTek / Exynos (Mali) phones | ❔ untested; GPU path not tried |
-| x86_64 emulators | 🧪 demo engine only (UI testing) |
+| **OnePlus 12R (`CPH2585`) · Snapdragon 8 Gen 2 · Adreno 740 · 16 GB · ColorOS 17 (Android 17)** | ✅ **Tested** — Android 13 + GApps boots and runs (up to 90 fps, GPU accelerated, Wi-Fi/SIM/GNSS/Camera/Clipboard/ADB) |
+| **Redmi Note 14 Pro+ · Snapdragon 7s Gen 3 · Adreno 810 · HyperOS 3 (Android 16)** | ✅ **Tested** — Android 13 + GApps boots and runs |
+| Other Snapdragon (Adreno) arm64 phones (ColorOS / OxygenOS / HyperOS / AOSP) | ❔ Expected to work (Adreno AHB shim included for Adreno 630/740/810 class drivers) |
+| MediaTek / Exynos (Mali) arm64 phones | ❔ Untested; GPU acceleration path not verified on Mali |
+| x86_64 emulators | 🧪 Demo engine only (UI testing) |
 
-**Minimum:** arm64 phone, Android 10, 6 GB RAM, 8 GB free storage.
-**Recommended:** 12 GB RAM, Adreno GPU, Wi-Fi for the one-time setup.
+**Minimum:** `arm64-v8a` phone, Android 10 (API 29+), 6 GB RAM, 8 GB free storage.
+**Recommended:** 12–16 GB RAM, Adreno GPU, Wi-Fi for the one-time Wireless debugging setup.
 
 > [!NOTE]
-> Android 4.4 and other 32-bit systems cannot run: recent phones like the Snapdragon 7s Gen 3
-> have no 32-bit CPU mode.
+> 32-bit-only guest systems (such as Android 4.4) cannot run: modern SoCs like Snapdragon 8 Gen 2 / 7s Gen 3 and `waydroid_arm64_only` guests are 64-bit only.
 
 ## ⬇️ Download and install
 
-1. Download `VOS-<version>-debug.apk` from [Releases](https://github.com/GreyCodeNetwork/VOS/releases).
-2. Open it on the phone and allow installing from your browser or file manager.
-   On HyperOS, accept the security scan prompt.
-3. Open VOS and follow the Xiaomi setup below.
-
-The app id is `io.greycode.vos`. Debug builds are signed with a debug key, so updates install over each other.
+1. Download `VOS-<version>-debug.apk` (or `app-debug.apk` from CI artifacts/releases) from [Releases](https://github.com/GreyCodeNetwork/VOS/releases).
+2. Install the APK on your phone (allow installing from your browser or file manager).
+3. Open VOS (`io.greycode.vos`) and complete the first-time setup checklist.
 
 ## 🛠 First-time setup
 
-The **Xiaomi setup** screen opens on first launch. Tap **Fix** on each row:
+VOS detects your phone's OS (`ColorOS` on OnePlus/OPPO/realme, `Xiaomi` on HyperOS/MIUI, or generic Android) and opens the matching setup screen on first launch:
 
-| Row | What to do |
-|---|---|
-| Autostart | Turn it on in the screen that opens |
-| Battery: No restrictions | Choose *No restrictions* |
-| Lock in Recents | Open Recents, long-press the VOS card, tap the lock |
-| Floating windows | Allow *Display pop-up windows* |
-| Background process limit | See below |
+| Check | ColorOS (OnePlus / OPPO / realme) | HyperOS / MIUI (Xiaomi / Redmi / POCO) |
+|---|---|---|
+| **Auto-launch / Autostart** | App info › Battery usage › Allow auto-launch | Security › Permissions › Autostart |
+| **Battery** | Allow background activity & disable optimization | App info › Battery saver › No restrictions |
+| **Lock in Recents** | Open Recents › `⋮` › Lock | Long-press VOS card in Recents › Lock |
+| **Floating windows** | Settings › Apps › Display over other apps | Other permissions › Display pop-up windows |
+| **Background process limit** | Developer options › Wireless debugging | Developer options › Wireless debugging |
 
-**Background process limit.** Android stops apps that run more than 32 processes, and a guest runs
-60 or more. VOS turns the limit off through Wireless debugging on the phone itself:
+**Lifting Android's 32-process limit (no PC required):**
+Android kills apps whose child processes exceed 32 (`max_phantom_processes`), while a guest Android runs 60+ processes. VOS disables this limit via local Wireless debugging:
 
-1. Connect to Wi-Fi and tap **Open Wireless debugging**.
-2. Turn Wireless debugging on and tap **Pair device with pairing code**.
-3. Type the 6-digit code into the **VOS notification**.
-
-> [!TIP]
-> If HyperOS refuses the change, turn on **USB debugging (Security settings)** in Developer options
-> and pair again.
-
-Allow notifications and storage when asked; storage is only used for boot logs.
+1. Connect to Wi-Fi and tap **Fix** on **Background process limit**.
+2. Enable **Wireless debugging** in Developer options and tap **Pair device with pairing code**.
+3. Enter the 6-digit pairing code into the **VOS notification** (on HyperOS, also enable *USB debugging (Security settings)* if prompted).
 
 ## 🚀 Using VOS
 
-- **New machine** → system → preset and resolution → features → **Create and start**.
-- The first start downloads and unpacks the system. To skip the download, copy the `.vrom` to the
-  phone's **Download** or **VOS/roms** folder first; VOS finds it by size and checksum.
-  The first Android 13 boot takes several minutes while it compiles apps; later boots are much faster.
-- **Inside a machine:** the phone's back gesture goes to the guest. **Tap with three fingers** (or
-  press Home) to minimize.
-- **Machine card:** last screen, live RAM and temperature, **Enter**, **Power off**, and below that
-  system switches, performance and maintenance (including **Delete machine**).
+- **Create a machine:** Tap **+ New machine** → pick **Android 13 + Google** (or **Import ROM** for a custom `.vrom`) → choose a preset & resolution → **Create and start**. Placing a `.vrom` in `/sdcard/Download` or `/sdcard/VOS/roms` skips downloading; VOS matches it by size and SHA-256.
+- **Navigation inside a machine:** Phone Back goes to the guest. **Tap with three fingers** (or press Home) to minimize to the machine card.
+- **Floating Hover Sidebar:** Enable **Floating hover button** in Settings to get a collapsible edge tab over running guests with quick stats, APK copy/install, and shared file actions.
+- **Transfer & Shared Storage:** Open **Machine card › Transfer** to copy installed host apps (including split APKs) or install any `.apk`, or exchange files via phone `/sdcard/VOS` ↔ guest `/sdcard/Host`.
+- **Spoof & Hardware:** Open **Machine card › Spoof** to configure region (carrier, MCC/MNC, timezone, locale), device model (`ro.product.*`), and GPS coordinates via the interactive OpenStreetMap picker, or configure SIM / Camera / Wi-Fi / GNSS / Sensors modes.
+- **Guest Root (`su`):** Toggle **Root** on the machine card and restart the machine to enable `/system/xbin/su` inside the container only.
 
-**Transfer** (machine card › Transfer, machine running):
-- **Apps:** **Copy** installs a phone app in the machine; **Install APK from storage** takes any APK.
-- **Files:** put files in the phone's `/sdcard/VOS`; the guest sees them in `/sdcard/Host`.
-  The folder is shared live.
+---
 
-**Root:** turn on **Root** on the machine card, then restart the machine. Apps get root with
-`su`, inside the machine only (VOS's own `su`, set-uid inside the rootless runtime).
+## 🏗 How VOS was built (Architecture & Build Guide)
 
-**Spoof** (machine card › Spoof › Apply to machine): region and location apply right away on a
-running machine; the device model and the language apply from its next start. Location needs
-Android 12 or later in the guest.
+VOS is a multi-layer system combining a **Jetpack Compose Android host app**, a **freestanding C/Assembly seccomp container runtime (`tawcroot`)**, a **C++/Rust Vulkan-over-virtgpu graphics stack (`gfxstream` + `Mesa` + `kumquat`)**, and **custom NDK Android guest HAL daemons** compiled against the Android NDK and packaged into the APK and `.vrom` images.
 
-**Using less memory:** choose the **Balanced** preset and **720×1600**, and keep **Low memory mode**
-on (Settings › Engine; applies from the machine's second start). The RAM shown is real memory use (PSS).
+### System Architecture
 
-## 🏗 Build from source
+```text
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ VOS Android App (io.greycode.vos · Kotlin + Jetpack Compose · minSdk 29)    │
+│  ├─ UI & State        : Home / Wizard / Detail / Run / Spoof / Transfer     │
+│  ├─ HoverService      : Collapsible edge overlay sidebar over running VMs   │
+│  ├─ VosAdb / Pairing  : libadb-android + Conscrypt (Wireless debugging)     │
+│  └─ VmService (:vm1…) : Isolated foreground service process per VM          │
+│       ├─ ModernEngine : Lifecycle, .vrom unpack, per-boot vos.* overlay     │
+│       ├─ HwBridgeServer (abstract AF_UNIX socket \0vos-hw-<vmId>)           │
+│       │    └─ SimBridge · CameraBridge · WifiBridge · GnssBridge · Sensors  │
+│       └─ libvine_runtime.so (JNI display SurfaceView + input bridge)        │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ Native Host Engine & GPU Stack (app/src/main/jniLibs/arm64-v8a/)            │
+│  ├─ libvine_helper.so  : Rootless orchestrator + VOS overlay & shim loader  │
+│  ├─ libtawcroot.so     : Freestanding seccomp systrap chroot + netemu       │
+│  ├─ libbinderd.so      : Userspace binder/hwbinder/vndbinder daemon         │
+│  ├─ libvine_wl.so      : Wayland compositor -> vinefb (futex + inotify)     │
+│  ├─ libvine_pulse.so   : PulseAudio server -> AAudio                        │
+│  ├─ libvine_kumquat.so : Rust rutabaga_gfx virtgpu/gralloc server           │
+│  ├─ libgfxstream_backend.so : Host Vulkan decoder (ASG shared-futex ring)   │
+│  └─ libvine_vk_shim.so : Vulkan AHB-import & vkQueueSubmit2 Adreno shim     │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ Guest Container (LineageOS 20 · Android 13 · arm64_only)                    │
+│  ├─ init / SurfaceFlinger (GLES RenderEngine) / zygote64 / system_server    │
+│  ├─ libvine_vk_gfxstream.so : Mesa gfxstream Vulkan ICD inside guest        │
+│  ├─ libnbsu.so              : Guest-only set-uid su & nb-runas              │
+│  └─ VOS Guest Overlay (app/src/main/assets/guest/common/)                   │
+│       ├─ vos-hwd · vos-rild · vos-gnss · vos-sensors · vos-camera · vos-supplicant
+│       ├─ vos-clip.jar (guest clipboard daemon)                              │
+│       └─ VosFrameworkOverlay.apk (static RRO for telephony/SIM flags)       │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
 
-### Requirements
+### How Each Layer Is Built
 
-- JDK 17
-- Android SDK: platform 35, build-tools 35.0.0
-- Android NDK **28.2.13676358** (r28c) and CMake 3.22.1 (SDK packages)
-- Python 3 and Bash (Git Bash on Windows)
+#### 1. Rootless Runtime (`libtawcroot.so`) — `scripts/build_tawcroot.sh`
+- Built from `third_party/wayondroid/tawcroot/` as a **freestanding static executable with no libc and no `PT_INTERP`** (`-ffreestanding -static -nostdlib -nostartfiles -Wl,--image-base=0x2000000000`), compiled with NDK Clang (`aarch64-linux-android29`).
+- Before compiling, `scripts/patch_tawcroot.py` applies VOS's patches:
+  1. **HyperOS `/proc/self/fd` dead-FD filter (`syscalls_fd.c`)**: filters out unreachable fd entries (such as HyperOS 3's phantom fd 4) that otherwise cause guest Zygote to abort with `Unable to stat 4`.
+  2. **Binder fastpath & direct syscall bypasses (`binder.c`, `fastpath.c`)**: lowers `FP_MIN_TRAPS` from 64 to 8 and enables fast-path handling for `ioctl`, `sendto`, and `sendmsg`, plus `tawcroot_binder_ioctl_fast` avoiding redundant `ucontext_t` mask copies.
+- `netemu` (`tawcroot/src/netemu.c`) provides virtual `lo`, `eth0`, and `wlan0` interfaces and reads live host Wi-Fi state synced by `WifiBridge`.
 
-### Steps
+#### 2. Rootless Helper, Display, Audio & Shims — `scripts/build_helper.sh`
+- Applies `scripts/patch_helper.py` to `third_party/wayondroid/app/src/main/cpp/rootless/`:
+  - **`rootless_prep.cpp`**: runs `nb_apply_overlay()` on every boot to process `vos.remove` (strip bloat / disable `su` / clean legacy paths), inject `vos.prop` into `/system/product/etc/build.prop`, copy `vos.files/` with exact permissions (including `04755` for `su`), and generate `vos-shared.rc` to bind `/sdcard/VOS` into `/sdcard/Host`.
+  - **`rootless_instance.cpp`**: mounts `vos.shared` into `/vos_host` and sets `ANDROID_EMU_VK_LOADER_PATH` to `libvine_vk_shim.so` when launching `libvine_kumquat.so`.
+- Builds CMake targets `vine_helper`, `vine_gralloc`, `vine_pulse`, `vine_runtime`, and `vine_wl` (`RelWithDebInfo`, `c++_static`, Android API 26) with VOS's low-latency display upgrades:
+  - **Shared-futex framebuffer sync**: `VineFbWriter` (`vinefb_writer.h`) wakes `VineFbReader::wait_for_frame()` (`vinefb_reader.cpp`) via `SYS_futex` instead of fixed polling loops.
+  - **Inotify buffer release & CPU pinning**: `vine_wl` uses an `inotify` fd (`VineFbSink`) to release GPU buffers as soon as the host advances and pins itself + `vine_kumquat` to big/performance CPU cores at priority `-10`.
+- Compiles two VOS-authored C binaries/libraries:
+  - **`libnbsu.so` (`scripts/nbsu.c`)**: guest-side `su` / `nb-runas` binary.
+  - **`libvine_vk_shim.so` (`scripts/vk_ahb_shim.c`)**: intercepts `libvulkan.so` for `libvine_kumquat.so`. On Adreno drivers (such as Adreno 740 on ColorOS 17 and Adreno 630) where `vkAllocateMemory` with `VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID` fails or crashes for formats like `VK_FORMAT_R8_UNORM` / `BGRA_8888`, it allocates via `AHardwareBuffer_allocate()` and imports via `VkImportAndroidHardwareBufferInfoANDROID` (or strips export flags for non-AHB formats), and translates `vkQueueSubmit2` / `KHR` calls to `vkQueueSubmit` when absent.
+
+#### 3. Vulkan GPU Stack (`gfxstream` + `Mesa` + `rutabaga_gfx`) — `third_party/wayondroid/scripts/gpu/build-gpu.sh`
+- Prebuilt `.so` libraries are checked into `app/src/main/jniLibs/arm64-v8a/` so normal app builds work out of the box, and can be rebuilt from `third_party/wayondroid/deps/` (pinned commits in `deps/deps.list`):
+  - **`libgfxstream_backend.so`**: Google `gfxstream` compiled via Meson + NDK Clang (API 28) with patches `01`–`05` (including VOS's `04-asg-futex-and-ring-tuning.patch` & `05-asg-futex-fastpath.patch` for 2 MB ASG write buffers and cross-process shared futex wakeups).
+  - **`libvine_vk_gfxstream.so`**: Mesa `vulkan.gfxstream.so` ICD + Cargo static `virtgpu_kumquat_ffi` compiled for `aarch64-linux-android33` with patches `01`–`08` (including `06-asg-futex-backoff.patch`, `07-reduce-sync-vk-rpc.patch` to cache `vkGet*MemoryRequirements2` and poll sync fds non-blockingly, and `08-disable-noop-mesa-trace-scope.patch`).
+  - **`libvine_kumquat.so`**: Rust `rutabaga_gfx` Kumquat server built with Cargo (`--cfg gfxstream_unstable`, `-Wl,-z,max-page-size=16384`, patches `01`–`07`), pinned to performance cores at nice `-10`.
+
+#### 4. Guest Hardware HAL Daemons, Clipboard & RRO — `custom-rom/build_hals.sh`
+- Compiles **6 standalone `aarch64-linux-android33` C++17 NDK daemons** (with `16 KB` page-size alignment `-Wl,-z,max-page-size=16384`) speaking the 20-byte `NBHW` binary protocol (`custom-rom/protocol/vos_hw_proto.h`) over abstract Unix socket `\0vos-hw-<vmId>`:
+  - `vos-hwd` (`nb_hw_agent.cpp`) — properties & system bridge
+  - `vos-rild` (`ril/vos_rild_legacy.cpp`) — telephony / SIM RIL bridge
+  - `vos-gnss` (`gnss/vos_gnss_ndk.cpp`) — `IGnss` binder NDK HAL (non-mock fixes + NMEA)
+  - `vos-sensors` (`sensors/vos_sensors_ndk.cpp`) — `ISensors` binder NDK HAL
+  - `vos-camera` (`camera/vos_camera_ndk.cpp`) — `ICameraProvider` binder NDK HAL
+  - `vos-supplicant` (`wifi/vos_supplicant_ndk.cpp`) — Wi-Fi / supplicant bridge
+- Compiles **`vos-clip.jar`** (`custom-rom/hals/clip/VosClip.java`) with `javac --release 11` + `d8 --min-api 33` for guest clipboard synchronization.
+- Builds **`VosFrameworkOverlay.apk`** (`custom-rom/overlay/rro/`) with `aapt2` + `zipalign` + `apksigner` (enabling `config_num_physical_slots=1`, `config_voice_capable=true`, `config_sms_capable=true`).
+- Stages all outputs plus VINTF manifests, init `.rc` files, `apns-conf.xml`, and `media_profiles.xml` into `app/src/main/assets/guest/common/`.
+
+#### 5. Custom `.vrom` Packaging & Full LineageOS 20 ROM — `custom-rom/`
+- **Fast offline `.vrom` repack (`custom-rom/repack_vrom.py`)**: injects the VOS guest HALs, `vos-clip.jar`, RRO overlay, and config into an existing `.vrom` or Waydroid OTA image using `e2fsck`, `resize2fs`, and `debugfs` (no full AOSP checkout needed). See [docs/CUSTOM_ROM.md](docs/CUSTOM_ROM.md).
+- **Full LineageOS 20 ROM build (`custom-rom/lineage20/build_rom.sh`)**: builds `lineage_vos_arm64-userdebug` (`core_64_bit_only.mk`) from LineageOS 20 + Waydroid device/vendor/hardware trees (`local_manifests/vos.xml`) on a 32 GB RAM / 300+ GB disk Linux host.
+
+---
+
+### Build from Source (Step-by-Step)
+
+#### Requirements
+- **JDK 17**
+- **Android SDK** (`platforms;android-35`, `platforms;android-33`, `build-tools;35.0.0`)
+- **Android NDK `28.2.13676358`** (r28c) & **CMake `3.22.1`**
+- **Python 3** and **Bash** (Git Bash on Windows)
+- *(Optional, only if rebuilding the GPU stack)* `meson`, `ninja`, `pkg-config`, and Rust `cargo` with `aarch64-linux-android` target; *(optional, for `.vrom` repacking)* `e2fsprogs` (`e2fsck`, `resize2fs`, `debugfs`)
+
+#### Commands
 
 ```sh
 git clone https://github.com/GreyCodeNetwork/VOS.git vos
 cd vos
-echo "sdk.dir=/path/to/Android/Sdk" > local.properties
+export ANDROID_HOME=/path/to/Android/Sdk
+echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-# Optional: re-fetch prebuilt Wayondroid engine libraries (already checked into jniLibs)
+# 1. Build guest HAL daemons (6 NDK binaries), vos-clip.jar, and VosFrameworkOverlay.apk
+bash custom-rom/build_hals.sh "$ANDROID_HOME"
+
+# 2. (Optional) Re-fetch base Wayondroid prebuilt libraries into app/src/main/jniLibs/arm64-v8a/
 python3 scripts/fetch_engines.py
 
-# Rebuild libtawcroot.so and libvine_helper.so (+ libnbsu.so / libvine_vk_shim.so) from bundled source
-bash scripts/build_tawcroot.sh third_party/wayondroid /path/to/Android/Sdk/ndk/28.2.13676358
-bash scripts/build_helper.sh third_party/wayondroid /path/to/Android/Sdk
+# 3. Rebuild libtawcroot.so, libvine_helper.so, libvine_runtime.so, libvine_wl.so,
+#    libvine_pulse.so, libvine_gralloc.so, libnbsu.so, and libvine_vk_shim.so
+bash scripts/build_tawcroot.sh third_party/wayondroid "$ANDROID_HOME/ndk/28.2.13676358"
+bash scripts/build_helper.sh third_party/wayondroid "$ANDROID_HOME"
 
-./gradlew assembleDebug
+# 4. (Optional) Rebuild gfxstream + Mesa gfxstream-vk + kumquat GPU stack from source
+# ANDROID_HOME="$ANDROID_HOME" bash third_party/wayondroid/scripts/gpu/build-gpu.sh
+
+# 5. Run unit tests and build the debug APK
+./gradlew :app:testDebugUnitTest :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-On Windows, write `sdk.dir=C\:/Users/you/AppData/Local/Android/Sdk` and run the commands in Git Bash.
-The bundled engine `.so` binaries live in `app/src/main/jniLibs/arm64-v8a/` and the patched Wayondroid/tawcroot native source lives in `third_party/wayondroid/`.
+On Windows, write `sdk.dir=C\:/Users/you/AppData/Local/Android/Sdk` and run the shell scripts in Git Bash.
 
-<details>
-<summary><b>How it works</b></summary>
-
-- `engine/ServiceEngine` — starts one `VmService` process per machine (`:vm1`…`:vm4`) and talks to it over a `Messenger`; a heartbeat file detects HyperOS kills
-- `engine/modern` — drives Wayondroid's rootless helper (`libvine_helper.so --rootless`) over its line protocol; the display comes from `libvine_runtime.so`
-- `adb/` — Wireless debugging pairing with [libadb-android](https://github.com/MuntashirAkon/libadb-android) to lift the process limit
-- `scripts/patch_helper.py` — the per-boot overlay (`vos.prop`, `vos.remove`, `vos.files/`) and the shared folder mount
-- `bridge/` — app installs, spoofing and the shared folder
-- `scripts/rom/` — copies the system downloads to this repository's `roms` release; see [roms/catalog.json](roms/catalog.json)
-- `scripts/patch_tawcroot.py` — the HyperOS fix: entries a process cannot `fstat` are hidden from its own `/proc/self/fd` listing (zygote aborted with "Unable to stat 4"); unpatched, the build is byte-identical to upstream
-- `design/` — the original UI design and spec (open the `.dc.html` in a browser)
-
-</details>
+#### Automated CI Workflows (`.github/workflows/`)
+- [`build-rom-and-apk.yml`](.github/workflows/build-rom-and-apk.yml) — builds guest HALs, `libtawcroot.so`, `libvine_helper.so` + shims, runs `tawcroot` netemu host tests, builds `app-debug.apk` & runs Gradle unit tests, and optionally repacks & publishes `VOS-Custom-a13gapps.vrom`.
+- [`build-rom.yml`](.github/workflows/build-rom.yml) — standalone `.vrom` repacker from Wayondroid or official Waydroid OTA (`GAPPS`/`VANILLA`/`FOSS`).
+- [`build-lineage20-rom.yml`](.github/workflows/build-lineage20-rom.yml) — full LineageOS 20 (`lineage_vos_arm64-userdebug`) build on a self-hosted/large runner.
 
 ## ❓ FAQ and troubleshooting
 
 <details>
 <summary><b>A machine fails to start</b></summary>
 
-VOS saves a folder to `/sdcard/VOS/logs/<machine>-<time>/` (or
-`Android/data/io.greycode.vos/files/logs` without storage permission) with the guest's logcat, crash
-reports, kernel log and engine logs. Open an issue and attach it.
+VOS saves diagnostics to `/sdcard/VOS/logs/<machine>-<time>/` (or `Android/data/io.greycode.vos/files/logs` without storage permission) containing guest logcat, crash reports, kernel logs, and engine logs (`vine_kumquat.log`, etc.). Open an issue and attach the folder.
 </details>
 
 <details>
 <summary><b>The machine was closed in the background</b></summary>
 
-Finish every row of the Xiaomi setup, especially *Battery: No restrictions*, *Lock in Recents* and the
-*Background process limit*. A killed machine shows **Stopped by system** with **Resume**.
+Complete every item in **ColorOS setup** or **Xiaomi setup**, especially Auto-launch/Autostart, unrestricted background battery, Lock in Recents, and lifting the **Background process limit** via Wireless debugging. Killed machines display a **Resume** banner on the home screen.
 </details>
 
 <details>
-<summary><b>It uses a lot of memory or feels slow</b></summary>
+<summary><b>Memory usage or performance</b></summary>
 
-Use **Balanced** and **720×1600**, keep **Low memory mode** and **GPU acceleration** on, and give the
-first boot time to finish compiling apps.
+Use **Balanced** (or **Performance** on high-RAM phones like OnePlus 12R 16 GB) with **720×1600**, keep **GPU acceleration** enabled, and toggle **Low memory mode** in Settings › Engine for 6–8 GB devices. The first Android 13 boot compiles ART/dex profiles and takes several minutes; subsequent boots are much faster.
 </details>
 
 <details>
-<summary><b>Banking apps or some games refuse to run</b></summary>
+<summary><b>Banking apps or Play Integrity / anti-cheat apps</b></summary>
 
-Apps that check Play Integrity or detect virtual environments will not run in any rootless VM.
+Apps that enforce Play Integrity hardware attestation or detect userspace container environments will not run in a rootless VM.
 </details>
-
-**Known gaps:** no camera, no 32-bit guest apps.
 
 ## 🗺 Roadmap
 
-- [x] Machines, wizard, Xiaomi setup, kill detection and notifications
-- [x] Android 13 engine, GPU, boot logs
-- [x] Full-screen VMOS-style view, low memory mode, delete machine
-- [x] Root switch (su)
-- [ ] Magisk and LSPosed
-- [ ] Floating window and floating ball
-- [x] APK and shared-folder transfer
-- [ ] Clipboard sync
-- [x] Region, device and location spoofing
-- [ ] Location joystick
-- [ ] Snapshots, `.nbx` export and import, repair and factory reset
-- [ ] Health monitor and thermal throttling
-- [ ] Own Android 12 engine: a container-built LineageOS 19.1 ROM with GPU and lower overhead, VM Master style — see [docs/ANDROID12.md](docs/ANDROID12.md)
+- [x] Machines, setup wizard, OEM-aware setup (ColorOS & HyperOS), kill detection, and notifications
+- [x] Android 13 engine (`LineageOS 20`), Vulkan `gfxstream` GPU, Adreno AHB shim, and futex display/ring tuning
+- [x] Full-screen VMOS-style view + collapsible Floating Hover Sidebar
+- [x] Guest-only root (`su`), APK/split-APK & live shared-folder transfer, guest ADB
+- [x] 6 custom guest HAL daemons (SIM/RIL, Camera, Wi-Fi, GNSS, Sensors, System) + bidirectional clipboard sync (`vos-clip.jar`)
+- [x] Region, device identity, and OpenStreetMap location spoofing + thermal guard
+- [ ] Magisk and LSPosed integration inside `.vrom`
+- [ ] Location joystick overlay
+- [ ] Snapshots, export/import backup archives, repair, and factory reset
+- [ ] Custom Android 12 (`LineageOS 19.1`) container ROM — see [docs/ANDROID12.md](docs/ANDROID12.md)
 
-## 🙏 Credits and license
+## 🙏 Credits and acknowledgments
 
-VOS is licensed under the **[GNU GPL v3.0](LICENSE)** because it builds on Wayondroid.
+VOS would not exist without the open-source projects and authors it builds upon. Huge thanks to all of them:
 
-- [Wayondroid](https://github.com/yoro1836/wayondroid) — GPL-3.0; its tawcroot runtime is MIT
-- [Waydroid](https://waydro.id) and [LineageOS](https://lineageos.org) — the Android 13 system images
-- [libadb-android](https://github.com/MuntashirAkon/libadb-android), [Conscrypt](https://github.com/google/conscrypt)
-- Fonts: Roboto Flex and JetBrains Mono (SIL Open Font License)
+| Author / Project | Role in VOS | License | Link |
+|---|---|---|---|
+| **yoro1836** — **Wayondroid** | Rootless Android-on-Android engine (`libvine_helper`, `vine_wl`, `vine_pulse`, `vine_runtime`, `vine_gralloc`, `vine_lmkd`, `vine_mediascan`, `vine_vold_shim`, `.vrom` format, GPU build scripts) | GPL-3.0 | [github.com/yoro1836/wayondroid](https://github.com/yoro1836/wayondroid) |
+| **Sophie Winter (`yoro1836`)** — **TAWC / tawcroot** | Freestanding seccomp systrap rootless chroot runtime (`libtawcroot.so`), `netemu`, and userspace `binderd` | MIT | [github.com/yoro1836/tawc](https://github.com/yoro1836/tawc) |
+| **Waydroid Contributors** | Container-ready Android patches, `hwcomposer`, and `lineage-20.0` device/vendor/hardware trees | GPL-3.0 | [github.com/waydroid/waydroid](https://github.com/waydroid/waydroid) · [waydro.id](https://waydro.id) |
+| **LineageOS Team** | LineageOS 20 (Android 13) guest system base | Apache-2.0 / GPL | [lineageos.org](https://lineageos.org) · [github.com/LineageOS](https://github.com/LineageOS) |
+| **Google gfxstream Authors** | Host Vulkan command decoder (`libgfxstream_backend.so`) & ASG ring transport | Apache-2.0 | [github.com/google/gfxstream](https://github.com/google/gfxstream) |
+| **Mesa 3D & gfxstream-vk Authors** | Guest `vulkan.gfxstream.so` ICD driver & `virtgpu_kumquat_ffi` | MIT | [gitlab.freedesktop.org/mesa/mesa](https://gitlab.freedesktop.org/mesa/mesa) |
+| **crosvm / magma-gpu Authors (`rutabaga_gfx`)** | Kumquat virtgpu/gralloc server (`libvine_kumquat.so`) | BSD-3-Clause / Apache-2.0 | [github.com/magma-gpu/rutabaga_gfx](https://github.com/magma-gpu/rutabaga_gfx) |
+| **sphi (`cleat`)** | Test orchestrator for the `tawcroot` test suite | Open Source | [codeberg.org/sphi/cleat](https://codeberg.org/sphi/cleat) |
+| **Anbox & redroid Authors** | Foundational Android-in-a-container architecture | GPL-3.0 / Apache-2.0 | [github.com/anbox/anbox](https://github.com/anbox/anbox) · [github.com/remote-android/redroid-doc](https://github.com/remote-android/redroid-doc) |
+| **Muntashir Akon (`MuntashirAkon`)** | `libadb-android` & `sun-security-android` for on-device Wireless debugging ADB pairing & guest ADB | GPL-3.0 / Apache-2.0 | [github.com/MuntashirAkon/libadb-android](https://github.com/MuntashirAkon/libadb-android) |
+| **Google Conscrypt Authors** | TLS security provider used during Wireless debugging ADB pairing | Apache-2.0 | [github.com/google/conscrypt](https://github.com/google/conscrypt) |
+| **OpenStreetMap & Nominatim Contributors / Esri** | Map tiles and geocoding search in the location picker | ODbL / Attribution | [openstreetmap.org](https://www.openstreetmap.org) |
+| **Jetpack Compose, Roboto Flex & JetBrains Mono** | Material 3 UI toolkit and typography | Apache-2.0 / SIL OFL | [developer.android.com/jetpack/compose](https://developer.android.com/jetpack/compose) |
+
+VOS is licensed under the **[GNU GPL v3.0](LICENSE)** in accordance with Wayondroid and `libadb-android`.
 
 > [!CAUTION]
-> VOS is a personal project, not affiliated with Xiaomi, VMOS, Waydroid, LineageOS or Google.
-> Spoofing features may break the terms of some games and services; use them responsibly.
+> VOS is an independent project and is not affiliated with OnePlus, OPPO, Xiaomi, VMOS, Waydroid, LineageOS, or Google.
+> Spoofing features may violate the terms of service of certain games and apps; use them responsibly.

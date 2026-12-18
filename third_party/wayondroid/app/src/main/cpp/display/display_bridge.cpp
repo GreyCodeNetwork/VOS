@@ -115,7 +115,12 @@ void DisplayBridge::loop() {
         // A frame goes out as soon as it is seen. Waiting for the
         // display's vsync (Choreographer) showed torn frames.
         if (draw_if_changed()) last_frame = now_ms();
-        usleep((now_ms() - last_frame < kIdleAfterMs ? kPollMs : kIdlePollMs) * 1000);
+        const int wait_ms = (now_ms() - last_frame < kIdleAfterMs) ? 16 : kIdlePollMs;
+        if (force_redraw_.load() || !reader_.is_open()) {
+            usleep(kPollMs * 1000);
+        } else {
+            reader_.wait_for_frame(last_seq_, wait_ms);
+        }
     }
 }
 

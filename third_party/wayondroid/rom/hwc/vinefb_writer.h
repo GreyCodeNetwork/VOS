@@ -4,8 +4,11 @@
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
+#include <limits.h>
+#include <linux/futex.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace vinefb {
@@ -91,6 +94,8 @@ public:
         h->gpu_resource = 0;
         h->frame_count = h->frame_count + 1;
         __atomic_store_n(&h->frame_seq, base_seq + 2, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        syscall(SYS_futex, &h->frame_seq, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
         return true;
     }
 
@@ -107,6 +112,8 @@ public:
         h->gpu_format = format;
         h->frame_count = h->frame_count + 1;
         __atomic_store_n(&h->frame_seq, base_seq + 2, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        syscall(SYS_futex, &h->frame_seq, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
         return true;
     }
 
