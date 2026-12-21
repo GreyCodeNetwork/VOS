@@ -62,6 +62,8 @@ fun AppsScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     val allAppsMap by vm.guestApps.collectAsStateWithLifecycle()
     val iconsMap by vm.guestAppIcons.collectAsStateWithLifecycle()
     val loading by vm.guestAppsLoading.collectAsStateWithLifecycle()
+    val installedStubs by vm.installedStubPkgs.collectAsStateWithLifecycle()
+    val stubBusy by vm.stubBusy.collectAsStateWithLifecycle()
 
     var showSystem by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -72,10 +74,11 @@ fun AppsScreen(vm: AppViewModel, nav: NavHostController, id: String) {
 
     val allApps = allAppsMap[id].orEmpty()
     val allowedSet = remember(v.hardware.notificationAllowedApps) { v.hardware.notificationAllowedApps.toSet() }
-    val filtered = remember(allApps, showSystem, query) {
+    val drawerSet = remember(v.hardware.hostAppDrawerApps) { v.hardware.hostAppDrawerApps.toSet() }
+    val filtered = remember(allApps, showSystem, query, allowedSet, drawerSet) {
         val q = query.trim().lowercase()
         allApps.filter { app ->
-            (showSystem || !app.isSystem || app.pkg in allowedSet) &&
+            (showSystem || !app.isSystem || app.pkg in allowedSet || app.pkg in drawerSet) &&
                 (q.isEmpty() || app.label.lowercase().contains(q) || app.pkg.lowercase().contains(q))
         }
     }
@@ -93,7 +96,7 @@ fun AppsScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Apps & notifications", style = ui(Nb.T26, 600).copy(lineHeight = Nb.T26 * 1.15))
                 Text(
-                    "${v.name} · pin icons with VM badge or forward alerts",
+                    "${v.name} · host app list icons or forward alerts",
                     style = ui(Nb.T13, 400, Nb.Text2),
                 )
             }
@@ -112,14 +115,28 @@ fun AppsScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             }
         }
 
-        // Master notification forwarding toggle
-        CardRows(listOf("master")) {
-            InfoRow(
-                NbIcons.Notifications,
-                "Push notifications to host",
-                if (v.hardware.notificationForwarding) "${allowedSet.size} apps selected" else "Paused for this machine",
-                onClick = { vm.toggleNotificationForwarding(id) },
-            ) { NbToggle(v.hardware.notificationForwarding) }
+        // Host app-list sync & notification forwarding toggles
+        CardRows(listOf("drawer", "master")) { key ->
+            if (key == "drawer") {
+                val syncMode = if (vm.hasHostAdbPaired()) "Wireless ADB" else "Package Manager"
+                InfoRow(
+                    NbIcons.Apps,
+                    "Show in host app list only while running",
+                    if (v.hardware.hostAppDrawerOnlyWhileRunning) {
+                        "${drawerSet.size} apps · auto-sync ($syncMode)"
+                    } else {
+                        "${drawerSet.size} apps · keep installed when stopped"
+                    },
+                    onClick = { vm.toggleHostAppDrawerOnlyWhileRunning(id) },
+                ) { NbToggle(v.hardware.hostAppDrawerOnlyWhileRunning) }
+            } else {
+                InfoRow(
+                    NbIcons.Notifications,
+                    "Push notifications to host",
+                    if (v.hardware.notificationForwarding) "${allowedSet.size} apps selected" else "Paused for this machine",
+                    onClick = { vm.toggleNotificationForwarding(id) },
+                ) { NbToggle(v.hardware.notificationForwarding) }
+            }
         }
 
         if (!running) {
@@ -128,8 +145,8 @@ fun AppsScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    if (allApps.isEmpty()) "Start ${v.name} to list installed apps, load their icons, and pin shortcuts."
-                    else "Showing saved apps from last run. Start ${v.name} to refresh apps and icons.",
+                    if (allApps.isEmpty()) "Start ${v.name} to list installed apps, load their icons, and add them to the host app list."
+                    else "Showing saved apps from last run. Start ${v.name} to refresh apps and auto-sync host app list entries.",
                     style = ui(Nb.T13, 400, Nb.Text2).copy(lineHeight = Nb.T13 * 1.45),
                 )
                 PrimaryButton("Start ${v.name}", Modifier.fillMaxWidth(), NbIcons.Play) {
@@ -193,19 +210,23 @@ fun AppsScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             )
         } else {
             Text(
-                "Tap the home-screen icon to pin a badged shortcut. Toggle the switch to push notifications from that app.",
+                "Tap the app-list icon to add/remove an unbadged app-drawer shortcut (uses Wireless ADB or Package Manager). Toggle the switch to push notifications.",
                 style = ui(Nb.T12, 400, Nb.Text3).copy(lineHeight = Nb.T12 * 1.4),
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             CardRows(filtered) { app ->
+                val stubPkg = io.greycode.vos.bridge.HostStubManager.stubPackageFor(id, app.pkg)
                 GuestAppRow(
                     vm = vm,
                     vmId = id,
                     app = app,
                     rawIconKey = iconsMap["$id:${app.pkg}"],
+                    inDrawerList = app.pkg in drawerSet,
+                    isInstalledOnHost = stubPkg in installedStubs,
+                    isDrawerBusy = "$id:${app.pkg}" in stubBusy,
                     notifyEnabled = app.pkg in allowedSet,
                     masterEnabled = v.hardware.notificationForwarding,
-                    onPin = { vm.pinGuestAppShortcut(id, app) },
+                    onToggleDrawer = { vm.toggleGuestAppDrawerShortcut(id, app) },
                     onToggleNotify = { vm.toggleAppNotification(id, app.pkg) },
                 )
             }
@@ -219,13 +240,16 @@ private fun GuestAppRow(
     vmId: String,
     app: GuestApp,
     rawIconKey: android.graphics.Bitmap?,
+    inDrawerList: Boolean,
+    isInstalledOnHost: Boolean,
+    isDrawerBusy: Boolean,
     notifyEnabled: Boolean,
     masterEnabled: Boolean,
-    onPin: () -> Unit,
+    onToggleDrawer: () -> Unit,
     onToggleNotify: () -> Unit,
 ) {
-    val badgedBitmap = remember(vmId, app.pkg, rawIconKey) {
-        vm.previewBadgedIcon(vmId, app)
+    val cleanBitmap = remember(vmId, app.pkg, rawIconKey) {
+        vm.previewAppIcon(vmId, app)
     }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 66.dp)
@@ -235,10 +259,10 @@ private fun GuestAppRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Image(
-            bitmap = badgedBitmap.asImageBitmap(),
-            contentDescription = "${app.label} shortcut icon",
+            bitmap = cleanBitmap.asImageBitmap(),
+            contentDescription = "${app.label} icon",
             contentScale = ContentScale.Fit,
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -248,18 +272,37 @@ private fun GuestAppRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                app.pkg,
-                style = mono(Nb.T11, 400, if (notifyEnabled && masterEnabled) Nb.Accent else Nb.Text3),
+                when {
+                    isInstalledOnHost -> "${app.pkg} · in host app list"
+                    inDrawerList -> "${app.pkg} · syncs when VM runs"
+                    else -> app.pkg
+                },
+                style = mono(Nb.T11, 400, if (isInstalledOnHost || (notifyEnabled && masterEnabled)) Nb.Accent else Nb.Text3),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Box(
-            Modifier.size(38.dp).clip(CircleShape).background(Nb.Surface2)
-                .clickable { onPin() },
+            Modifier.size(38.dp).clip(CircleShape)
+                .background(
+                    when {
+                        isInstalledOnHost -> Nb.Accent.copy(alpha = 0.2f)
+                        inDrawerList -> Nb.Accent.copy(alpha = 0.12f)
+                        else -> Nb.Surface2
+                    },
+                )
+                .clickable(enabled = !isDrawerBusy) { onToggleDrawer() },
             contentAlignment = Alignment.Center,
         ) {
-            NbIcon(NbIcons.AddToHome, 19.dp, Nb.Text)
+            if (isDrawerBusy) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = Nb.Accent, strokeWidth = 2.dp)
+            } else {
+                NbIcon(
+                    if (isInstalledOnHost) NbIcons.CheckCircle else NbIcons.Apps,
+                    19.dp,
+                    if (isInstalledOnHost || inDrawerList) Nb.Accent else Nb.Text,
+                )
+            }
         }
         Box(Modifier.alpha(if (masterEnabled) 1f else 0.45f)) {
             NbToggle(notifyEnabled)

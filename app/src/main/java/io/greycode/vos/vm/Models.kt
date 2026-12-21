@@ -56,6 +56,10 @@ data class HardwareProfile(
     val notificationForwarding: Boolean = true,
     /** Guest package names permitted to push notifications to the host system. */
     val notificationAllowedApps: List<String> = emptyList(),
+    /** Guest package names synced to the host phone app list via dynamic mini stub APKs. */
+    val hostAppDrawerApps: List<String> = emptyList(),
+    /** When true, dynamic stub APKs are installed on VM start and uninstalled on VM stop (via ADB). */
+    val hostAppDrawerOnlyWhileRunning: Boolean = true,
 )
 
 /** Launchable app installed inside a guest VM. */
@@ -84,7 +88,12 @@ data class GuestNotificationEvent(
 )
 
 @Serializable
-data class Snapshot(val name: String, @SerialName("when") val time: String, val size: String)
+data class Snapshot(
+    val name: String,
+    @SerialName("when") val time: String,
+    val size: String,
+    val id: String = "",
+)
 
 /** Stored as filesDir/vms/<id>/config.json. */
 @Serializable
@@ -98,9 +107,10 @@ data class VmConfig(
     val importUri: String? = null,
     val preset: String,
     val res: String,
-    /** Optional overrides for [Catalog.preset] CPU and RAM caps (null uses the preset default). */
+    /** Optional overrides for [Catalog.preset] CPU, RAM, and refresh rate (`null` = preset, `0` = host max). */
     val cpuCores: Int? = null,
     val ramGb: Int? = null,
+    val refreshHz: Int? = null,
     val root: Boolean,
     val xposed: Boolean,
     val gms: Boolean,
@@ -121,6 +131,22 @@ data class VmConfig(
     /** Effective RAM cap in GB, clamped to at most [maxRamGb]. */
     fun effectiveRamGb(maxRamGb: Int = Int.MAX_VALUE): Int =
         (ramGb ?: Catalog.preset(preset).ramGb).coerceIn(1, maxRamGb.coerceAtLeast(1))
+
+    /** Effective refresh rate in Hz (`null` = preset fps, `0` = match host max, `> 0` = custom Hz). */
+    fun effectiveRefreshHz(maxHostHz: Int = 240): Int {
+        val ceiling = maxHostHz.coerceIn(60, 240)
+        return when {
+            refreshHz == null -> Catalog.preset(preset).fps
+            refreshHz <= 0 -> maxHostHz.coerceIn(24, 240)
+            else -> refreshHz.coerceIn(24, ceiling)
+        }
+    }
+
+    fun refreshLabel(maxHostHz: Int): String = when {
+        refreshHz == null -> "${Catalog.preset(preset).fps} fps"
+        refreshHz <= 0 -> "${maxHostHz.coerceIn(24, 240)} fps (Max)"
+        else -> "${effectiveRefreshHz(maxHostHz)} fps"
+    }
 }
 
 data class Health(val fps: Int, val tempC: Int, val ramBytes: Long, val throttled: Boolean)

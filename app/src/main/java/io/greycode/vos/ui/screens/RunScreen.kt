@@ -117,7 +117,11 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         if (running && vm.firstFullScreen()) vm.showToast("Tap with three fingers to minimize")
     }
 
-    val targetFps = io.greycode.vos.vm.Catalog.preset(v.preset).fps.toFloat()
+    val targetFps = v.effectiveRefreshHz(vm.host.maxRefreshHz).toFloat()
+    LaunchedEffect(surfaceView, targetFps) {
+        val s = surfaceView?.holder?.surface
+        if (s != null && s.isValid) applySurfaceFrameRate(s, targetFps)
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (vm.hasGuestDisplay) {

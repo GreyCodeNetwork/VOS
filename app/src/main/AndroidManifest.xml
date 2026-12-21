@@ -20,6 +20,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- PackageManager fallback when installing/uninstalling dynamic guest-app stub APKs without ADB -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- Host hardware passthrough for guest HALs (SIM sharing, camera, Wi-Fi mirror, GNSS, sensors, BT) -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -118,5 +121,9 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Waits for the user to type this phone's wireless debugging pairing code" />
         </service>
+
+        <receiver
+            android:name=".bridge.StubPackageStatusReceiver"
+            android:exported="false" />
     </application>
 </manifest>

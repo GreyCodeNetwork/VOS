@@ -11,5 +11,11 @@ captures/
 CLAUDE.md
 .claude/
 design/START_HERE.md
+HOST
+*.hprof
+
+# Fetched on demand by scripts/build_lsposed.sh (prebuilt artifacts are staged in jniLibs/ and assets/guest/lsposed/)
+third_party/lsposed/
+third_party/libxposed/
 
 # Engine binaries and Wayondroid native source (third_party/wayondroid) are included in-repo.

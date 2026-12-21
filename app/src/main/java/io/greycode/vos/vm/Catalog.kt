@@ -52,7 +52,22 @@ object Catalog {
         Preset("perf", "Performance", 6, 4, 90, "6 cores · 4 GB cap · 90 fps · runs warmer"),
     )
 
-    val resolutions = listOf("720×1600", "1080×2400", "900×2000")
+    val resolutions = listOf("720×1600", "900×2000", "1080×2400")
+
+    fun parseResolution(raw: String): Pair<Int, Int>? {
+        val parts = raw.trim().split('×', 'x', 'X')
+        if (parts.size != 2) return null
+        val w = parts[0].trim().toIntOrNull() ?: return null
+        val h = parts[1].trim().toIntOrNull() ?: return null
+        if (w !in 360..2160 || h !in 640..4096) return null
+        return (w and 1.inv()) to (h and 1.inv())
+    }
+
+    fun formatResolution(w: Int, h: Int): String {
+        val cw = (w.coerceIn(360, 2160) and 1.inv())
+        val ch = (h.coerceIn(640, 4096) and 1.inv())
+        return "$cw×$ch"
+    }
 
     val places = listOf(
         Place("Real location", "device GPS", null, null),

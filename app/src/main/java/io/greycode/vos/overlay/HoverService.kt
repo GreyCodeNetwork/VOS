@@ -885,7 +885,7 @@ class HoverService : Service() {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 InfoLine("System", "${Catalog.rom(vm.romId).short} · ${preset.name}")
-                InfoLine("Display", "${vm.res} @ ${preset.fps} fps")
+                InfoLine("Display", "${vm.res} @ ${vm.effectiveRefreshHz(app.host.maxRefreshHz)} fps")
                 InfoLine("Renderer", when {
                     !gpuAccel -> "Software (CPU)"
                     skiaVulkan -> "Skia (Vulkan) + gfxstream"

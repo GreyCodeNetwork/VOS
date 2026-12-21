@@ -24,6 +24,8 @@ object VmProtocol {
     const val MSG_RESULT = 12
     /** Guest clipboard updated: data "text". */
     const val MSG_CLIPBOARD = 13
+    /** A package was uninstalled inside the running guest: data "vmId", "pkg". */
+    const val MSG_PKG_REMOVED = 14
 
     const val OP_INSTALL = "install"
     const val OP_SPOOF = "spoof"

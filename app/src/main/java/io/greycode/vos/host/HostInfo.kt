@@ -5,10 +5,13 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.display.DisplayManager
 import android.os.BatteryManager
 import android.os.Build
 import android.telephony.TelephonyManager
+import android.view.Display
 import io.greycode.vos.bridge.Spoof
+import kotlin.math.roundToInt
 
 /** The phone VOS runs on, shown in the home host card and setup. */
 class HostInfo(private val context: Context) {
@@ -72,6 +75,31 @@ class HostInfo(private val context: Context) {
     val isArm64: Boolean = Build.SUPPORTED_ABIS.contains("arm64-v8a")
 
     val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+
+    val supportedRefreshRates: List<Int> = runCatching {
+        val dm = context.getSystemService(DisplayManager::class.java)
+        val d = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+        val rates = mutableSetOf<Int>()
+        d?.supportedModes?.forEach { mode ->
+            val r = mode.refreshRate.roundToInt()
+            if (r >= 24) rates += r
+        }
+        d?.refreshRate?.let {
+            val r = it.roundToInt()
+            if (r >= 24) rates += r
+        }
+        rates.sortedDescending()
+    }.getOrDefault(emptyList()).ifEmpty { listOf(60) }
+
+    val maxRefreshHz: Int get() = supportedRefreshRates.maxOrNull() ?: 60
+
+    val nativeResolution: String = runCatching {
+        val dm = context.getSystemService(DisplayManager::class.java)
+        val mode = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.mode ?: return@runCatching "1080×2400"
+        val w = (minOf(mode.physicalWidth, mode.physicalHeight) and 1.inv()).coerceIn(360, 2160)
+        val h = (maxOf(mode.physicalWidth, mode.physicalHeight) and 1.inv()).coerceIn(640, 4096)
+        "$w×$h"
+    }.getOrDefault("1080×2400")
 
     /** Marketing RAM size: 11.1 GiB of usable memory is sold as 12 GB. */
     val ramGb: Int = run {

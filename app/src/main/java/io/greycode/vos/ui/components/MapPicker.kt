@@ -1,11 +1,22 @@
 package io.greycode.vos.ui.components
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Looper
 import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -47,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -60,12 +72,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import io.greycode.vos.ui.theme.Nb
 import io.greycode.vos.ui.theme.mono
 import io.greycode.vos.ui.theme.ui
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
@@ -280,6 +295,49 @@ fun LocationMapCard(
     var tileTick by remember { mutableIntStateOf(0) }
     var skipNextRecenter by remember { mutableStateOf(false) }
 
+    var myLat by remember { mutableStateOf<Double?>(null) }
+    var myLng by remember { mutableStateOf<Double?>(null) }
+    var locating by remember { mutableStateOf(false) }
+
+    val locateHostNow: () -> Unit = {
+        if (!locating) {
+            locating = true
+            searchError = null
+            scope.launch {
+                val loc = fetchHostCurrentLocation(context)
+                locating = false
+                if (loc != null) {
+                    myLat = loc.first
+                    myLng = loc.second
+                    centerLat = loc.first
+                    centerLng = loc.second
+                    if (zoom < 13) zoom = 14
+                } else {
+                    searchError = "Turn on device Location (GPS) to show current position"
+                }
+            }
+        }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) locateHostNow()
+        else searchError = "Location permission is required to show your current position"
+    }
+
+    val onLocateClick: () -> Unit = {
+        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (hasFine || hasCoarse) {
+            locateHostNow()
+        } else {
+            permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+    }
+
     // Keep map synced when user picks a city chip or search result externally.
     LaunchedEffect(selectedLat, selectedLng) {
         if (skipNextRecenter) {
@@ -480,6 +538,36 @@ fun LocationMapCard(
                 }
             }
 
+            // Current host device location indicator (blue dot when Locate was tapped)
+            val hostLat = myLat
+            val hostLng = myLng
+            if (hostLat != null && hostLng != null && mapSize.width > 0 && mapSize.height > 0) {
+                val cwx = MapGeoUtil.lngToWorldX(centerLng, worldPx)
+                val cwy = MapGeoUtil.latToWorldY(centerLat, worldPx)
+                val hwx = MapGeoUtil.lngToWorldX(hostLng, worldPx)
+                val hwy = MapGeoUtil.latToWorldY(hostLat, worldPx)
+                var hdx = hwx - cwx
+                if (hdx > worldPx / 2.0) hdx -= worldPx
+                if (hdx < -worldPx / 2.0) hdx += worldPx
+                val hx = (mapSize.width / 2.0 + hdx).roundToInt()
+                val hy = (mapSize.height / 2.0 + (hwy - cwy)).roundToInt()
+                val dotHalf = with(density) { 12.dp.roundToPx() }
+                Box(
+                    Modifier.offset { IntOffset(hx - dotHalf, hy - dotHalf) }
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x382979FF)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF2979FF))
+                            .border(2.dp, Color.White, CircleShape),
+                    )
+                }
+            }
+
             // Projected spoof pin marker (tracks its real coordinate as map pans/zooms)
             if (selectedLat != null && selectedLng != null && mapSize.width > 0 && mapSize.height > 0) {
                 val cwx = MapGeoUtil.lngToWorldX(centerLng, worldPx)
@@ -499,10 +587,10 @@ fun LocationMapCard(
             }
 
             // Active location chip bottom-left
-            val chipText = if (selectedLat != null && selectedLng != null) {
-                "$placeLabel · $coordsLabel"
-            } else {
-                "Real location · tap map to pin"
+            val chipText = when {
+                selectedLat != null && selectedLng != null -> "$placeLabel · $coordsLabel"
+                hostLat != null && hostLng != null -> String.format(Locale.ROOT, "Current · %.4f, %.4f", hostLat, hostLng)
+                else -> "Real location · tap map to pin"
             }
             Text(
                 chipText,
@@ -524,20 +612,86 @@ fun LocationMapCard(
                 HorizontalDivider(color = Nb.MapLine, thickness = 0.75.dp, modifier = Modifier.size(width = 28.dp, height = 0.75.dp))
                 MapControlButton(Icons.Rounded.Remove, "Zoom out") { zoom = (zoom - 1).coerceAtLeast(2) }
                 HorizontalDivider(color = Nb.MapLine, thickness = 0.75.dp, modifier = Modifier.size(width = 28.dp, height = 0.75.dp))
-                MapControlButton(Icons.Rounded.MyLocation, "Recenter") {
-                    if (selectedLat != null && selectedLng != null) {
-                        centerLat = selectedLat
-                        centerLng = selectedLng
-                        if (zoom < 10) zoom = 11
-                    } else {
-                        centerLat = 20.5937
-                        centerLng = 78.9629
-                        zoom = 3
-                    }
+                MapControlButton(Icons.Rounded.MyLocation, "Show current location") {
+                    onLocateClick()
                 }
             }
         }
     }
+}
+
+@SuppressLint("MissingPermission")
+private suspend fun fetchHostCurrentLocation(context: Context): Pair<Double, Double>? {
+    val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    if (!hasFine && !hasCoarse) return null
+
+    val lm = context.getSystemService(LocationManager::class.java) ?: return null
+    val providers = buildList {
+        if (Build.VERSION.SDK_INT >= 31 && runCatching { lm.hasProvider(LocationManager.FUSED_PROVIDER) && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)) {
+            add(LocationManager.FUSED_PROVIDER)
+        }
+        if (hasFine && runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
+            add(LocationManager.GPS_PROVIDER)
+        }
+        if (runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+            add(LocationManager.NETWORK_PROVIDER)
+        }
+        if (runCatching { lm.isProviderEnabled(LocationManager.PASSIVE_PROVIDER) }.getOrDefault(false)) {
+            add(LocationManager.PASSIVE_PROVIDER)
+        }
+    }
+
+    val bestCached = withContext(Dispatchers.IO) {
+        var best: Location? = null
+        for (p in providers) {
+            val l = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+            if (best == null || l.time > best.time) best = l
+        }
+        best
+    }
+    // Return recent (< 2 min) fix quickly while still trying a fresh fix when stale/absent.
+    if (bestCached != null && System.currentTimeMillis() - bestCached.time < 120_000L) {
+        return bestCached.latitude to bestCached.longitude
+    }
+
+    val primary = providers.firstOrNull { it != LocationManager.PASSIVE_PROVIDER }
+    if (primary != null) {
+        val fresh = withTimeoutOrNull(3_000L) {
+            suspendCancellableCoroutine<Location?> { cont ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val sig = CancellationSignal()
+                    cont.invokeOnCancellation { sig.cancel() }
+                    runCatching {
+                        lm.getCurrentLocation(primary, sig, ContextCompat.getMainExecutor(context)) { loc ->
+                            if (cont.isActive) cont.resumeWith(Result.success(loc))
+                        }
+                    }.onFailure {
+                        if (cont.isActive) cont.resumeWith(Result.success(null))
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        val listener = object : android.location.LocationListener {
+                            override fun onLocationChanged(loc: Location) {
+                                if (cont.isActive) cont.resumeWith(Result.success(loc))
+                            }
+                            override fun onProviderEnabled(p: String) {}
+                            override fun onProviderDisabled(p: String) {}
+                            @Deprecated("Deprecated in Java")
+                            override fun onStatusChanged(p: String?, s: Int, e: android.os.Bundle?) {}
+                        }
+                        lm.requestSingleUpdate(primary, listener, Looper.getMainLooper())
+                        cont.invokeOnCancellation { runCatching { lm.removeUpdates(listener) } }
+                    }.onFailure {
+                        if (cont.isActive) cont.resumeWith(Result.success(null))
+                    }
+                }
+            }
+        }
+        if (fresh != null) return fresh.latitude to fresh.longitude
+    }
+    return bestCached?.let { it.latitude to it.longitude }
 }
 
 @Composable

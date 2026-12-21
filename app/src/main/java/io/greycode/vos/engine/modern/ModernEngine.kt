@@ -65,6 +65,7 @@ class ModernEngine(
     private val adbKeyLine by lazy { runCatching { VosAdb.publicKeyLine(context) }.getOrNull() }
     private val state = MutableStateFlow<VmState>(VmState.Stopped)
     private val _clipboardEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    private val _pkgRemovedEvents = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 8)
     private val log = ArrayList<String>()
     private var vm: VmConfig? = null
     private var helper: HelperLink? = null
@@ -157,12 +158,13 @@ class ModernEngine(
             scope.launch { link.events.collect(::onEvent) }
             link.connect()
             val p = Catalog.preset(vm.preset)
+            val fps = vm.effectiveRefreshHz(host.maxRefreshHz)
             val cores = vm.effectiveCores(host.cpuCores)
             val ramGb = vm.effectiveRamGb(host.ramGb)
-            val (w, h) = vm.res.split('×', 'x').map { it.trim().toInt() }.let { it[0] to it[1] }
+            val (w, h) = (Catalog.parseResolution(vm.res) ?: (720 to 1600))
             val dm = context.resources.displayMetrics
             val dpi = (dm.densityDpi * w / dm.widthPixels.coerceAtLeast(1)).coerceIn(160, 640)
-            line("[vos] boot ${w}x$h @ ${p.fps} · ${cores}c ${ramGb}GB · ${if (settings.gpuAcceleration) "GPU (gfxstream)" else "software rendering"}", 0.45f)
+            line("[vos] boot ${w}x$h @ $fps · ${cores}c ${ramGb}GB · ${if (settings.gpuAcceleration) "GPU (gfxstream)" else "software rendering"}", 0.45f)
             // The rootfs only exists after the first boot extracts it, so this applies from the second boot.
             // VOS's engine build applies these on every start, from the first boot.
             val rom = Catalog.rom(vm.romId)
@@ -185,6 +187,7 @@ class ModernEngine(
                     }
                 },
                 onGuestClipboardChanged = { text -> _clipboardEvents.tryEmit(text) },
+                onGuestPackageRemoved = { pkg -> _pkgRemovedEvents.tryEmit(vm.id to pkg) },
             ).also { it.start() }
             GuestProps.writeOverlay(
                 guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir,
@@ -201,7 +204,7 @@ class ModernEngine(
                 "cpu_cores=$cores",
                 "data_size_mb=16384",
                 "width=$w", "height=$h", "dpi=$dpi",
-                "refresh=${p.fps}",
+                "refresh=$fps",
                 "network=${if (settings.guestInternet) "nat" else "none"}",
                 "graphics=${if (gpu) "gfxstream" else "cpu"}",
                 "qemu32=0",
@@ -693,7 +696,7 @@ class ModernEngine(
         if (display == 0L) {
             display = VineRuntime.openDisplay(fb.path)
             if (display == 0L) return
-            VineRuntime.setDisplayFrameRate(display, Catalog.preset(v.preset).fps)
+            VineRuntime.setDisplayFrameRate(display, v.effectiveRefreshHz(host.maxRefreshHz))
         }
         VineRuntime.attachSurface(display, s)
         VineRuntime.startRendering(display)
@@ -763,6 +766,8 @@ class ModernEngine(
     }
 
     override fun clipboardEvents(): Flow<String> = _clipboardEvents
+
+    override fun guestPackageRemovedEvents(): Flow<Pair<String, String>> = _pkgRemovedEvents
 
     override suspend fun listGuestApps(vmId: String): Result<List<GuestApp>> = withContext(Dispatchers.IO) {
         val bridge = hwBridge

@@ -49,6 +49,7 @@ class HwBridgeServer(
     private val tawcrootDir: java.io.File? = null,
     private val onHostWifiChanged: ((WifiBridge.WifiStateSnapshot) -> Unit)? = null,
     private val onGuestClipboardChanged: ((String) -> Unit)? = null,
+    private val onGuestPackageRemoved: ((String) -> Unit)? = null,
 ) {
     @Volatile
     private var vm: VmConfig = initialVm
@@ -241,6 +242,12 @@ class HwBridgeServer(
                             if (isErr) Result.failure(IOException(body.ifBlank { "Guest bridge error" }))
                             else Result.success(body)
                         )
+                    } else if ((f.flags and HwProtocol.FLAG_PUSH) != 0) {
+                        val ev = obj?.get("event")?.jsonPrimitive?.content
+                        val pkg = obj?.get("pkg")?.jsonPrimitive?.content
+                        if (ev == "package_removed" && !pkg.isNullOrBlank()) {
+                            onGuestPackageRemoved?.invoke(pkg)
+                        }
                     } else {
                         replyJson(session, f, "{}")
                     }

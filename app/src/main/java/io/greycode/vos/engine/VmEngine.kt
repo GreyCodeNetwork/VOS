@@ -61,6 +61,8 @@ interface VmEngine {
     suspend fun pushClipboard(vmId: String, text: String): Result<Unit> = Result.success(Unit)
     /** Emits text copied inside a running guest. */
     fun clipboardEvents(): Flow<String> = emptyFlow()
+    /** Emits `(vmId, guestPkg)` whenever a guest app is uninstalled inside a running VM. */
+    fun guestPackageRemovedEvents(): Flow<Pair<String, String>> = emptyFlow()
     /** Lists launchable apps installed inside the running guest. */
     suspend fun listGuestApps(vmId: String): Result<List<GuestApp>> =
         Result.failure(UnsupportedOperationException("Guest app listing is not supported"))

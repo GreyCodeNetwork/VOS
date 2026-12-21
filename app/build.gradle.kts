@@ -43,6 +43,23 @@ android {
         compose = true
         buildConfig = true
     }
+    sourceSets {
+        getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/stubAssets"))
+    }
+}
+
+val copyStubTemplateApk by tasks.registering(Copy::class) {
+    dependsOn(":stub:packageRelease")
+    from(project(":stub").layout.buildDirectory.file("outputs/apk/release/stub-release-unsigned.apk"))
+    into(layout.buildDirectory.dir("generated/stubAssets"))
+    rename { "stub_template.apk" }
+}
+
+afterEvaluate {
+    tasks.named("preBuild") { dependsOn(copyStubTemplateApk) }
+    tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+        dependsOn(copyStubTemplateApk)
+    }
 }
 
 dependencies {

@@ -51,8 +51,10 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
   - **Bidirectional Clipboard (`vos-clip.jar`)** and **Audio (`vine_pulse` → AAudio)**
   - **Guest Notifications & App Launcher (`VosBridge.apk`)** — forwards guest notifications to your phone and lets you browse, launch, and pin guest apps directly to your phone's home screen (`AppsScreen`, `LauncherShortcuts`)
 - **OEM background survival (ColorOS & HyperOS)** — OEM-aware first-run setup (`ColorOS setup` / `Xiaomi setup`), kill detection via heartbeat files with **Resume**, and built-in **Wireless debugging ADB pairing** (`libadb-android`) to lift Android's 32-process child limit without a PC
-- **Resource presets, custom CPU/RAM caps & thermal guard** — Battery (2 cores, 2 GB, 30 fps), Balanced (4 cores, 3 GB, 60 fps), Performance (6 cores, 4 GB, 90 fps), custom per-machine CPU/RAM overrides, Low memory mode, live PSS RAM & temperature readout, and thermal throttling (`42°C`)
-- **Guest Root (`su`) & LSPosed switches** — guest-only set-uid `su` (`libnbsu.so`) inside the rootless runtime while the host stays unrooted
+- **Resource presets, custom CPU/RAM/resolution/refresh-rate caps & thermal guard** — Battery (2 cores, 2 GB, 30 fps), Balanced (4 cores, 3 GB, 60 fps), Performance (6 cores, 4 GB, 90 fps), custom per-machine CPU, RAM, resolution (`360–2160 × 640–4096`), and refresh rate (up to host max Hz, e.g. 120 Hz), Low memory mode, live PSS RAM & temperature readout, and thermal throttling (`42°C`)
+- **Guest Root (`su`) & LSPosed (Riru) without `ptrace`** — guest-only set-uid `su` (`libnbsu.so`) and `LSPosed` v1.9.2 (`libvos_riru.so` `LD_PRELOAD` + Dobby Zygote bridge, `libvos_lspd.so`, `libvos_daemon.so`) inside the rootless container while the host stays unrooted
+- **Host App-Drawer Stub APKs & Shortcuts** — package guest apps into signed standalone mini launcher stub APKs (`:stub` + `StubApkBuilder` / `HostStubManager`, installed via `HostAdb` or `PackageInstaller`) so guest apps appear in your phone's App Drawer alongside launcher shortcuts
+- **Real Container Snapshots** — capture, restore, and delete snapshots of guest `/data` + `tawcroot` ownership/ID metadata (`SnapshotManager`) preserving POSIX permissions and symlinks
 - **App & File Transfer + Built-in Guest ADB** — copy installed phone apps (including split APKs) or local APKs into a guest, and live-share phone `/sdcard/VOS` ↔ guest `/sdcard/Host`
 - **Automatic boot diagnostics** — saves guest logcat, crash reports, kernel log, and engine logs to `/sdcard/VOS/logs` on boot failure
 
@@ -153,11 +155,12 @@ VOS is a multi-layer system combining a **Jetpack Compose Android host app**, a 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ VOS Android App (io.greycode.vos · Kotlin + Jetpack Compose · minSdk 29)    │
-│  ├─ UI & State        : Home / Wizard / Detail / Run / Spoof / Transfer     │
+│  ├─ UI & State        : Home / Wizard / Detail / Run / Apps / Spoof / Transfer │
 │  ├─ HoverService      : Collapsible edge overlay sidebar over running VMs   │
-│  ├─ VosAdb / Pairing  : libadb-android + Conscrypt (Wireless debugging)     │
+│  ├─ Host Stubs        : StubApkBuilder + HostStubManager -> App Drawer APKs │
+│  ├─ VosAdb / HostAdb  : libadb-android + Conscrypt (Wireless debugging)     │
 │  └─ VmService (:vm1…) : Isolated foreground service process per VM          │
-│       ├─ ModernEngine : Lifecycle, .vrom unpack, per-boot vos.* overlay     │
+│       ├─ ModernEngine : Lifecycle, .vrom unpack, snapshots, vos.* overlay   │
 │       ├─ HwBridgeServer (abstract AF_UNIX socket \0vos-hw-<vmId>)           │
 │       │    └─ SimBridge · CameraBridge · WifiBridge · GnssBridge · Sensors  │
 │       └─ libvine_runtime.so (JNI display SurfaceView + input bridge)        │
@@ -176,9 +179,12 @@ VOS is a multi-layer system combining a **Jetpack Compose Android host app**, a 
 │  ├─ init / SurfaceFlinger (GLES RenderEngine) / zygote64 / system_server    │
 │  ├─ libvine_vk_gfxstream.so : Mesa gfxstream Vulkan ICD inside guest        │
 │  ├─ libnbsu.so              : Guest-only set-uid su & nb-runas              │
+│  ├─ LSPosed (optional)      : libvos_riru.so (Dobby) + libvos_lspd.so +     │
+│  │                            libvos_daemon.so + daemon.apk / manager.apk   │
 │  └─ VOS Guest Overlay (app/src/main/assets/guest/common/)                   │
 │       ├─ vos-hwd · vos-rild · vos-gnss · vos-sensors · vos-camera · vos-supplicant
 │       ├─ vos-clip.jar (guest clipboard daemon)                              │
+│       ├─ VosBridge.apk (guest notification listener + app list/icon/launch) │
 │       └─ VosFrameworkOverlay.apk (static RRO for telephony/SIM flags)       │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -222,7 +228,11 @@ VOS is a multi-layer system combining a **Jetpack Compose Android host app**, a 
 - Builds **`VosFrameworkOverlay.apk`** (`custom-rom/overlay/rro/`) with `aapt2` + `zipalign` + `apksigner` (enabling `config_num_physical_slots=1`, `config_voice_capable=true`, `config_sms_capable=true`).
 - Stages all outputs plus VINTF manifests, init `.rc` files, `apns-conf.xml`, and `media_profiles.xml` into `app/src/main/assets/guest/common/`.
 
-#### 5. Custom `.vrom` Packaging & Full LineageOS 20 ROM — `custom-rom/`
+#### 5. LSPosed (Non-Ptrace Riru Bridge) & Host Stub APKs — `scripts/build_lsposed.sh` & `:stub`
+- **`scripts/build_lsposed.sh` + `scripts/vos_riru_loader.cpp`**: clones and patches `LSPosed` (`v1.9.2`) + `libxposed` (`api` & `service`), builds the Riru loader `libvos_riru.so` using **Dobby** (`LD_PRELOAD` in Zygote without requiring `ptrace` inside `tawcroot`), and stages `libvos_lspd.so`, `libvos_daemon.so`, `daemon.apk`, `manager.apk`, and `lspd.dex` into `jniLibs/` and `assets/guest/lsposed/`. Prebuilt artifacts are already checked into the repo; pass `--local` if rebuilding offline from cached `third_party/lsposed`.
+- **Host App-Drawer Stub APKs (`:stub` + `StubApkBuilder.kt`)**: Gradle builds `:stub` into `stub_template.apk`; at runtime VOS patches the binary AXML (`package` and `android:label`), embeds the guest app's icon, and signs an APK Signature Scheme v2 mini stub (`StubSigner`) for direct installation to the host phone's App Drawer via `HostAdb` or `PackageInstaller`.
+
+#### 6. Custom `.vrom` Packaging & Full LineageOS 20 ROM — `custom-rom/`
 - **Fast offline `.vrom` repack (`custom-rom/repack_vrom.py`)**: injects the VOS guest HALs, `vos-clip.jar`, RRO overlay, and config into an existing `.vrom` or Waydroid OTA image using `e2fsck`, `resize2fs`, and `debugfs` (no full AOSP checkout needed). See [docs/CUSTOM_ROM.md](docs/CUSTOM_ROM.md).
 - **Full LineageOS 20 ROM build (`custom-rom/lineage20/build_rom.sh`)**: builds `lineage_vos_arm64-userdebug` (`core_64_bit_only.mk`) from LineageOS 20 + Waydroid device/vendor/hardware trees (`local_manifests/vos.xml`) on a 32 GB RAM / 300+ GB disk Linux host.
 
@@ -259,7 +269,10 @@ bash scripts/build_helper.sh third_party/wayondroid "$ANDROID_HOME"
 # 4. (Optional) Rebuild gfxstream + Mesa gfxstream-vk + kumquat GPU stack from source
 # ANDROID_HOME="$ANDROID_HOME" bash third_party/wayondroid/scripts/gpu/build-gpu.sh
 
-# 5. Run unit tests and build the debug APK
+# 5. (Optional) Rebuild LSPosed + Riru Zygote bridge (already staged in jniLibs/ and assets/guest/lsposed/)
+# bash scripts/build_lsposed.sh "$ANDROID_HOME"
+
+# 6. Run unit tests and build the debug APK (also builds :stub template APK)
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
@@ -305,9 +318,11 @@ Apps that enforce Play Integrity hardware attestation or detect userspace contai
 - [x] Guest-only root (`su`), APK/split-APK & live shared-folder transfer, guest ADB
 - [x] 6 custom guest HAL daemons (SIM/RIL, Camera, Wi-Fi, GNSS, Sensors, System) + bidirectional clipboard sync (`vos-clip.jar`)
 - [x] Region, device identity, and OpenStreetMap location spoofing + thermal guard
-- [ ] Magisk and LSPosed integration inside `.vrom`
+- [x] LSPosed (Riru via `LD_PRELOAD` + Dobby) inside the guest container
+- [x] Guest notifications forwarding, app drawer launcher & host App-Drawer stub APKs
+- [x] Container filesystem snapshots (capture, restore, delete)
 - [ ] Location joystick overlay
-- [ ] Snapshots, export/import backup archives, repair, and factory reset
+- [ ] `.nbx` export/import backup archives, repair, and factory reset
 - [ ] Custom Android 12 (`LineageOS 19.1`) container ROM — see [docs/ANDROID12.md](docs/ANDROID12.md)
 
 ## 🙏 Credits and acknowledgments
@@ -325,7 +340,9 @@ VOS would not exist without the open-source projects and authors it builds upon.
 | **crosvm / magma-gpu Authors (`rutabaga_gfx`)** | Kumquat virtgpu/gralloc server (`libvine_kumquat.so`) | BSD-3-Clause / Apache-2.0 | [github.com/magma-gpu/rutabaga_gfx](https://github.com/magma-gpu/rutabaga_gfx) |
 | **sphi (`cleat`)** | Test orchestrator for the `tawcroot` test suite | Open Source | [codeberg.org/sphi/cleat](https://codeberg.org/sphi/cleat) |
 | **Anbox & redroid Authors** | Foundational Android-in-a-container architecture | GPL-3.0 / Apache-2.0 | [github.com/anbox/anbox](https://github.com/anbox/anbox) · [github.com/remote-android/redroid-doc](https://github.com/remote-android/redroid-doc) |
-| **Muntashir Akon (`MuntashirAkon`)** | `libadb-android` & `sun-security-android` for on-device Wireless debugging ADB pairing & guest ADB | GPL-3.0 / Apache-2.0 | [github.com/MuntashirAkon/libadb-android](https://github.com/MuntashirAkon/libadb-android) |
+| **Muntashir Akon (`MuntashirAkon`)** | `libadb-android` & `sun-security-android` for on-device Wireless debugging ADB pairing & guest/host ADB | GPL-3.0 / Apache-2.0 | [github.com/MuntashirAkon/libadb-android](https://github.com/MuntashirAkon/libadb-android) |
+| **LSPosed & libxposed Developers** | Xposed framework (`LSPosed` v1.9.2, `libxposed/api`, `libxposed/service`) running inside the guest | GPL-3.0 / Apache-2.0 | [github.com/LSPosed/LSPosed](https://github.com/LSPosed/LSPosed) · [github.com/libxposed](https://github.com/libxposed) |
+| **RikkaApps (`Riru`) & jmpews (`Dobby`)** | Riru module ABI and Dobby inline hooking library powering VOS's non-ptrace `libvos_riru.so` Zygote loader | MIT / Apache-2.0 | [github.com/RikkaApps/Riru](https://github.com/RikkaApps/Riru) · [github.com/jmpews/Dobby](https://github.com/jmpews/Dobby) |
 | **Google Conscrypt Authors** | TLS security provider used during Wireless debugging ADB pairing | Apache-2.0 | [github.com/google/conscrypt](https://github.com/google/conscrypt) |
 | **OpenStreetMap & Nominatim Contributors / Esri** | Map tiles and geocoding search in the location picker | ODbL / Attribution | [openstreetmap.org](https://www.openstreetmap.org) |
 | **Jetpack Compose, Roboto Flex & JetBrains Mono** | Material 3 UI toolkit and typography | Apache-2.0 / SIL OFL | [developer.android.com/jetpack/compose](https://developer.android.com/jetpack/compose) |

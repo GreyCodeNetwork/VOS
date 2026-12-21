@@ -73,7 +73,8 @@ class FakeEngine(private val host: HostInfo) : VmEngine {
             val t = System.currentTimeMillis() / 1000.0
             val booting = flowFor(vmId).value is VmState.Booting
             val ramGb = (v?.effectiveRamGb(host.ramGb) ?: p.ramGb) * if (booting) 0.3 else 0.6
-            emit(Health(p.fps - (abs(sin(t)) * 3).roundToInt(), host.tempC(), (ramGb * 1e9).toLong(), throttled = false))
+            val targetFps = v?.effectiveRefreshHz(host.maxRefreshHz) ?: p.fps
+            emit(Health(targetFps - (abs(sin(t)) * 3).roundToInt(), host.tempC(), (ramGb * 1e9).toLong(), throttled = false))
             delay(1500)
         }
     }
@@ -103,7 +104,7 @@ class FakeEngine(private val host: HostInfo) : VmEngine {
         "[0.08] container: pid/mount ns ready · shared host kernel",
         "[0.31] init: starting servicemanager, vold",
         "[0.64] gralloc: gfxstream · Vulkan · ${host.gpu}",
-        "[1.02] surfaceflinger: ${vm.res.replace('×', 'x')} @ ${Catalog.preset(vm.preset).fps}",
+        "[1.02] surfaceflinger: ${vm.res.replace('×', 'x')} @ ${vm.effectiveRefreshHz(host.maxRefreshHz)}",
         "[1.47] zygote64: started",
         if (vm.root) "[2.30] magisk: su daemon ready" else "[2.30] keystore: ready",
         "[2.88] sys.boot_completed=1",

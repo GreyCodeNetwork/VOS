@@ -21,6 +21,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.os.BundleCompat
 import io.greycode.vos.adb.GuestEntry
+import io.greycode.vos.bridge.HostStubManager
 import io.greycode.vos.engine.FakeEngine
 import io.greycode.vos.engine.VmEngine
 import io.greycode.vos.engine.VmState
@@ -227,6 +228,22 @@ abstract class VmService : Service() {
                 }
             },
             scope.launch {
+                e.guestPackageRemovedEvents().collect { (vmId, pkg) ->
+                    val curClients = clients.toList()
+                    if (curClients.isEmpty()) {
+                        runCatching {
+                            HostStubManager.uninstallAppStub(this@VmService, vmId, pkg, fallbackToPackageManager = true)
+                        }
+                    } else {
+                        val b = android.os.Bundle().apply {
+                            putString("vmId", vmId)
+                            putString("pkg", pkg)
+                        }
+                        curClients.forEach { send(it, VmProtocol.MSG_PKG_REMOVED, b) }
+                    }
+                }
+            },
+            scope.launch {
                 while (isActive) {
                     if (state is VmState.Running || state is VmState.Booting) beat(config.id)
                     delay(Heartbeat.INTERVAL_MS)
@@ -273,8 +290,12 @@ abstract class VmService : Service() {
         stopping = true
         if (config != null) {
             Heartbeat.write(this, config.id, Heartbeat(Heartbeat.STOPPED, System.currentTimeMillis(), slot, Process.myPid()))
+            val uiDetached = clients.isEmpty()
             scope.launch {
                 runCatching { engine?.stop(config.id) }
+                if (uiDetached) {
+                    runCatching { HostStubManager.syncOnVmStopped(this@VmService, config) }
+                }
                 finish()
             }
         } else finish()

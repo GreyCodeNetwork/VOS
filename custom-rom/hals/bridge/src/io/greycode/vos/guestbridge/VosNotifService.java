@@ -1,7 +1,10 @@
 package io.greycode.vos.guestbridge;
 
 import android.app.Notification;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -79,25 +82,64 @@ public final class VosNotifService extends NotificationListenerService {
     private volatile LocalSocket activeSocket = null;
     private Thread bridgeThread = null;
     private int nextSeq = 1;
+    private boolean pkgReceiverRegistered = false;
+    private final BroadcastReceiver pkgReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
+            if (intent.getData() == null) return;
+            String pkg = intent.getData().getSchemeSpecificPart();
+            if (pkg == null || pkg.isEmpty()) return;
+            appLabelCache.remove(pkg);
+            notifIconCache.remove(pkg);
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("event", "package_removed");
+                payload.put("pkg", pkg);
+                sendPush(OP_SYS_APPS, payload.toString());
+            } catch (Throwable ignored) {}
+        }
+    };
 
     @Override
     public void onCreate() {
         super.onCreate();
+        registerPkgReceiver();
         startBridge();
     }
 
     @Override
     public void onListenerConnected() {
         super.onListenerConnected();
+        registerPkgReceiver();
         startBridge();
     }
 
     @Override
     public void onDestroy() {
         running = false;
+        if (pkgReceiverRegistered) {
+            try { unregisterReceiver(pkgReceiver); } catch (Throwable ignored) {}
+            pkgReceiverRegistered = false;
+        }
         closeSocket();
         workers.shutdownNow();
         super.onDestroy();
+    }
+
+    private synchronized void registerPkgReceiver() {
+        if (pkgReceiverRegistered) return;
+        try {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
+            filter.addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED);
+            filter.addDataScheme("package");
+            registerReceiver(pkgReceiver, filter);
+            pkgReceiverRegistered = true;
+        } catch (Throwable t) {
+            Log.w(TAG, "registerPkgReceiver failed: " + t.getMessage());
+        }
     }
 
     private synchronized void startBridge() {

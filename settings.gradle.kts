@@ -14,4 +14,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "VOS"
-include(":app")
+include(":app", ":stub")

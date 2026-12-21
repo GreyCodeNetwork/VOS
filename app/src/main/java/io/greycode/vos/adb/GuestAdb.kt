@@ -304,7 +304,7 @@ object GuestAdb {
         }
     }
 
-    private fun syncPush(adb: VosAdb, src: File, remotePath: String) {
+    internal fun syncPush(adb: VosAdb, src: File, remotePath: String) {
         adb.openStream("sync:").use { stream ->
             val input = stream.openInputStream()
             syncPushToStream(

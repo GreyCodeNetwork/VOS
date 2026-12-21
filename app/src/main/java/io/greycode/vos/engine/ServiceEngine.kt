@@ -66,6 +66,7 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
     private val states = ConcurrentHashMap<String, MutableStateFlow<VmState>>()
     private val healths = ConcurrentHashMap<String, MutableSharedFlow<Health>>()
     private val guestClipboard = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    private val guestPkgRemoved = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 8)
     private val links = ConcurrentHashMap<String, Link>()
     private val pendingSurface = ConcurrentHashMap<String, android.os.Bundle>()
     private val calls = ConcurrentHashMap<Int, kotlinx.coroutines.CompletableDeferred<Result<String>>>()
@@ -108,6 +109,11 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
                         )
                     }
                     VmProtocol.MSG_CLIPBOARD -> msg.data.getString("text")?.let { guestClipboard.tryEmit(it) }
+                    VmProtocol.MSG_PKG_REMOVED -> {
+                        val removedVm = msg.data.getString("vmId") ?: vmId
+                        val pkg = msg.data.getString("pkg")
+                        if (!pkg.isNullOrBlank()) guestPkgRemoved.tryEmit(removedVm to pkg)
+                    }
                 }
             }
         })
@@ -284,6 +290,8 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
         request(vmId, VmProtocol.OP_CLIPBOARD, 5_000) { putString("text", text) }.map { }
 
     override fun clipboardEvents(): Flow<String> = guestClipboard
+
+    override fun guestPackageRemovedEvents(): Flow<Pair<String, String>> = guestPkgRemoved
 
     override suspend fun listGuestApps(vmId: String): Result<List<GuestApp>> =
         request(vmId, VmProtocol.OP_LIST_APPS, 15_000) { }

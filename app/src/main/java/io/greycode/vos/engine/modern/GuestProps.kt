@@ -1,5 +1,6 @@
 package io.greycode.vos.engine.modern
 
+import android.content.res.AssetManager
 import android.system.Os
 import io.greycode.vos.bridge.SharedFolder
 import io.greycode.vos.bridge.Spoof
@@ -97,12 +98,14 @@ object GuestProps {
             "persist.vos.location.mode=${vm.hardware.locationMode}",
             "persist.vos.sensors.mode=${vm.hardware.sensorMode}",
         )
-        val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + hwProps + extra
+        val xposedProps = if (vm.xposed) listOf("dalvik.vm.dex2oat-flags=--inline-max-code-units=0") else emptyList()
+        val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + hwProps + xposedProps + extra
         File(guest, "vos.prop").writeText(props.joinToString(NL, postfix = NL))
         val remove = rom.remove +
             LEGACY_NESTBOX_PATHS +
             "/system/product/overlay/VosConnectivityOverlay.apk" +
-            (if (vm.root) emptyList() else listOf(SU))
+            (if (vm.root) emptyList() else listOf(SU)) +
+            (if (vm.xposed) emptyList() else LSPOSED_PATHS)
         File(guest, "vos.remove").writeText(remove.joinToString(NL, postfix = NL))
         // Left by the removed Android 10 port
         File(guest, "vos.compat-q").delete()
@@ -114,6 +117,7 @@ object GuestProps {
         if (assets.list("guest/${rom.id}").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/${rom.id}", files)
         ensureSimApn(File(files, "system/etc/apns-conf.xml"), Spoof.resolvedSim(vm.spoof, hostSim))
         stageGuestAdbFiles(files, adbPort, adbPublicKeyLine)
+        if (vm.xposed) stageGuestLsposedFiles(assets, libDir, files)
         // Force TelephonyProvider.onCreate() to verify apns-conf.xml checksum against telephony.db on boot.
         File(guest, "rootless/data/user_de/0/com.android.providers.telephony/shared_prefs/build-id.xml").delete()
         val nbsu = File(libDir, "libnbsu.so")
@@ -161,8 +165,83 @@ object GuestProps {
         Os.chmod(rcFile.path, 0b110_100_100)
     }
 
+    private fun stageGuestLsposedFiles(assets: AssetManager, libDir: String, files: File) {
+        if (assets.list("guest/lsposed").orEmpty().isEmpty()) return
+        val modDir = File(files, "system/etc/vos-lsposed/riru_lsposed").apply { mkdirs() }
+        copyAssetTree(assets, "guest/lsposed", modDir)
+        val managerSrc = File(modDir, "manager.apk")
+        if (managerSrc.isFile) {
+            install(managerSrc, File(files, "system/app/LSPosedManager/LSPosedManager.apk"), 0b110_100_100)
+        }
+        val riru = File(libDir, "libvos_riru.so")
+        val lspd = File(libDir, "libvos_lspd.so")
+        val daemon = File(libDir, "libvos_daemon.so")
+        if (riru.isFile) install(riru, File(files, "system/lib64/libvos_riru.so"), 0b111_101_101)
+        if (lspd.isFile) install(lspd, File(files, "system/lib64/libvos_lspd.so"), 0b111_101_101)
+        if (daemon.isFile) install(daemon, File(files, "system/lib64/libdaemon.so"), 0b111_101_101)
+
+        val script = File(files, "system/etc/vos-lsposed/vos-lspd.sh").apply {
+            parentFile?.mkdirs()
+            writeText(
+                "#!/system/bin/sh\n" +
+                    "mkdir -p /data/adb/lspd\n" +
+                    "exec >>/data/adb/lspd/daemon_boot.log 2>&1\n" +
+                    "echo \"[vos-lspd] starting pid=\$\$\"\n" +
+                    "cd /system/etc/vos-lsposed/riru_lsposed || exit 1\n" +
+                    "exec /system/bin/app_process64 -Djava.class.path=/system/etc/vos-lsposed/riru_lsposed/daemon.apk " +
+                    "-Djava.library.path=/system/lib64 -Dlsp.library.path=/system/lib64 /system/bin --nice-name=lspd org.lsposed.lspd.Main\n",
+            )
+        }
+        Os.chmod(script.path, 0b111_101_101)
+
+        val rcFile = File(files, "system/product/etc/init/vos-lsposed.rc").apply {
+            parentFile?.mkdirs()
+            writeText(
+                "# VOS LSPosed container integration\n" +
+                    "on post-fs-data\n" +
+                    "    mkdir /data/adb 0700 root root\n" +
+                    "    mkdir /data/adb/lspd 0700 root root\n\n" +
+                    "service vos-lspd /system/etc/vos-lsposed/vos-lspd.sh\n" +
+                    "    class main\n" +
+                    "    user root\n" +
+                    "    group root readproc\n" +
+                    "    onrestart restart vos-lspd\n\n" +
+                    "service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server\n" +
+                    "    override\n" +
+                    "    class main\n" +
+                    "    priority -20\n" +
+                    "    user root\n" +
+                    "    group root readproc reserved_disk\n" +
+                    "    setenv LD_PRELOAD /system/lib64/libvos_riru.so\n" +
+                    "    socket zygote stream 660 root system\n" +
+                    "    socket usap_pool_primary stream 660 root system\n" +
+                    "    onrestart exec_background - system system -- /system/bin/vdc volume abort_fuse\n" +
+                    "    onrestart write /sys/power/state on\n" +
+                    "    onrestart write /sys/power/wake_lock zygote_kwl\n" +
+                    "    onrestart restart audioserver\n" +
+                    "    onrestart restart cameraserver\n" +
+                    "    onrestart restart media\n" +
+                    "    onrestart restart media.tuner\n" +
+                    "    onrestart restart netd\n" +
+                    "    onrestart restart wificond\n" +
+                    "    task_profiles ProcessCapacityHigh\n" +
+                    "    critical window=\${zygote.critical_window.minute:-off} target=zygote-fatal\n",
+            )
+        }
+        Os.chmod(rcFile.path, 0b110_100_100)
+    }
+
     private const val SU = "/system/xbin/su"
     private const val NL = "\n"
+
+    private val LSPOSED_PATHS = listOf(
+        "/system/lib64/libvos_riru.so",
+        "/system/lib64/libvos_lspd.so",
+        "/system/lib64/libdaemon.so",
+        "/system/etc/vos-lsposed",
+        "/system/product/etc/init/vos-lsposed.rc",
+        "/system/app/LSPosedManager",
+    )
 
     /** Leftovers from pre-rebrand Nestbox overlays that would conflict with VOS HAL manifests/init. */
     private val LEGACY_NESTBOX_PATHS = listOf(

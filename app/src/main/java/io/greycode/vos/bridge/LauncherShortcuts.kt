@@ -54,6 +54,27 @@ object LauncherShortcuts {
     fun shortcutId(vmId: String, pkg: String): String = "$SHORTCUT_PREFIX${vmId}_$pkg"
 
     /**
+     * Renders a guest app icon WITHOUT the host VOS badge (used for dynamic mini stub APK
+     * shortcuts in the host app drawer). Falls back to a clean letter tile if [appIcon] is null.
+     */
+    fun unbadgedIconBitmap(appIcon: Bitmap?, label: String = "", sizePx: Int = ICON_PX): Bitmap {
+        val target = sizePx.coerceAtLeast(32)
+        if (appIcon == null) return fallbackAppBitmap(label, target)
+        if (appIcon.width == target && appIcon.height == target && appIcon.config == Bitmap.Config.ARGB_8888) {
+            return appIcon.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        return Bitmap.createScaledBitmap(appIcon, target, target, true)
+    }
+
+    fun unbadgedIconPng(appIcon: Bitmap?, label: String = "", sizePx: Int = ICON_PX): ByteArray {
+        val bmp = unbadgedIconBitmap(appIcon, label, sizePx)
+        val out = java.io.ByteArrayOutputStream(8192)
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        return out.toByteArray()
+    }
+
+    /**
      * Composites a guest app icon with the host VM (VOS) app logo badged on the bottom-right side.
      * Falls back to a clean letter/Android glyph if [appIcon] is null.
      */

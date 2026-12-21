@@ -7,11 +7,13 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import io.greycode.vos.adb.GuestAdb
 import io.greycode.vos.adb.GuestEntry
+import io.greycode.vos.adb.HostAdb
 import io.greycode.vos.adb.PairState
 import io.greycode.vos.adb.PairingService
 import io.greycode.vos.adb.ProcessLimit
 import io.greycode.vos.engine.MachineFiles
 import io.greycode.vos.engine.NoFreeSlotException
+import io.greycode.vos.engine.SnapshotManager
 import io.greycode.vos.service.Heartbeat
 import io.greycode.vos.service.VmService
 import io.greycode.vos.xiaomi.XiaomiIntents
@@ -51,8 +53,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import io.greycode.vos.bridge.HostApp
 import io.greycode.vos.bridge.HostApps
+import io.greycode.vos.bridge.HostStubManager
 import io.greycode.vos.bridge.LauncherShortcuts
 import io.greycode.vos.bridge.SharedFolder
+import io.greycode.vos.bridge.StubInstallMethod
+import io.greycode.vos.bridge.StubInstallResult
+import io.greycode.vos.bridge.StubUninstallResult
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.text.SimpleDateFormat
@@ -68,6 +74,7 @@ data class WizardDraft(
     val name: String,
     val preset: String,
     val res: String = "1080×2400",
+    val refreshHz: Int? = null,
     val root: Boolean = true,
     val xposed: Boolean = true,
     val gms: Boolean = false,
@@ -135,6 +142,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val guestAppIcons: StateFlow<Map<String, Bitmap>> = _guestAppIcons.asStateFlow()
     private val _guestAppsLoading = MutableStateFlow(false)
     val guestAppsLoading: StateFlow<Boolean> = _guestAppsLoading.asStateFlow()
+    private val _stubBusy = MutableStateFlow<Set<String>>(emptySet())
+    val stubBusy: StateFlow<Set<String>> = _stubBusy.asStateFlow()
+    private val _snapshotBusy = MutableStateFlow<Map<String, String>>(emptyMap())
+    val snapshotBusy: StateFlow<Map<String, String>> = _snapshotBusy.asStateFlow()
+    val installedStubPkgs: StateFlow<Set<String>> = HostStubManager.installedStubPkgs
     private val appsJson = Json { ignoreUnknownKeys = true }
 
     // Running screen
@@ -441,6 +453,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.IO) {
                 repeat(10) { if (Heartbeat.read(app, id)?.fresh() == true && Heartbeat.read(app, id)?.stopped == false) delay(500) }
                 LauncherShortcuts.removeShortcutsForVm(app, id)
+                HostStubManager.removeAllForVm(app, id, allowPackageManagerFallback = true)
                 MachineFiles.delete(app, id)
             }
             repo.remove(id)
@@ -471,9 +484,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 delay(1000)
             }
             if (!ready) return@launch
-            // Give VosBridge/adbd a brief beat after boot completes on cold start
+            // Give VosBridge/adbd time to connect after boot completes on cold start
             var lastErr: String? = null
-            for (attempt in 0 until 5) {
+            for (attempt in 0 until 10) {
                 val res = engine.launchGuestApp(vmId, launchPkg)
                 if (res.isSuccess) return@launch
                 lastErr = res.exceptionOrNull()?.message
@@ -511,6 +524,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshGuestApps(vmId: String) {
         val vm = repo.get(vmId) ?: return
         loadCachedGuestApps(vmId)
+        viewModelScope.launch(Dispatchers.IO) { HostStubManager.refreshInstalledState(app) }
         if (status(vm) != VmStatus.Running) return
         _guestAppsLoading.value = true
         viewModelScope.launch {
@@ -525,6 +539,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         f.writeText(appsJson.encodeToString(ListSerializer(GuestApp.serializer()), list))
                     }
                     loadCachedIcons(vmId, list)
+                }
+                val livePkgs = list.mapTo(HashSet()) { it.pkg }
+                val missingPkgs = (
+                    repo.get(vmId)?.hardware?.hostAppDrawerApps.orEmpty() +
+                        HostStubManager.entriesForVm(app, vmId).map { it.guestPkg }
+                    ).distinct().filter { it !in livePkgs }
+                if (missingPkgs.isNotEmpty()) {
+                    repo.update(vmId) { cur ->
+                        cur.copy(
+                            hardware = cur.hardware.copy(
+                                hostAppDrawerApps = cur.hardware.hostAppDrawerApps.filter { it in livePkgs },
+                                notificationAllowedApps = cur.hardware.notificationAllowedApps.filter { it in livePkgs },
+                            ),
+                        )
+                    }
+                    launch(Dispatchers.IO) {
+                        for (pkg in missingPkgs) {
+                            HostStubManager.uninstallAppStub(app, vmId, pkg, fallbackToPackageManager = true)
+                        }
+                    }
                 }
                 // Fetch missing icons in background (non-system first for snappy preview)
                 launch(Dispatchers.IO) {
@@ -576,6 +610,97 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (status(updated) == VmStatus.Running) {
             viewModelScope.launch { engine.applyHardware(vmId, updated.hardware) }
         }
+    }
+
+    fun hasHostAdbPaired(): Boolean = HostAdb.hasPairedIdentity(app)
+
+    fun refreshHostStubs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            HostStubManager.refreshInstalledState(app)
+        }
+    }
+
+    fun toggleHostAppDrawerOnlyWhileRunning(vmId: String) {
+        val vm = repo.get(vmId) ?: return
+        val next = !vm.hardware.hostAppDrawerOnlyWhileRunning
+        repo.update(vmId) { it.copy(hardware = it.hardware.copy(hostAppDrawerOnlyWhileRunning = next)) }
+        val updated = repo.get(vmId) ?: return
+        val isRunning = status(updated) == VmStatus.Running
+        viewModelScope.launch(Dispatchers.IO) {
+            if (next && !isRunning) {
+                HostStubManager.syncOnVmStopped(app, updated)
+            } else if (!next && updated.hardware.hostAppDrawerApps.isNotEmpty()) {
+                val cached = _guestApps.value[vmId].orEmpty()
+                HostStubManager.syncOnVmRunning(app, updated, cached) { pkg ->
+                    val outFile = LauncherShortcuts.iconFile(app, vmId, pkg)
+                    if (isRunning) engine.getGuestAppIcon(vmId, pkg, outFile)
+                    LauncherShortcuts.loadCachedIcon(app, vmId, pkg)
+                }
+            }
+        }
+    }
+
+    fun toggleGuestAppDrawerShortcut(vmId: String, guestApp: GuestApp) {
+        val vm = repo.get(vmId) ?: return
+        val key = "$vmId:${guestApp.pkg}"
+        if (key in _stubBusy.value) return
+        val stubPkg = HostStubManager.stubPackageFor(vmId, guestApp.pkg)
+        val currentlyEnabled = guestApp.pkg in vm.hardware.hostAppDrawerApps
+        val currentlyInstalled = HostStubManager.isPackageInstalled(app, stubPkg)
+
+        viewModelScope.launch {
+            _stubBusy.update { it + key }
+            try {
+                if (currentlyEnabled || currentlyInstalled) {
+                    repo.update(vmId) { cur ->
+                        cur.copy(hardware = cur.hardware.copy(hostAppDrawerApps = cur.hardware.hostAppDrawerApps.filterNot { it == guestApp.pkg }))
+                    }
+                    when (val res = HostStubManager.uninstallAppStub(app, vmId, guestApp.pkg, fallbackToPackageManager = true)) {
+                        StubUninstallResult.AlreadyAbsent -> showToast("Removed ${guestApp.label} from host app list")
+                        is StubUninstallResult.Uninstalled -> showToast(
+                            if (res.method == StubInstallMethod.Adb) "Removed ${guestApp.label} from host app list"
+                            else "Confirm removal for ${guestApp.label}",
+                        )
+                        is StubUninstallResult.Failed -> showToast(res.message)
+                    }
+                    return@launch
+                }
+
+                val updatedApps = (vm.hardware.hostAppDrawerApps + guestApp.pkg).distinct().sorted()
+                repo.update(vmId) { cur ->
+                    cur.copy(hardware = cur.hardware.copy(hostAppDrawerApps = updatedApps))
+                }
+                val isRunning = status(vm) == VmStatus.Running
+                if (vm.hardware.hostAppDrawerOnlyWhileRunning && !isRunning) {
+                    showToast("${guestApp.label} will appear in host app list when ${vm.name} runs")
+                    return@launch
+                }
+
+                var bmp = _guestAppIcons.value[key]
+                    ?: withContext(Dispatchers.IO) { LauncherShortcuts.loadCachedIcon(app, vmId, guestApp.pkg) }
+                if (bmp == null && isRunning) {
+                    val outFile = LauncherShortcuts.iconFile(app, vmId, guestApp.pkg)
+                    engine.getGuestAppIcon(vmId, guestApp.pkg, outFile)
+                    bmp = withContext(Dispatchers.IO) { LauncherShortcuts.loadCachedIcon(app, vmId, guestApp.pkg) }
+                    if (bmp != null) _guestAppIcons.update { it + (key to bmp) }
+                }
+
+                when (val res = HostStubManager.installAppStub(app, vmId, guestApp.pkg, guestApp.label, bmp, fallbackToPackageManager = true)) {
+                    is StubInstallResult.Installed -> showToast(
+                        if (res.method == StubInstallMethod.Adb) "Added ${guestApp.label} to host app list"
+                        else "Confirm install for ${guestApp.label}",
+                    )
+                    is StubInstallResult.Failed -> showToast(res.message)
+                }
+            } finally {
+                _stubBusy.update { it - key }
+            }
+        }
+    }
+
+    fun previewAppIcon(vmId: String, guestApp: GuestApp): Bitmap {
+        val raw = _guestAppIcons.value["$vmId:${guestApp.pkg}"]
+        return LauncherShortcuts.unbadgedIconBitmap(raw, guestApp.label, 128)
     }
 
     fun pinGuestAppShortcut(vmId: String, guestApp: GuestApp) {
@@ -630,12 +755,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (st == VmStatus.Running || st == VmStatus.Booting) showToast("Applies on next restart")
     }
 
-    fun setResolution(id: String, res: String) {
+    fun setDisplay(id: String, res: String, refreshHz: Int?) {
         val vm = repo.get(id) ?: return
-        if (vm.res == res) return
-        repo.update(id) { it.copy(res = res) }
+        val normalizedRes = Catalog.parseResolution(res)?.let { (w, h) -> Catalog.formatResolution(w, h) } ?: vm.res
+        val normalizedHz = when {
+            refreshHz == null -> null
+            refreshHz <= 0 -> 0
+            else -> refreshHz.coerceIn(24, maxOf(host.maxRefreshHz, 240))
+        }
+        if (vm.res == normalizedRes && vm.refreshHz == normalizedHz) return
+        repo.update(id) { it.copy(res = normalizedRes, refreshHz = normalizedHz) }
         val st = status(vm)
         if (st == VmStatus.Running || st == VmStatus.Booting) showToast("Applies on next restart")
+    }
+
+    fun setResolution(id: String, res: String) {
+        val vm = repo.get(id) ?: return
+        setDisplay(id, res, vm.refreshHz)
     }
 
     /** Sets custom CPU core count and RAM cap (or clears to follow the preset when null). */
@@ -651,10 +787,71 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun takeSnapshot(id: String) {
         val vm = repo.get(id) ?: return
-        val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-        val size = "%.1f GB".format(Locale.US, 1.2 + vm.effectiveRamGb(host.ramGb) * 0.3)
-        repo.update(id) { it.copy(snapshots = listOf(Snapshot("Snapshot " + (it.snapshots.size + 1), "Today · $time", size)) + it.snapshots) }
-        showToast("Snapshot saved")
+        if (id in _snapshotBusy.value) return
+        val st = status(vm)
+        if (st == VmStatus.Running || st == VmStatus.Booting) {
+            showToast("Stop ${vm.name} first to take a snapshot")
+            return
+        }
+        viewModelScope.launch {
+            _snapshotBusy.update { it + (id to "Saving…") }
+            try {
+                val res = SnapshotManager.take(app, id, vm.snapshots.size + 1)
+                res.onSuccess { snap ->
+                    repo.update(id) { it.copy(snapshots = listOf(snap) + it.snapshots) }
+                    showToast("${snap.name} saved (${snap.size})")
+                }.onFailure { err ->
+                    showToast(err.message ?: "Snapshot failed")
+                }
+            } finally {
+                _snapshotBusy.update { it - id }
+            }
+        }
+    }
+
+    fun restoreSnapshot(id: String, snap: Snapshot) {
+        val vm = repo.get(id) ?: return
+        if (id in _snapshotBusy.value) return
+        val st = status(vm)
+        if (st == VmStatus.Running || st == VmStatus.Booting) {
+            showToast("Stop ${vm.name} first to restore a snapshot")
+            return
+        }
+        viewModelScope.launch {
+            _snapshotBusy.update { it + (id to "Restoring…") }
+            try {
+                val res = SnapshotManager.restore(app, id, snap)
+                res.onSuccess {
+                    showToast("Restored ${snap.name}")
+                }.onFailure { err ->
+                    showToast(err.message ?: "Could not restore snapshot")
+                }
+            } finally {
+                _snapshotBusy.update { it - id }
+            }
+        }
+    }
+
+    fun deleteSnapshot(id: String, snap: Snapshot) {
+        val vm = repo.get(id) ?: return
+        if (id in _snapshotBusy.value) return
+        viewModelScope.launch {
+            _snapshotBusy.update { it + (id to "Deleting…") }
+            try {
+                SnapshotManager.delete(app, id, snap)
+                repo.update(id) { cur ->
+                    val next = if (snap.id.isNotBlank()) {
+                        cur.snapshots.filterNot { it.id == snap.id }
+                    } else {
+                        cur.snapshots.filterNot { it.name == snap.name && it.time == snap.time && it.size == snap.size }
+                    }
+                    cur.copy(snapshots = next)
+                }
+                showToast("Deleted ${snap.name}")
+            } finally {
+                _snapshotBusy.update { it - id }
+            }
+        }
     }
 
     fun adbPort(vmId: String): Int = GuestAdb.portForVm(app, vmId)
@@ -704,7 +901,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val vm = VmConfig(
             id = repo.newId(), name = d.name.ifBlank { "Machine" }, engine = d.engine, romId = d.rom,
-            importUri = d.importUri, preset = d.preset, res = d.res,
+            importUri = d.importUri, preset = d.preset, res = d.res, refreshHz = d.refreshHz,
             root = d.root, xposed = d.xposed, gms = d.gms || Catalog.rom(d.rom).gms, keepAlive = d.keepAlive, shared = d.shared,
             spoof = SpoofProfile(simulateSim = s.defaultSimMode != "off"),
             hardware = HardwareProfile(
