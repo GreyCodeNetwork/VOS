@@ -31,6 +31,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.greycode.vos.VosApp
+import io.greycode.vos.host.GpuFallback
 import io.greycode.vos.host.HostInfo
 import io.greycode.vos.engine.VmState
 import io.greycode.vos.settings.AppSettings
@@ -328,7 +329,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             "battery" to c.battery(),
             "recents" to (flags["recents"] == true),
             "popup" to c.popup(),
-            "processes" to (flags["processes"] == true),
+            "processes" to (flags["processes"] == true || c.processLimitOff()),
         )
     }
 
@@ -360,6 +361,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         XiaomiIntents.wirelessDebugging(app)
     }
 
+    /** Android 14+: "Disable child process restrictions" is a switch there, so pairing is not needed. */
+    fun openDeveloperOptions() {
+        XiaomiIntents.wirelessDebugging(app)
+    }
+
     fun submitPairingCode(code: String) {
         viewModelScope.launch { ProcessLimit.pairAndFix(app, code) }
     }
@@ -368,11 +374,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         app.setup.finished = true
     }
 
+    val popupAvailable: Boolean get() = app.checks.popupAvailable
+    val processLimitExists: Boolean get() = app.checks.processLimitExists
+
     // ---- Settings
+    fun gpuFallbackActive(): Boolean = GpuFallback(app).active
+
     fun updateSettings(change: (AppSettings) -> AppSettings) {
         val prev = app.settings.settings.value
         app.settings.update(change)
         val cur = app.settings.settings.value
+        // Switching GPU acceleration by hand is a request to try the GPU again.
+        if (cur.gpuAcceleration != prev.gpuAcceleration) GpuFallback(app).clear()
 
         val simCamChanged = cur.simulateBothCameras != prev.simulateBothCameras
         val simModeChanged = cur.defaultSimMode != prev.defaultSimMode
@@ -871,7 +884,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- Wizard
-    private fun newDraft() = WizardDraft(name = "Machine " + (repo.vms.value.size + 1), preset = app.settings.settings.value.defaultPreset)
+    private fun newDraft() = WizardDraft(name = "Machine " + (repo.vms.value.size + 1), preset = app.settings.settings.value.defaultPreset, res = host.defaultResolution)
 
     fun setDraftImport(uri: Uri) {
         runCatching { app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }

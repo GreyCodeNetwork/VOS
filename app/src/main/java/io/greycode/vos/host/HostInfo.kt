@@ -5,28 +5,24 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.os.BatteryManager
 import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import android.telephony.TelephonyManager
 import android.view.Display
 import io.greycode.vos.bridge.Spoof
+import java.io.File
 import kotlin.math.roundToInt
 
 /** The phone VOS runs on, shown in the home host card and setup. */
 class HostInfo(private val context: Context) {
 
-    enum class Oem { Xiaomi, ColorOS, Other }
+    enum class Oem { Xiaomi, ColorOS, Samsung, Vivo, Huawei, Transsion, Asus, Other }
 
-    val oem: Oem = run {
-        val isMiui = prop("ro.mi.os.version.name").isNotBlank() || prop("ro.miui.ui.version.name").isNotBlank()
-        val isColorOs = prop("ro.build.version.oplusrom").isNotBlank() || prop("ro.build.version.oplusrom.display").isNotBlank()
-        when {
-            isMiui -> Oem.Xiaomi
-            isColorOs -> Oem.ColorOS
-            else -> Oem.Other
-        }
-    }
+    val oem: Oem = DeviceCompat.detectOem(Build.MANUFACTURER.orEmpty(), Build.BRAND.orEmpty(), { prop(it) })
 
     /** "OnePlus 12R" / "Redmi Note 14 Pro+" from OEM market name, else the model. */
     val deviceName: String = prop("ro.oplus.market.name")
@@ -36,7 +32,7 @@ class HostInfo(private val context: Context) {
 
     private val oplusVer: Pair<String, String>? = run {
         val disp = prop("ro.build.version.oplusrom.display")
-        val raw = prop("ro.build.version.oplusrom")
+        val raw = prop("ro.build.version.oplusrom").ifBlank { prop("ro.build.version.opporom") }
         val src = disp.ifBlank { raw }
         if (src.isBlank()) return@run null
         val brand = if (disp.contains("OxygenOS", true)) "OxygenOS" else "ColorOS"
@@ -60,19 +56,30 @@ class HostInfo(private val context: Context) {
             ?: "Android ${Build.VERSION.RELEASE}"
     }
 
-    val socModel: String = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE
+    val socModel: String = (if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "")
+        .takeUnless { it.isBlank() || it.equals(Build.UNKNOWN, true) }
+        ?: prop("ro.soc.model").ifBlank { prop("ro.board.platform") }.ifBlank { Build.HARDWARE }
 
     val socName: String = SOC_NAMES[socModel.uppercase()] ?: socModel
 
-    val gpu: String = when (socModel.uppercase()) {
-        "SDM845" -> "Adreno 630"
-        "SM7635" -> "Adreno 810"
-        "SM8550" -> "Adreno 740"
-        "SM8650" -> "Adreno 750"
-        else -> prop("ro.hardware.egl").ifBlank { "GPU" }
+    /** The driver's own name, so any Adreno, Mali, Xclipse or PowerVR is shown correctly. */
+    val gpu: String by lazy { glRendererName() ?: prop("ro.hardware.egl").ifBlank { "GPU" } }
+
+    /** Vulkan 1.1, which the GPU path builds on. */
+    val hasVulkan11: Boolean by lazy {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x401000)
+    }
+
+    val softwareRenderingSafe: Boolean by lazy {
+        DeviceCompat.softwareRenderingSafe(runCatching { File("/proc/cpuinfo").readText() }.getOrDefault(""))
     }
 
     val isArm64: Boolean = Build.SUPPORTED_ABIS.contains("arm64-v8a")
+
+    /** Why machines cannot run on this phone, or null. */
+    val blocker: String? = DeviceCompat.blocker(
+        isArm64, runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrDefault(DeviceCompat.GUEST_PAGE_SIZE),
+    )
 
     val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
 
@@ -100,6 +107,12 @@ class HostInfo(private val context: Context) {
         val h = (maxOf(mode.physicalWidth, mode.physicalHeight) and 1.inv()).coerceIn(640, 4096)
         "$w×$h"
     }.getOrDefault("1080×2400")
+
+    /** What a new machine starts with: this screen's shape, smaller on phones with little memory. */
+    val defaultResolution: String by lazy {
+        val (w, h) = nativeResolution.split('×').let { it[0].toInt() to it[1].toInt() }
+        DeviceCompat.defaultResolution(w, h, ramGb).let { (dw, dh) -> "$dw×$dh" }
+    }
 
     /** Marketing RAM size: 11.1 GiB of usable memory is sold as 12 GB. */
     val ramGb: Int = run {

@@ -100,12 +100,19 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
 |---|---|
 | **OnePlus 12R (`CPH2585`) · Snapdragon 8 Gen 2 · Adreno 740 · 16 GB · ColorOS 17 (Android 17)** | ✅ **Tested** — Android 13 + GApps boots and runs (up to 90 fps, GPU accelerated, Wi-Fi/SIM/GNSS/Camera/Clipboard/ADB) |
 | **Redmi Note 14 Pro+ · Snapdragon 7s Gen 3 · Adreno 810 · HyperOS 3 (Android 16)** | ✅ **Tested** — Android 13 + GApps boots and runs |
-| Other Snapdragon (Adreno) arm64 phones (ColorOS / OxygenOS / HyperOS / AOSP) | ❔ Expected to work (Adreno AHB shim included for Adreno 630/740/810 class drivers) |
-| MediaTek / Exynos (Mali) arm64 phones | ❔ Untested; GPU acceleration path not verified on Mali |
+| Other Snapdragon (Adreno) arm64 phones | ❔ Expected to work (Adreno AHB shim included for Adreno 630/740/810 class drivers) |
+| MediaTek, Exynos, Tensor and Kirin arm64 phones (Mali / Xclipse / PowerVR) | ❔ Untested; if the GPU cannot start a machine, VOS retries with software rendering where the CPU supports it |
+| Phones running with 16 KB memory pages | ❌ The Android 13 guest cannot load; VOS says so before downloading |
 | x86_64 emulators | 🧪 Demo engine only (UI testing) |
 
 **Minimum:** `arm64-v8a` phone, Android 10 (API 29+), 6 GB RAM, 8 GB free storage.
 **Recommended:** 12–16 GB RAM, Adreno GPU, Wi-Fi for the one-time Wireless debugging setup.
+
+VOS adapts to the phone it runs on:
+
+- **Graphics:** a machine starts on the phone's GPU. If the GPU driver stops it from booting, VOS starts it again with software rendering and remembers that until the phone or VOS is updated. Software rendering is slower, and is not used on Armv9 chips that hide SVE, where it crashes. *Settings › GPU acceleration* off and on tries the GPU again.
+- **Memory:** presets give a machine at most 2 GB on 4 GB phones and 3 GB on 6 GB phones, and new machines default to a smaller screen there.
+- **Setup:** the steps match Samsung, vivo/iQOO, Huawei/Honor, Tecno/Infinix/itel and ASUS as well as ColorOS and Xiaomi. Steps a phone does not have are left out.
 
 > [!NOTE]
 > 32-bit-only guest systems (such as Android 4.4) cannot run: modern SoCs like Snapdragon 8 Gen 2 / 7s Gen 3 and `waydroid_arm64_only` guests are 64-bit only.
@@ -118,7 +125,7 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
 
 ## 🛠 First-time setup
 
-VOS detects your phone's OS (`ColorOS` on OnePlus/OPPO/realme, `Xiaomi` on HyperOS/MIUI, or generic Android) and opens the matching setup screen on first launch:
+VOS detects your phone's maker and opens the matching setup screen on first launch. **Skip for now** leaves it at any point. For ColorOS and Xiaomi the steps are:
 
 | Check | ColorOS (OnePlus / OPPO / realme) | HyperOS / MIUI (Xiaomi / Redmi / POCO) |
 |---|---|---|
@@ -129,7 +136,7 @@ VOS detects your phone's OS (`ColorOS` on OnePlus/OPPO/realme, `Xiaomi` on Hyper
 | **Background process limit** | Developer options › Wireless debugging | Developer options › Wireless debugging |
 
 **Lifting Android's 32-process limit (no PC required):**
-Android kills apps whose child processes exceed 32 (`max_phantom_processes`), while a guest Android runs 60+ processes. VOS disables this limit via local Wireless debugging:
+Android 12 and newer kill apps whose child processes exceed 32 (`max_phantom_processes`), while a guest Android runs 60+ processes. On Android 14+, turn on **Disable child process restrictions** in Developer options if your phone has it. Otherwise VOS disables this limit via local Wireless debugging:
 
 1. Connect to Wi-Fi and tap **Fix** on **Background process limit**.
 2. Enable **Wireless debugging** in Developer options and tap **Pair device with pairing code**.

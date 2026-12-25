@@ -172,9 +172,13 @@ class CameraBridge(private val context: Context) {
 
         val cm = context.getSystemService(CameraManager::class.java) ?: return false
         val facing = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
-        val targetId = cm.cameraIdList.firstOrNull { id ->
-            cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == facing
-        } ?: cm.cameraIdList.firstOrNull() ?: return false
+        // Throws on phones whose camera service is off or restricted; tablets may have one lens or none.
+        val targetId = runCatching {
+            val ids = cm.cameraIdList
+            ids.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == facing
+            } ?: ids.firstOrNull()
+        }.getOrNull() ?: return false
 
         val t = HandlerThread("vos-camera").apply { start() }
         val h = Handler(t.looper)

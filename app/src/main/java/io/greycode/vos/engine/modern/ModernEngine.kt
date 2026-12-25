@@ -15,6 +15,8 @@ import io.greycode.vos.engine.ProcUtil
 import io.greycode.vos.engine.VmEngine
 import io.greycode.vos.engine.VmState
 import io.greycode.vos.engine.rom.RomStore
+import io.greycode.vos.host.DeviceCompat
+import io.greycode.vos.host.GpuFallback
 import io.greycode.vos.host.HostInfo
 import io.greycode.vos.settings.AppSettings
 import io.greycode.vos.vm.Catalog
@@ -29,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -46,6 +49,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
 
 /**
@@ -75,6 +79,14 @@ class ModernEngine(
     private var viewW = 0
     private var viewH = 0
     private var watchdog: Job? = null
+    private var eventsJob: Job? = null
+    private val gpuFallback = GpuFallback(context)
+    private var gpuInUse = false
+    private var fallbackJob: Job? = null
+    /** Software rendering replaced the GPU during this start; remembered once the guest is up. */
+    private var retriedWithoutGpu = false
+    /** One boot attempt. Failures reported by an attempt that was already replaced are ignored. */
+    private val attempt = AtomicInteger()
 
     private fun guestDir(id: String) = File(base, "$id/guest")
 
@@ -149,76 +161,144 @@ class ModernEngine(
         this.vm = vm
         if (surface != null) this.surface = surface
         synchronized(log) { log.clear() }
+        retriedWithoutGpu = false
         line("[vos] Modern engine · Wayondroid · ${vm.name}", 0f)
         try {
+            // Before the download, not after it.
+            host.blocker?.let { return fail(it) }
             prepare(vm) { p, t -> line(t, p * 0.4f) }
-            line("[vos] starting rootless engine", 0.42f)
-            val link = HelperLink(scope, listOf(nativeLib("libvine_helper.so"), "--rootless", "--base", base.path))
-            helper = link
-            scope.launch { link.events.collect(::onEvent) }
-            link.connect()
-            val p = Catalog.preset(vm.preset)
-            val fps = vm.effectiveRefreshHz(host.maxRefreshHz)
-            val cores = vm.effectiveCores(host.cpuCores)
-            val ramGb = vm.effectiveRamGb(host.ramGb)
-            val (w, h) = (Catalog.parseResolution(vm.res) ?: (720 to 1600))
-            val dm = context.resources.displayMetrics
-            val dpi = (dm.densityDpi * w / dm.widthPixels.coerceAtLeast(1)).coerceIn(160, 640)
-            line("[vos] boot ${w}x$h @ $fps · ${cores}c ${ramGb}GB · ${if (settings.gpuAcceleration) "GPU (gfxstream)" else "software rendering"}", 0.45f)
-            // The rootfs only exists after the first boot extracts it, so this applies from the second boot.
-            // VOS's engine build applies these on every start, from the first boot.
-            val rom = Catalog.rom(vm.romId)
-            val gpu = settings.gpuAcceleration && rom.sdk >= 33
-            val vkHwui = gpu && settings.skiaVulkan
-            hwBridge?.stop()
-            wifiSyncJob?.cancel()
-            val tawcrootDir = File(guestDir(vm.id), "rootless/tawcroot")
-            hwBridge = HwBridgeServer(
-                context = context,
-                host = host,
-                scope = scope,
-                initialVm = vm,
-                tawcrootDir = tawcrootDir,
-                onHostWifiChanged = {
-                    val curVm = this@ModernEngine.vm
-                    if (curVm != null && state.value is VmState.Running) {
-                        wifiSyncJob?.cancel()
-                        wifiSyncJob = scope.launch { applyNetworkTransport(curVm, explicitSwitch = false) }
-                    }
-                },
-                onGuestClipboardChanged = { text -> _clipboardEvents.tryEmit(text) },
-                onGuestPackageRemoved = { pkg -> _pkgRemovedEvents.tryEmit(vm.id to pkg) },
-            ).also { it.start() }
-            GuestProps.writeOverlay(
-                guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir,
-                context.assets, vkHwui, host.hostSim(), adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+            val guestGpu = Catalog.rom(vm.romId).sdk >= 33
+            val renderer = DeviceCompat.chooseRenderer(
+                settings.gpuAcceleration && guestGpu, host.hasVulkan11, gpuFallback.active, host.softwareRenderingSafe,
             )
-            if (vm.root) line("[vos] root on (su)", 0.46f)
-            if (vm.shared) line("[vos] shared folder: /sdcard/VOS ↔ /sdcard/Host", 0.46f)
-            if (settings.lowMemory) line("[vos] low memory mode on", 0.46f)
-            if (vkHwui) line("[vos] HWUI renderer: Skia (Vulkan) · experimental", 0.46f)
-            if (settings.gpuAcceleration && !gpu) line("[vos] Android ${GuestProps.release(rom.sdk)} has no ANGLE: software rendering", 0.46f)
-            val reply = link.request(
-                "start", vm.id, guestDir(vm.id).path,
-                "ram_mb=${ramGb * 1024}",
-                "cpu_cores=$cores",
-                "data_size_mb=16384",
-                "width=$w", "height=$h", "dpi=$dpi",
-                "refresh=$fps",
-                "network=${if (settings.guestInternet) "nat" else "none"}",
-                "graphics=${if (gpu) "gfxstream" else "cpu"}",
-                "qemu32=0",
-                timeoutMs = 180_000,
-            )
-            if (!reply.ok) return fail(reply.payload.ifBlank { "The machine could not be started" })
-            openDisplay()
-            watchdog = scope.launch { watchBoot(vm) }
+            when (renderer) {
+                DeviceCompat.Renderer.SoftwareNoVulkan -> line("[vos] this phone has no Vulkan 1.1: software rendering", 0.41f)
+                DeviceCompat.Renderer.SoftwareGpuFailed ->
+                    line("[vos] the GPU did not work here before: software rendering (Settings › GPU acceleration tries it again)", 0.41f)
+                else -> Unit
+            }
+            boot(vm, gpu = renderer == DeviceCompat.Renderer.Gpu)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             fail(e.message ?: e.javaClass.simpleName)
         }
     }
 
-    private fun onEvent(e: HelperEvent) {
+    /** One boot attempt with the given renderer. */
+    private suspend fun boot(vm: VmConfig, gpu: Boolean) {
+        val current = attempt.incrementAndGet()
+        gpuInUse = gpu
+        // The last boot's kernel log would count as this boot's crashes until the engine clears it.
+        File(guestDir(vm.id), "rootless/rootfs/dev/kmsg").let { if (it.isFile) it.delete() }
+        line("[vos] starting rootless engine", 0.42f)
+        val link = HelperLink(scope, listOf(nativeLib("libvine_helper.so"), "--rootless", "--base", base.path))
+        helper = link
+        eventsJob?.cancel()
+        eventsJob = scope.launch { link.events.collect { onEvent(current, it) } }
+        link.connect()
+        val p = Catalog.preset(vm.preset)
+        val fps = vm.effectiveRefreshHz(host.maxRefreshHz)
+        val cores = vm.effectiveCores(host.cpuCores)
+        val ramGb = vm.effectiveRamGb(host.ramGb)
+        val (w, h) = (Catalog.parseResolution(vm.res) ?: (720 to 1600))
+        val dm = context.resources.displayMetrics
+        // The short side: a tablet or a phone held sideways reports its long side as the width.
+        val dpi = (dm.densityDpi * w / minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)).coerceIn(160, 640)
+        val limitS = DeviceCompat.bootLimitSeconds(gpu, host.ramGb, host.cpuCores)
+        line("[vos] boot ${w}x$h @ $fps · ${cores}c ${ramGb}GB · ${if (gpu) "GPU (gfxstream)" else "software rendering"}", 0.45f)
+        // The rootfs only exists after the first boot extracts it, so this applies from the second boot.
+        // VOS's engine build applies these on every start, from the first boot.
+        val rom = Catalog.rom(vm.romId)
+        val vkHwui = gpu && settings.skiaVulkan
+        hwBridge?.stop()
+        wifiSyncJob?.cancel()
+        val tawcrootDir = File(guestDir(vm.id), "rootless/tawcroot")
+        hwBridge = HwBridgeServer(
+            context = context,
+            host = host,
+            scope = scope,
+            initialVm = vm,
+            tawcrootDir = tawcrootDir,
+            onHostWifiChanged = {
+                val curVm = this@ModernEngine.vm
+                if (curVm != null && state.value is VmState.Running) {
+                    wifiSyncJob?.cancel()
+                    wifiSyncJob = scope.launch { applyNetworkTransport(curVm, explicitSwitch = false) }
+                }
+            },
+            onGuestClipboardChanged = { text -> _clipboardEvents.tryEmit(text) },
+            onGuestPackageRemoved = { pkg -> _pkgRemovedEvents.tryEmit(vm.id to pkg) },
+        ).also { it.start() }
+        GuestProps.writeOverlay(
+            guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir,
+            context.assets, vkHwui, host.hostSim(), adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+        )
+        if (vm.root) line("[vos] root on (su)", 0.46f)
+        if (vm.shared) line("[vos] shared folder: /sdcard/VOS ↔ /sdcard/Host", 0.46f)
+        if (settings.lowMemory) line("[vos] low memory mode on", 0.46f)
+        if (vkHwui) line("[vos] HWUI renderer: Skia (Vulkan) · experimental", 0.46f)
+        if (settings.gpuAcceleration && rom.sdk < 33) line("[vos] Android ${GuestProps.release(rom.sdk)} has no ANGLE: software rendering", 0.46f)
+        val reply = link.request(
+            "start", vm.id, guestDir(vm.id).path,
+            "ram_mb=${ramGb * 1024}",
+            "cpu_cores=$cores",
+            "data_size_mb=16384",
+            "width=$w", "height=$h", "dpi=$dpi",
+            "refresh=$fps",
+            "network=${if (settings.guestInternet) "nat" else "none"}",
+            "graphics=${if (gpu) "gfxstream" else "cpu"}",
+            "boot_timeout=$limitS",
+            "qemu32=0",
+            timeoutMs = 180_000,
+        )
+        if (!reply.ok) return fail(reply.payload.ifBlank { "The machine could not be started" })
+        openDisplay()
+        watchdog = scope.launch { watchBoot(vm, current, limitS) }
+    }
+
+    /** A failed attempt: once per start, a likely GPU driver failure is retried with software rendering. */
+    private suspend fun failAttempt(from: Int, message: String) {
+        val retry = synchronized(attempt) {
+            if (from != attempt.get()) return
+            val v = vm
+            val ok = v != null && gpuInUse && !retriedWithoutGpu && state.value is VmState.Booting &&
+                host.softwareRenderingSafe && DeviceCompat.mayBeGpuFailure(message)
+            if (ok) {
+                retriedWithoutGpu = true
+                attempt.incrementAndGet()
+            }
+            if (ok) v else null
+        } ?: return fail(message)
+        // Its own job: the caller may be the watchdog, which is stopped here.
+        fallbackJob = scope.launch {
+            watchdog?.cancel()
+            line("[vos] $message", 0.42f)
+            if (settings.saveBootLogs) collectLogs(retry, "$message (retrying with software rendering)")
+            line("[vos] trying again with software rendering", 0.42f)
+            closeDisplay()
+            shutdownHelper(retry.id)
+            ensureActive()
+            try {
+                boot(retry, gpu = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fail(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    private suspend fun shutdownHelper(vmId: String) {
+        val h = helper ?: return
+        runCatching { h.request("stop", vmId, timeoutMs = 30_000) }
+        runCatching { h.request("quit", timeoutMs = 8_000) }
+        h.destroy()
+        helper = null
+    }
+
+    private fun onEvent(from: Int, e: HelperEvent) {
+        if (from != attempt.get()) return
         when (e.name) {
             "state" -> {
                 if (e.fields.getOrNull(0) != vm?.id) return
@@ -226,15 +306,16 @@ class ModernEngine(
                     "running" -> {
                         watchdog?.cancel()
                         state.value = VmState.Running
+                        if (retriedWithoutGpu) gpuFallback.remember()
                         openDisplay()
                         scope.launch { tuneRunningGuest() }
                     }
-                    "error" -> scope.launch { fail(e.fields.getOrNull(2).orEmpty().ifBlank { "The machine stopped unexpectedly" }) }
+                    "error" -> scope.launch { failAttempt(from, e.fields.getOrNull(2).orEmpty().ifBlank { "The machine stopped unexpectedly" }) }
                     "stopped" -> if (state.value !is VmState.Failed) state.value = VmState.Stopped
                 }
             }
             "helper_exit" -> if (state.value is VmState.Booting || state.value is VmState.Running) {
-                scope.launch { fail(e.fields.firstOrNull().orEmpty()) }
+                scope.launch { failAttempt(from, e.fields.firstOrNull().orEmpty()) }
             }
         }
     }
@@ -413,7 +494,7 @@ class ModernEngine(
         vm = v.copy(spoof = spoof)
         // Device identity and the rest apply from the next start.
         val rom = Catalog.rom(v.romId)
-        val vkHwui = settings.gpuAcceleration && rom.sdk >= 33 && settings.skiaVulkan
+        val vkHwui = gpuInUse && settings.skiaVulkan
         val sim = host.hostSim()
         GuestProps.writeOverlay(
             guestDir(vmId), rom, settings.lowMemory, vm!!, context.applicationInfo.nativeLibraryDir,
@@ -430,7 +511,7 @@ class ModernEngine(
         val updated = v.copy(hardware = hardware)
         vm = updated
         val rom = Catalog.rom(updated.romId)
-        val vkHwui = settings.gpuAcceleration && rom.sdk >= 33 && settings.skiaVulkan
+        val vkHwui = gpuInUse && settings.skiaVulkan
         val sim = host.hostSim()
         GuestProps.writeOverlay(
             guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir,
@@ -611,20 +692,20 @@ class ModernEngine(
     }
 
     /** While booting: shows the guest's kernel log and stops a crash loop instead of spinning forever. */
-    private suspend fun watchBoot(vm: VmConfig) {
+    private suspend fun watchBoot(vm: VmConfig, from: Int, limitS: Int) {
         val started = System.currentTimeMillis()
         val kmsg = File(guestDir(vm.id), "rootless/rootfs/dev/kmsg")
         var shown = 0
         var lastSize = -1L
         var lastChange = started
-        while (scope.isActive && state.value is VmState.Booting) {
+        while (scope.isActive && from == attempt.get() && state.value is VmState.Booting) {
             delay(2000)
             val size = kmsg.length()
             if (size != lastSize) {
                 lastSize = size
                 lastChange = System.currentTimeMillis()
             } else if (System.currentTimeMillis() - lastChange > 5 * 60_000) {
-                return fail("The guest stopped making progress (no new boot messages for 5 minutes)")
+                return failAttempt(from, "The guest stopped making progress (no new boot messages for 5 minutes)")
             }
             val lines = BootLogs.tail(kmsg, 400)
             val zygoteStarts = lines.count { "starting service 'zygote'" in it }
@@ -634,8 +715,10 @@ class ModernEngine(
                 val elapsed = (System.currentTimeMillis() - started) / 1000f
                 fresh.takeLast(2).forEach { line(it.substringAfter("> ").take(160), (0.5f + elapsed / 600f).coerceAtMost(0.95f)) }
             }
-            if (zygoteStarts >= 8) return fail("The guest keeps restarting (zygote crashed $zygoteStarts times)")
-            if (System.currentTimeMillis() - started > 15 * 60_000) return fail("The guest did not finish booting in 15 minutes")
+            if (zygoteStarts >= 8) return failAttempt(from, "The guest keeps restarting (zygote crashed $zygoteStarts times)")
+            if (System.currentTimeMillis() - started > limitS * 1000L) {
+                return failAttempt(from, "The guest did not finish booting in ${limitS / 60} minutes")
+            }
         }
     }
 
@@ -665,7 +748,8 @@ class ModernEngine(
             appendLine("VOS ${context.packageManager.getPackageInfo(context.packageName, 0).versionName}")
             appendLine("Machine: ${v.name} (${v.id}) · Modern · ${v.romId} · ${v.preset} (${v.effectiveCores(host.cpuCores)}c ${v.effectiveRamGb(host.ramGb)}GB) · ${v.res}")
             appendLine("Phone: ${host.deviceName} · ${host.osVersion} · ${host.socName} · ${host.gpu}")
-            appendLine("GPU acceleration: ${settings.gpuAcceleration}")
+            appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}) · ${host.oem}")
+            appendLine("GPU acceleration: ${settings.gpuAcceleration} · used: $gpuInUse · Vulkan 1.1: ${host.hasVulkan11} · software rendering safe: ${host.softwareRenderingSafe}")
             appendLine("Failure: $message")
         }
         if (h != null) {
@@ -738,6 +822,8 @@ class ModernEngine(
     }
 
     override suspend fun stop(vmId: String) {
+        attempt.incrementAndGet()
+        fallbackJob?.cancelAndJoin()
         watchdog?.cancel()
         locationJob?.cancel()
         batteryJob?.cancel()
@@ -750,12 +836,7 @@ class ModernEngine(
             runCatching { collectLogs(v, "Powered off while starting") }
         }
         closeDisplay()
-        helper?.let {
-            runCatching { it.request("stop", vmId, timeoutMs = 30_000) }
-            runCatching { it.request("quit", timeoutMs = 8_000) }
-            it.destroy()
-        }
-        helper = null
+        shutdownHelper(vmId)
         if (state.value !is VmState.Failed) state.value = VmState.Stopped
     }
 

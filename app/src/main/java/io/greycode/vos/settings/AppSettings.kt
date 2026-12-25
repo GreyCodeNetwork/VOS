@@ -1,6 +1,7 @@
 package io.greycode.vos.settings
 
 import android.content.Context
+import io.greycode.vos.host.DeviceCompat
 import io.greycode.vos.host.HostInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,7 +61,9 @@ class SettingsStore(context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val _settings = MutableStateFlow(
         prefs.getString("app", null)?.let { runCatching { json.decodeFromString(AppSettings.serializer(), it) }.getOrNull() }
-            ?: AppSettings(lowMemory = HostInfo(context).ramGb < 10)
+            ?: HostInfo(context).let {
+                AppSettings(lowMemory = it.ramGb < 10, defaultPreset = DeviceCompat.defaultPreset(it.ramGb, it.cpuCores))
+            }
     )
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
