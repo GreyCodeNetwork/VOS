@@ -90,7 +90,7 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
 | GPU stack | `gfxstream` + `Mesa` (`vulkan.gfxstream.so`) + `rutabaga_gfx` (`vine_kumquat`) + VOS `libvine_vk_shim.so` |
 | Guest OS | LineageOS 20 · Android 13 (`arm64_only`, with Google apps) or custom repacked `.vrom` |
 | Guest HAL layer | 6 NDK daemons (`vos-hwd`, `vos-rild`, `vos-gnss`, `vos-sensors`, `vos-camera`, `vos-supplicant`), `vos-clip.jar`, `VosFrameworkOverlay.apk` |
-| Download size | ~1.2 GB |
+| Download size | ~1.2 GB with Google apps · ~750 MB without |
 | Storage per machine | ~6 GB |
 | Concurrent machines | Multiple (`:vm1`…`:vm4` foreground service processes) |
 
@@ -119,7 +119,7 @@ VOS adapts to the phone it runs on:
 
 ## ⬇️ Download and install
 
-1. Download `VOS-<version>-debug.apk` (or `app-debug.apk` from CI artifacts/releases) from [Releases](https://github.com/GreyCodeNetwork/VOS/releases).
+1. Download `VOS-<version>.apk` from [Releases](https://github.com/GreyCodeNetwork/VOS/releases).
 2. Install the APK on your phone (allow installing from your browser or file manager).
 3. Open VOS (`io.greycode.vos`) and complete the first-time setup checklist.
 
@@ -144,7 +144,7 @@ Android 12 and newer kill apps whose child processes exceed 32 (`max_phantom_pro
 
 ## 🚀 Using VOS
 
-- **Create a machine:** Tap **+ New machine** → pick **Android 13 + Google** (or **Import ROM** for a custom `.vrom`) → choose a preset & resolution → **Create and start**. Placing a `.vrom` in `/sdcard/Download` or `/sdcard/VOS/roms` skips downloading; VOS matches it by size and SHA-256.
+- **Create a machine:** Tap **+ New machine** → pick **Android 13 + Google**, or **Android 13** without Google apps for phones with little memory (or **Import ROM** for a custom `.vrom`) → choose a preset & resolution → **Create and start**. Placing a `.vrom` in `/sdcard/Download` or `/sdcard/VOS/roms` skips downloading; VOS matches it by size and SHA-256.
 - **Navigation inside a machine:** Phone Back goes to the guest. **Tap with three fingers** (or press Home) to minimize to the machine card.
 - **Floating Hover Sidebar:** Enable **Floating hover button** in Settings to get a collapsible edge tab over running guests with quick stats, APK copy/install, and shared file actions.
 - **Transfer & Shared Storage:** Open **Machine card › Transfer** to copy installed host apps (including split APKs) or install any `.apk`, or exchange files via phone `/sdcard/VOS` ↔ guest `/sdcard/Host`.
@@ -288,7 +288,9 @@ On Windows, write `sdk.dir=C\:/Users/you/AppData/Local/Android/Sdk` and run the 
 
 #### Automated CI Workflows (`.github/workflows/`)
 - [`build-rom-and-apk.yml`](.github/workflows/build-rom-and-apk.yml) — builds guest HALs, `libtawcroot.so`, `libvine_helper.so` + shims, runs `tawcroot` netemu host tests, builds `app-debug.apk` & runs Gradle unit tests, and optionally repacks & publishes `VOS-Custom-a13gapps.vrom`.
-- [`build-rom.yml`](.github/workflows/build-rom.yml) — standalone `.vrom` repacker from Wayondroid or official Waydroid OTA (`GAPPS`/`VANILLA`/`FOSS`).
+- **Signing key:** published APKs are signed with one fixed key, so updates install over each other and keep the machines. The workflow reads it from the repository secrets `VOS_KEYSTORE_BASE64` and `VOS_KEYSTORE_PASSWORD`; for a local build, set `VOS_KEYSTORE_FILE` and `VOS_KEYSTORE_PASSWORD`. Never commit the key. Certificate SHA-256: `822ECD53210AC79EE7CD05A36D833E0364D43A2B38CC1904BF1940688A8EFAD6`.
+- **Publishing only the APK:** run `build-rom-and-apk.yml` with `apk_release_tag` set. Without the secrets the release stays a draft.
+- [`build-rom.yml`](.github/workflows/build-rom.yml) — standalone `.vrom` repacker from Wayondroid, Waydroid's 64-bit images without Google apps, or official Waydroid OTA (`GAPPS`/`VANILLA`/`FOSS`).
 - [`build-lineage20-rom.yml`](.github/workflows/build-lineage20-rom.yml) — full LineageOS 20 (`lineage_vos_arm64-userdebug`) build on a self-hosted/large runner.
 
 ## ❓ FAQ and troubleshooting

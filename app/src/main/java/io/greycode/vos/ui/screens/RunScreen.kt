@@ -13,7 +13,6 @@ import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -102,7 +101,7 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         }
     }
 
-    ImmersiveMode(settings.avoidCutout)
+    ImmersiveMode()
     val view = LocalView.current
     DisposableEffect(settings.keepScreenOn) {
         view.keepScreenOn = settings.keepScreenOn
@@ -148,19 +147,8 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
 
 /** Hides the phone's status and navigation bars and locks the host container to portrait while the guest display is on screen; swipe shows system bars briefly. */
 @Composable
-private fun ImmersiveMode(avoidCutout: Boolean) {
+private fun ImmersiveMode() {
     val activity = LocalContext.current as? Activity ?: return
-    DisposableEffect(avoidCutout) {
-        fun cutoutMode(mode: Int) {
-            activity.window.attributes = activity.window.attributes.apply { layoutInDisplayCutoutMode = mode }
-        }
-        val before = activity.window.attributes.layoutInDisplayCutoutMode
-        cutoutMode(
-            if (avoidCutout) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
-            else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES,
-        )
-        onDispose { cutoutMode(before) }
-    }
     DisposableEffect(Unit) {
         val prevOrientation = activity.requestedOrientation
         // Keep the host SurfaceView in its natural portrait frame because guest SurfaceFlinger
