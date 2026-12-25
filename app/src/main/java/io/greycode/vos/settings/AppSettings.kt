@@ -17,11 +17,11 @@ enum class NavButtons(val label: String, val description: String) {
     Always("Always visible", "The three buttons stay below the guest screen."),
 }
 
-/** How the guest screen fits the phone screen (from Wayondroid). */
+/** How the guest screen fits the phone screen. */
 @Serializable
 enum class ScreenFit(val label: String, val description: String) {
-    Fill("Fill the whole screen", "The guest gets your phone's screen shape, so it fills the display edge to edge."),
-    KeepAspect("Keep 9:16 shape", "The guest keeps a classic 9:16 shape, with black bars when your phone is taller."),
+    Fill("Fill the whole screen", "The machine fills the display edge to edge. It stretches if its resolution has another shape."),
+    KeepAspect("Keep the machine's shape", "No stretching: black bars appear when the machine's resolution has another shape than your phone."),
 }
 
 /**

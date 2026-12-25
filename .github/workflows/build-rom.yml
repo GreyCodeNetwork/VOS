@@ -9,6 +9,7 @@ on:
         options:
           - wayondroid-a13gapps
           - waydroid-ota
+          - waydroid-arm64-vanilla
         default: "wayondroid-a13gapps"
       arch:
         description: "Waydroid OTA architecture (when source = waydroid-ota)"
@@ -81,7 +82,23 @@ jobs:
         run: |
           mkdir -p /tmp/vrom
           OUT="/tmp/vrom/${{ github.event.inputs.output_name || 'VOS-Custom-a13gapps.vrom' }}"
-          if [ "${{ github.event.inputs.source || 'wayondroid-a13gapps' }}" = "waydroid-ota" ]; then
+          if [ "${{ github.event.inputs.source }}" = "waydroid-arm64-vanilla" ]; then
+            # Waydroid's own 64-bit images without Google apps, unchanged: the app adds its HALs at
+            # every start, the same way as for the Google system.
+            mkdir -p /tmp/vrom/img
+            for src in system/lineage/waydroid_arm64_only/VANILLA vendor/waydroid_arm64_only/MAINLINE; do
+              curl -fsSL "https://ota.waydro.id/$src.json" | python3 -c 'import json, sys; r = max(json.load(sys.stdin)["response"], key=lambda x: x["datetime"]); print(r["url"], r["id"], r["filename"])' > /tmp/vrom/entry
+              read -r url sha name < /tmp/vrom/entry
+              echo "$name"
+              curl -fsSL -o /tmp/vrom/img.zip "$url"
+              echo "$sha  /tmp/vrom/img.zip" | sha256sum -c -
+              unzip -o -q /tmp/vrom/img.zip -d /tmp/vrom/img
+              rm /tmp/vrom/img.zip
+            done
+            python3 third_party/wayondroid/rom/package_vrom.py --kind waydroid --deflate /tmp/vrom/img "$OUT" \
+              --name "LineageOS 20 (no Google apps)" --android-version 13 --api-level 33
+            rm -rf /tmp/vrom/img
+          elif [ "${{ github.event.inputs.source || 'wayondroid-a13gapps' }}" = "waydroid-ota" ]; then
             python3 custom-rom/repack_vrom.py \
               --waydroid-ota \
               --arch "${{ github.event.inputs.arch || 'arm64' }}" \
@@ -98,11 +115,13 @@ jobs:
               --delete-input /tmp/vrom/base.vrom "$OUT"
           fi
           python3 custom-rom/repack_vrom.py --inspect "$OUT"
-          ls -lh "$OUT"
+          ls -l "$OUT"
+          sha256sum "$OUT"
 
       - name: Publish Custom VROM Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.release_tag || 'custom-rom-latest' }}
-          name: "VOS Custom ROM"
+          name: ${{ github.event.inputs.source == 'waydroid-arm64-vanilla' && 'Android 13 without Google apps' || 'VOS Custom ROM' }}
+          prerelease: ${{ github.event.inputs.source == 'waydroid-arm64-vanilla' }}
           files: /tmp/vrom/${{ github.event.inputs.output_name || 'VOS-Custom-a13gapps.vrom' }}

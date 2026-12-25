@@ -181,12 +181,6 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                         is Item.Info -> InfoRow(item.icon, item.title, item.sub, titleWeight = 400)
                     }
                 }
-                if (title == "Display") {
-                    Text(
-                        "Screen fit applies the next time a machine starts.",
-                        style = ui(Nb.T12, 400, Nb.Text3), modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                }
             }
         }
     }

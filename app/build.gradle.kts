@@ -15,12 +15,27 @@ android {
         // 28: legacy storage for the shared folder (/sdcard/VOS) and boot logs, and the engine may
         // run guest programs from app storage, which Android blocks for apps targeting 29+.
         targetSdk = 28
-        versionCode = 16
-        versionName = "0.8.0"
+        versionCode = 17
+        versionName = "0.9.0"
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    // One fixed key for every published build, so updates install over each other and keep the
+    // machines. Without it (local builds, forks) the build uses the computer's own debug key.
+    val keystore = System.getenv("VOS_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+    if (keystore != null) {
+        signingConfigs.create("vos") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("VOS_KEYSTORE_PASSWORD")
+            keyAlias = "vos"
+            keyPassword = System.getenv("VOS_KEYSTORE_PASSWORD")
+        }
+    }
+
     buildTypes {
+        if (keystore != null) {
+            debug { signingConfig = signingConfigs.getByName("vos") }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
