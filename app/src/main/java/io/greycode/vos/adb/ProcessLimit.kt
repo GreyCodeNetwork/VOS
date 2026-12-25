@@ -98,7 +98,7 @@ object ProcessLimit {
                             "ColorOS blocked the change. Turn on \"Disable permission monitoring\" in Developer options, then try again."
                         HostInfo.Oem.Xiaomi ->
                             "HyperOS blocked the change. Turn on \"USB debugging (Security settings)\" in Developer options, then try again."
-                        HostInfo.Oem.Other ->
+                        else ->
                             "System blocked the change. Check Developer options for USB/ADB permission settings, then try again."
                     }
                 )

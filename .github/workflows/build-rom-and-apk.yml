@@ -14,6 +14,10 @@ on:
         description: "Release tag when build_vrom is enabled"
         type: string
         default: "custom-rom-latest"
+      apk_release_tag:
+        description: "Publish only the APK to this release tag (leave empty to skip)"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -53,6 +57,20 @@ jobs:
       - name: Run tawcroot netemu host tests
         run: bash third_party/wayondroid/tawcroot/test.sh --host '.*net.*'
 
+      # Secrets VOS_KEYSTORE_BASE64 and VOS_KEYSTORE_PASSWORD hold the fixed signing key.
+      - name: Load signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.VOS_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.VOS_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/vos.keystore"
+            echo "VOS_KEYSTORE_FILE=$RUNNER_TEMP/vos.keystore" >> "$GITHUB_ENV"
+            echo "VOS_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key secret: this APK cannot update other builds of VOS"
+          fi
+
       - name: Build Debug APK & Run Unit Tests
         run: ./gradlew :app:assembleDebug :app:testDebugUnitTest
 
@@ -61,6 +79,24 @@ jobs:
         with:
           name: vos-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Name the release APK
+        if: github.event.inputs.apk_release_tag != ''
+        env:
+          TAG: ${{ github.event.inputs.apk_release_tag }}
+        run: cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/VOS-${TAG#v}.apk"
+
+      # A draft until the fixed key signs it: people could not update from it later.
+      - name: Publish APK release
+        if: github.event.inputs.apk_release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.apk_release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: "VOS ${{ github.event.inputs.apk_release_tag }}"
+          draft: ${{ env.VOS_KEYSTORE_FILE == '' }}
+          prerelease: true
+          files: ${{ runner.temp }}/VOS-*.apk
 
       - name: Repack Custom VROM
         if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.build_vrom == 'true'

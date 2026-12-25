@@ -1,5 +1,6 @@
 package io.greycode.vos.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +35,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import io.greycode.vos.adb.PairState
-import io.greycode.vos.host.HostInfo
+import io.greycode.vos.host.DeviceCompat
 import io.greycode.vos.ui.AppViewModel
 import io.greycode.vos.ui.Routes
 import io.greycode.vos.ui.components.NbIcon
@@ -44,6 +45,7 @@ import io.greycode.vos.ui.components.PrimaryButton
 import io.greycode.vos.ui.theme.Nb
 import io.greycode.vos.ui.theme.mono
 import io.greycode.vos.ui.theme.ui
+import io.greycode.vos.xiaomi.OemGuide
 
 private data class Check(val key: String?, val icon: ImageVector, val title: String, val sub: String)
 
@@ -51,45 +53,27 @@ private data class Check(val key: String?, val icon: ImageVector, val title: Str
 fun SetupScreen(vm: AppViewModel, nav: NavHostController) {
     val done by vm.setupDone.collectAsStateWithLifecycle()
     var dialog by remember { mutableStateOf<String?>(null) }
-    // Coming back from a HyperOS settings screen: read the checks again.
+    // Coming back from a phone settings screen: read the checks again.
     LifecycleResumeEffect(Unit) {
         vm.refreshSetup()
         onPauseOrDispose { }
     }
-    val engineOk = vm.host.isArm64
-    val oem = vm.host.oem
-    val checks = when (oem) {
-        HostInfo.Oem.ColorOS -> listOf(
-            Check(null, NbIcons.Memory, "Container engine",
-                if (engineOk) "Supported · arm64 · ${vm.host.osVersion}" else "Not supported · needs arm64"),
-            Check("autostart", NbIcons.RestartAlt, "Auto-launch", "App info › Battery usage › Allow auto-launch"),
-            Check("battery", NbIcons.BatterySaver, "Battery: Allow background", "Allow background activity & no optimization"),
-            Check("recents", NbIcons.Lock, "Lock in Recents", "Open Recents › ⋮ › Lock"),
-            Check("popup", NbIcons.Pip, "Floating windows", "Settings › Apps › Display over other apps"),
-            Check("processes", NbIcons.DeveloperMode, "Background process limit", "Developer options › Wireless debugging"),
-        )
-        HostInfo.Oem.Xiaomi -> listOf(
-            Check(null, NbIcons.Memory, "Container engine",
-                if (engineOk) "Supported · arm64 · ${vm.host.osVersion}" else "Not supported · needs arm64"),
-            Check("autostart", NbIcons.RestartAlt, "Autostart", "Security › Permissions › Autostart"),
-            Check("battery", NbIcons.BatterySaver, "Battery: No restrictions", "App info › Battery saver"),
-            Check("recents", NbIcons.Lock, "Lock in Recents", "Long-press VOS card › Lock"),
-            Check("popup", NbIcons.Pip, "Floating windows", "Other permissions › Display pop-up"),
-            // Approved addition: HyperOS kills guest processes past 32 unless this limit is off.
-            Check("processes", NbIcons.DeveloperMode, "Background process limit", "Developer options › Wireless debugging"),
-        )
-        HostInfo.Oem.Other -> listOf(
-            Check(null, NbIcons.Memory, "Container engine",
-                if (engineOk) "Supported · arm64 · ${vm.host.osVersion}" else "Not supported · needs arm64"),
-            Check("autostart", NbIcons.RestartAlt, "Background start", "App info › Battery › Unrestricted"),
-            Check("battery", NbIcons.BatterySaver, "Battery: Unrestricted", "Ignore battery optimizations"),
-            Check("recents", NbIcons.Lock, "Lock in Recents", "Pin or lock VOS in Recents"),
-            Check("popup", NbIcons.Pip, "Floating windows", "Display over other apps"),
-            Check("processes", NbIcons.DeveloperMode, "Background process limit", "Developer options › Wireless debugging"),
-        )
-    }
+    val blocker = vm.host.blocker
+    val engineOk = blocker == null
+    val guide = remember { OemGuide.of(vm.host.oem, vm.host.osName) }
+    val checks = listOfNotNull(
+        Check(null, NbIcons.Memory, "Container engine", blocker ?: "Supported · arm64 · ${vm.host.osVersion}"),
+        Check("autostart", NbIcons.RestartAlt, guide.autostartTitle, guide.autostartPath),
+        Check("battery", NbIcons.BatterySaver, guide.batteryTitle, guide.batteryPath),
+        Check("recents", NbIcons.Lock, "Lock in Recents", guide.recentsPath),
+        Check("popup", NbIcons.Pip, "Floating windows", guide.popupPath).takeIf { vm.popupAvailable },
+        // Android 12+ kills guest processes past 32 unless this limit is off.
+        Check("processes", NbIcons.DeveloperMode, "Background process limit",
+            if (Build.VERSION.SDK_INT >= DeviceCompat.PROCESS_LIMIT_TOGGLE_SDK) "Developer options › Child process restrictions"
+            else "Developer options › Wireless debugging",
+        ).takeIf { vm.processLimitExists },
+    )
     val isDone = { c: Check -> if (c.key == null) engineOk else done[c.key] == true }
-    val allDone = checks.all(isDone)
     val fix = { key: String ->
         when (key) {
             "recents", "processes" -> dialog = key
@@ -103,12 +87,7 @@ fun SetupScreen(vm: AppViewModel, nav: NavHostController) {
     ) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val setupTag = when (oem) {
-                    HostInfo.Oem.ColorOS -> "VOS · COLOROS SETUP"
-                    HostInfo.Oem.Xiaomi -> "VOS · XIAOMI SETUP"
-                    HostInfo.Oem.Other -> "VOS · PHONE SETUP"
-                }
-                Text(setupTag, style = mono(Nb.T12, 400, Nb.Accent).copy(letterSpacing = Nb.T12 * 0.08))
+                Text("VOS · ${guide.name.uppercase()}", style = mono(Nb.T12, 400, Nb.Accent).copy(letterSpacing = Nb.T12 * 0.08))
                 Text("Prepare this phone", style = ui(Nb.T28, 600).copy(lineHeight = Nb.T28 * 1.15))
                 Text(
                     "${vm.host.osName} closes background apps aggressively. These settings keep virtual machines running.",
@@ -135,13 +114,21 @@ fun SetupScreen(vm: AppViewModel, nav: NavHostController) {
                 }
             }
         }
-        PrimaryButton(if (allDone) "Continue" else "Fix all") {
-            if (allDone) {
-                vm.finishSetup()
-                if (!nav.popBackStack()) nav.navigate(Routes.Home) { popUpTo(Routes.Setup) { inclusive = true } }
+        val leave = {
+            vm.finishSetup()
+            if (!nav.popBackStack()) nav.navigate(Routes.Home) { popUpTo(Routes.Setup) { inclusive = true } }
+        }
+        val next = checks.firstOrNull { it.key != null && !isDone(it) }?.key
+        // Some phones have no screen for a step, so setup can always be left.
+        if (next != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { PillButton("Skip for now") { leave() } }
+        }
+        PrimaryButton(if (next == null) "Continue" else "Fix all") {
+            if (next == null) {
+                leave()
             } else {
-                // One HyperOS screen at a time: open the next step that is not done.
-                checks.firstOrNull { it.key != null && !isDone(it) }?.key?.let(fix)
+                // One settings screen at a time: open the next step that is not done.
+                fix(next)
             }
         }
     }
@@ -149,11 +136,7 @@ fun SetupScreen(vm: AppViewModel, nav: NavHostController) {
     when (dialog) {
         "recents" -> SetupDialog(
             title = "Lock in Recents",
-            body = when (oem) {
-                HostInfo.Oem.ColorOS -> "Open Recents, tap the menu (⋮) on the VOS card, then tap Lock. ${vm.host.osName} will not clear a locked app."
-                HostInfo.Oem.Xiaomi -> "Open Recents, long-press the VOS card, then tap the lock. HyperOS will not clear a locked app."
-                HostInfo.Oem.Other -> "Open Recents and lock or pin the VOS card if your launcher supports it."
-            },
+            body = guide.recentsHelp,
             confirm = "Done",
             onConfirm = { vm.confirmFix("recents"); dialog = null },
             onDismiss = { dialog = null },
@@ -191,6 +174,16 @@ private fun PairingDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                 "A machine runs more than 32 processes, and ${vm.host.osName} stops apps past that. VOS turns the limit off through Wireless debugging on this phone. No PC needed.",
                 style = ui(Nb.T14, 400, Nb.Text2).copy(lineHeight = Nb.T14 * 1.5),
             )
+            if (Build.VERSION.SDK_INT >= DeviceCompat.PROCESS_LIMIT_TOGGLE_SDK && state !is PairState.Working && state != PairState.Done) {
+                Text(
+                    "Easiest: in Developer options, turn on Disable child process restrictions, and keep Developer options on. If your phone does not have that switch, pair below.",
+                    style = ui(Nb.T13, 400, Nb.Text2).copy(lineHeight = Nb.T13 * 1.45),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("Developer options") { vm.openDeveloperOptions() }
+                    PillButton("I turned it on") { vm.confirmFix("processes"); onDismiss() }
+                }
+            }
             listOf(
                 "Connect to Wi-Fi.",
                 "In Wireless debugging, turn it on and tap Pair device with pairing code.",

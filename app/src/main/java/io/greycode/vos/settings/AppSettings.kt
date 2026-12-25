@@ -1,6 +1,7 @@
 package io.greycode.vos.settings
 
 import android.content.Context
+import io.greycode.vos.host.DeviceCompat
 import io.greycode.vos.host.HostInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,11 +17,11 @@ enum class NavButtons(val label: String, val description: String) {
     Always("Always visible", "The three buttons stay below the guest screen."),
 }
 
-/** How the guest screen fits the phone screen (from Wayondroid). */
+/** How the guest screen fits the phone screen. */
 @Serializable
 enum class ScreenFit(val label: String, val description: String) {
-    Fill("Fill the whole screen", "The guest gets your phone's screen shape, so it fills the display edge to edge."),
-    KeepAspect("Keep 9:16 shape", "The guest keeps a classic 9:16 shape, with black bars when your phone is taller."),
+    Fill("Fill the whole screen", "The machine fills the display edge to edge. It stretches if its resolution has another shape."),
+    KeepAspect("Keep the machine's shape", "No stretching: black bars appear when the machine's resolution has another shape than your phone."),
 }
 
 /**
@@ -60,7 +61,9 @@ class SettingsStore(context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val _settings = MutableStateFlow(
         prefs.getString("app", null)?.let { runCatching { json.decodeFromString(AppSettings.serializer(), it) }.getOrNull() }
-            ?: AppSettings(lowMemory = HostInfo(context).ramGb < 10)
+            ?: HostInfo(context).let {
+                AppSettings(lowMemory = it.ramGb < 10, defaultPreset = DeviceCompat.defaultPreset(it.ramGb, it.cpuCores))
+            }
     )
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 

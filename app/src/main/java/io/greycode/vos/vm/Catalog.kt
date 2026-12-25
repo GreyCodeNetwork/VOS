@@ -43,6 +43,12 @@ object Catalog {
             ),
             gms = true,
         ),
+        // Built by .github/workflows/build-rom.yml (source: waydroid-arm64-vanilla).
+        Rom(
+            "a13vanilla", MODERN, "Android 13", "NEW", "13 Light",
+            "LineageOS 20 · no Google apps, uses less memory · 746 MB download", "746 MB",
+            Source.File("https://github.com/GreyCodeNetwork/VOS/releases/download/rom-vanilla/waydroid-lineage20-vanilla.vrom", "c3472800dad8a91eb57bf001e89b362c3a1854042c9cbe10a40866bf497d1dfa", 745_868_272),
+        ),
         Rom("a13imp", MODERN, "Import ROM", "FILE", "13 Custom", ".vrom file for Wayondroid", "local file", Source.Import),
     )
 

@@ -90,7 +90,7 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
 | GPU stack | `gfxstream` + `Mesa` (`vulkan.gfxstream.so`) + `rutabaga_gfx` (`vine_kumquat`) + VOS `libvine_vk_shim.so` |
 | Guest OS | LineageOS 20 · Android 13 (`arm64_only`, with Google apps) or custom repacked `.vrom` |
 | Guest HAL layer | 6 NDK daemons (`vos-hwd`, `vos-rild`, `vos-gnss`, `vos-sensors`, `vos-camera`, `vos-supplicant`), `vos-clip.jar`, `VosFrameworkOverlay.apk` |
-| Download size | ~1.2 GB |
+| Download size | ~1.2 GB with Google apps · ~750 MB without |
 | Storage per machine | ~6 GB |
 | Concurrent machines | Multiple (`:vm1`…`:vm4` foreground service processes) |
 
@@ -100,25 +100,32 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
 |---|---|
 | **OnePlus 12R (`CPH2585`) · Snapdragon 8 Gen 2 · Adreno 740 · 16 GB · ColorOS 17 (Android 17)** | ✅ **Tested** — Android 13 + GApps boots and runs (up to 90 fps, GPU accelerated, Wi-Fi/SIM/GNSS/Camera/Clipboard/ADB) |
 | **Redmi Note 14 Pro+ · Snapdragon 7s Gen 3 · Adreno 810 · HyperOS 3 (Android 16)** | ✅ **Tested** — Android 13 + GApps boots and runs |
-| Other Snapdragon (Adreno) arm64 phones (ColorOS / OxygenOS / HyperOS / AOSP) | ❔ Expected to work (Adreno AHB shim included for Adreno 630/740/810 class drivers) |
-| MediaTek / Exynos (Mali) arm64 phones | ❔ Untested; GPU acceleration path not verified on Mali |
+| Other Snapdragon (Adreno) arm64 phones | ❔ Expected to work (Adreno AHB shim included for Adreno 630/740/810 class drivers) |
+| MediaTek, Exynos, Tensor and Kirin arm64 phones (Mali / Xclipse / PowerVR) | ❔ Untested; if the GPU cannot start a machine, VOS retries with software rendering where the CPU supports it |
+| Phones running with 16 KB memory pages | ❌ The Android 13 guest cannot load; VOS says so before downloading |
 | x86_64 emulators | 🧪 Demo engine only (UI testing) |
 
 **Minimum:** `arm64-v8a` phone, Android 10 (API 29+), 6 GB RAM, 8 GB free storage.
 **Recommended:** 12–16 GB RAM, Adreno GPU, Wi-Fi for the one-time Wireless debugging setup.
+
+VOS adapts to the phone it runs on:
+
+- **Graphics:** a machine starts on the phone's GPU. If the GPU driver stops it from booting, VOS starts it again with software rendering and remembers that until the phone or VOS is updated. Software rendering is slower, and is not used on Armv9 chips that hide SVE, where it crashes. *Settings › GPU acceleration* off and on tries the GPU again.
+- **Memory:** presets give a machine at most 2 GB on 4 GB phones and 3 GB on 6 GB phones, and new machines default to a smaller screen there.
+- **Setup:** the steps match Samsung, vivo/iQOO, Huawei/Honor, Tecno/Infinix/itel and ASUS as well as ColorOS and Xiaomi. Steps a phone does not have are left out.
 
 > [!NOTE]
 > 32-bit-only guest systems (such as Android 4.4) cannot run: modern SoCs like Snapdragon 8 Gen 2 / 7s Gen 3 and `waydroid_arm64_only` guests are 64-bit only.
 
 ## ⬇️ Download and install
 
-1. Download `VOS-<version>-debug.apk` (or `app-debug.apk` from CI artifacts/releases) from [Releases](https://github.com/GreyCodeNetwork/VOS/releases).
+1. Download `VOS-<version>.apk` from [Releases](https://github.com/GreyCodeNetwork/VOS/releases).
 2. Install the APK on your phone (allow installing from your browser or file manager).
 3. Open VOS (`io.greycode.vos`) and complete the first-time setup checklist.
 
 ## 🛠 First-time setup
 
-VOS detects your phone's OS (`ColorOS` on OnePlus/OPPO/realme, `Xiaomi` on HyperOS/MIUI, or generic Android) and opens the matching setup screen on first launch:
+VOS detects your phone's maker and opens the matching setup screen on first launch. **Skip for now** leaves it at any point. For ColorOS and Xiaomi the steps are:
 
 | Check | ColorOS (OnePlus / OPPO / realme) | HyperOS / MIUI (Xiaomi / Redmi / POCO) |
 |---|---|---|
@@ -129,7 +136,7 @@ VOS detects your phone's OS (`ColorOS` on OnePlus/OPPO/realme, `Xiaomi` on Hyper
 | **Background process limit** | Developer options › Wireless debugging | Developer options › Wireless debugging |
 
 **Lifting Android's 32-process limit (no PC required):**
-Android kills apps whose child processes exceed 32 (`max_phantom_processes`), while a guest Android runs 60+ processes. VOS disables this limit via local Wireless debugging:
+Android 12 and newer kill apps whose child processes exceed 32 (`max_phantom_processes`), while a guest Android runs 60+ processes. On Android 14+, turn on **Disable child process restrictions** in Developer options if your phone has it. Otherwise VOS disables this limit via local Wireless debugging:
 
 1. Connect to Wi-Fi and tap **Fix** on **Background process limit**.
 2. Enable **Wireless debugging** in Developer options and tap **Pair device with pairing code**.
@@ -137,7 +144,7 @@ Android kills apps whose child processes exceed 32 (`max_phantom_processes`), wh
 
 ## 🚀 Using VOS
 
-- **Create a machine:** Tap **+ New machine** → pick **Android 13 + Google** (or **Import ROM** for a custom `.vrom`) → choose a preset & resolution → **Create and start**. Placing a `.vrom` in `/sdcard/Download` or `/sdcard/VOS/roms` skips downloading; VOS matches it by size and SHA-256.
+- **Create a machine:** Tap **+ New machine** → pick **Android 13 + Google**, or **Android 13** without Google apps for phones with little memory (or **Import ROM** for a custom `.vrom`) → choose a preset & resolution → **Create and start**. Placing a `.vrom` in `/sdcard/Download` or `/sdcard/VOS/roms` skips downloading; VOS matches it by size and SHA-256.
 - **Navigation inside a machine:** Phone Back goes to the guest. **Tap with three fingers** (or press Home) to minimize to the machine card.
 - **Floating Hover Sidebar:** Enable **Floating hover button** in Settings to get a collapsible edge tab over running guests with quick stats, APK copy/install, and shared file actions.
 - **Transfer & Shared Storage:** Open **Machine card › Transfer** to copy installed host apps (including split APKs) or install any `.apk`, or exchange files via phone `/sdcard/VOS` ↔ guest `/sdcard/Host`.
@@ -281,7 +288,9 @@ On Windows, write `sdk.dir=C\:/Users/you/AppData/Local/Android/Sdk` and run the 
 
 #### Automated CI Workflows (`.github/workflows/`)
 - [`build-rom-and-apk.yml`](.github/workflows/build-rom-and-apk.yml) — builds guest HALs, `libtawcroot.so`, `libvine_helper.so` + shims, runs `tawcroot` netemu host tests, builds `app-debug.apk` & runs Gradle unit tests, and optionally repacks & publishes `VOS-Custom-a13gapps.vrom`.
-- [`build-rom.yml`](.github/workflows/build-rom.yml) — standalone `.vrom` repacker from Wayondroid or official Waydroid OTA (`GAPPS`/`VANILLA`/`FOSS`).
+- **Signing key:** published APKs are signed with one fixed key, so updates install over each other and keep the machines. The workflow reads it from the repository secrets `VOS_KEYSTORE_BASE64` and `VOS_KEYSTORE_PASSWORD`; for a local build, set `VOS_KEYSTORE_FILE` and `VOS_KEYSTORE_PASSWORD`. Never commit the key. Certificate SHA-256: `822ECD53210AC79EE7CD05A36D833E0364D43A2B38CC1904BF1940688A8EFAD6`.
+- **Publishing only the APK:** run `build-rom-and-apk.yml` with `apk_release_tag` set. Without the secrets the release stays a draft.
+- [`build-rom.yml`](.github/workflows/build-rom.yml) — standalone `.vrom` repacker from Wayondroid, Waydroid's 64-bit images without Google apps, or official Waydroid OTA (`GAPPS`/`VANILLA`/`FOSS`).
 - [`build-lineage20-rom.yml`](.github/workflows/build-lineage20-rom.yml) — full LineageOS 20 (`lineage_vos_arm64-userdebug`) build on a self-hosted/large runner.
 
 ## ❓ FAQ and troubleshooting
