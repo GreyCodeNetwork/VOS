@@ -167,6 +167,7 @@ object GuestProps {
         val remove = rom.remove +
             LEGACY_NESTBOX_PATHS +
             "/system/product/overlay/VosConnectivityOverlay.apk" +
+            "/system/app/LSPosedManager" +
             (if (vm.root) emptyList() else listOf(SU)) +
             (if (xposed) emptyList() else LSPOSED_PATHS) +
             replacedHals(rom.sdk)
@@ -247,10 +248,8 @@ object GuestProps {
         if (assets.list("guest/lsposed").orEmpty().isEmpty()) return
         val modDir = File(files, "system/etc/vos-lsposed/riru_lsposed").apply { mkdirs() }
         copyAssetTree(assets, "guest/lsposed", modDir)
-        val managerSrc = File(modDir, "manager.apk")
-        if (managerSrc.isFile) {
-            install(managerSrc, File(files, "system/app/LSPosedManager/LSPosedManager.apk"), 0b110_100_100)
-        }
+        // manager.apk stays inside /system/etc/vos-lsposed/riru_lsposed/ for parasitic mode;
+        // do not install it as a standalone APK under /system/app/LSPosedManager.
         val riru = File(libDir, "libvos_riru.so")
         val lspd = File(libDir, "libvos_lspd.so")
         val daemon = File(libDir, "libvos_daemon.so")

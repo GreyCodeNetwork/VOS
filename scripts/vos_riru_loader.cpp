@@ -123,6 +123,7 @@ jint hook_nativeForkAndSpecialize(
     static bool logged_pre = false;
     if (!logged_pre) { logged_pre = true; LOGI("hook_nativeForkAndSpecialize first call uid=%d", uid); }
     if (g_module && g_module->moduleInfo.forkAndSpecializePre) {
+        g_allow_unload = 0;
         g_module->moduleInfo.forkAndSpecializePre(
             env, clazz, &uid, &gid, &gids, &runtimeFlags, &rlimits, &mountExternal,
             &seInfo, &niceName, &fdsToClose, &fdsToIgnore, &is_child_zygote,
@@ -141,6 +142,12 @@ jint hook_nativeForkAndSpecialize(
     if (g_module && g_module->moduleInfo.forkAndSpecializePost) {
         g_module->moduleInfo.forkAndSpecializePost(env, clazz, res);
     }
+    if (res == 0 && g_allow_unload) {
+        // LSPosed calls Service::ReleaseInstance() when skipping a child (e.g. webview_zygote
+        // or app_zygote) and expects Riru to unload it; leaving g_module active causes a NULL
+        // dereference on the child zygote's next fork.
+        g_module = nullptr;
+    }
     return res;
 }
 
@@ -149,6 +156,7 @@ jint hook_nativeForkSystemServer(
     jobjectArray rlimits, jlong permittedCapabilities, jlong effectiveCapabilities) {
     LOGI("hook_nativeForkSystemServer pre uid=%u", static_cast<unsigned>(uid));
     if (g_module && g_module->moduleInfo.forkSystemServerPre) {
+        g_allow_unload = 0;
         g_module->moduleInfo.forkSystemServerPre(
             env, clazz, &uid, &gid, &gids, &runtimeFlags, &rlimits,
             &permittedCapabilities, &effectiveCapabilities);
@@ -160,7 +168,10 @@ jint hook_nativeForkSystemServer(
     if (g_module && g_module->moduleInfo.forkSystemServerPost) {
         g_module->moduleInfo.forkSystemServerPost(env, clazz, res);
     }
-    if (res == 0) LOGI("forkSystemServerPost completed");
+    if (res == 0) {
+        LOGI("forkSystemServerPost completed");
+        if (g_allow_unload) g_module = nullptr;
+    }
     return res;
 }
 
@@ -171,6 +182,7 @@ void hook_nativeSpecializeAppProcess(
     jboolean isTopApp, jobjectArray pkgDataInfoList, jobjectArray allowlistedDataInfoList,
     jboolean bindMountAppDataDirs, jboolean bindMountAppStorageDirs) {
     if (g_module && g_module->moduleInfo.specializeAppProcessPre) {
+        g_allow_unload = 0;
         g_module->moduleInfo.specializeAppProcessPre(
             env, clazz, &uid, &gid, &gids, &runtimeFlags, &rlimits, &mountExternal,
             &seInfo, &niceName, &startChildZygote, &instructionSet, &appDataDir,
@@ -184,6 +196,9 @@ void hook_nativeSpecializeAppProcess(
         bindMountAppDataDirs, bindMountAppStorageDirs);
     if (g_module && g_module->moduleInfo.specializeAppProcessPost) {
         g_module->moduleInfo.specializeAppProcessPost(env, clazz);
+    }
+    if (g_allow_unload) {
+        g_module = nullptr;
     }
 }
 
