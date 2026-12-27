@@ -297,6 +297,8 @@ class WifiBridge(private val context: Context) {
 
     private data class HostWifi(val ssid: String, val bssid: String, val rssi: Int, val freqMhz: Int, val linkSpeedMbps: Int)
 
+    private fun validRssi(rssi: Int?): Int = rssi?.takeIf { it in -95..-1 } ?: -50
+
     private fun extractHostWifi(info: WifiInfo?): HostWifi? {
         info ?: return null
         val canReadSsid = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -307,7 +309,7 @@ class WifiBridge(private val context: Context) {
         return HostWifi(
             ssid = validSsid,
             bssid = bssid,
-            rssi = info.rssi.coerceIn(-100, -20),
+            rssi = validRssi(info.rssi),
             freqMhz = info.frequency.takeIf { it > 2400 } ?: 5180,
             linkSpeedMbps = info.linkSpeed.takeIf { it > 0 } ?: 433,
         )
@@ -354,7 +356,7 @@ class WifiBridge(private val context: Context) {
         val resolved = direct ?: HostWifi(
             ssid = "Host-WiFi",
             bssid = wmInfo?.bssid?.takeIf { it.isNotBlank() && it != "02:00:00:00:00:00" } ?: "02:00:00:57:44:10",
-            rssi = (wmInfo?.rssi ?: -50).coerceIn(-100, -20),
+            rssi = validRssi(wmInfo?.rssi),
             freqMhz = wmInfo?.frequency?.takeIf { it > 2400 } ?: 5180,
             linkSpeedMbps = wmInfo?.linkSpeed?.takeIf { it > 0 } ?: 433,
         )

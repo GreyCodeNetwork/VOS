@@ -670,6 +670,11 @@ __attribute__((noinline)) static void rt_request(struct ne_state *s, const struc
 	case RTM_DELADDR:
 		err = rt_addr(s, h, o->port, t == RTM_NEWADDR);
 		break;
+	case RTM_DELRULE:
+		/* No rules are kept. Returning 0 makes Android 13's netd loop
+		 * forever deleting matching rules until -ENOENT. */
+		err = TAWC_ENOENT;
+		break;
 	default:
 		if (t > RTM_MAX) {
 			err = TAWC_EOPNOTSUPP;
