@@ -1,9 +1,7 @@
 name: Build APK and Custom VROM
 
+# Runs only when someone starts it (Actions tab > Run workflow), never on a push
 on:
-  push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
       build_vrom:

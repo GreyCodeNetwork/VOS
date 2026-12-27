@@ -286,7 +286,10 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 On Windows, write `sdk.dir=C\:/Users/you/AppData/Local/Android/Sdk` and run the shell scripts in Git Bash.
 
-#### Automated CI Workflows (`.github/workflows/`)
+#### CI Workflows (`.github/workflows/`)
+
+None of these runs on a push. Start one from **Actions** › the workflow › **Run workflow**.
+
 - [`build-rom-and-apk.yml`](.github/workflows/build-rom-and-apk.yml) — builds guest HALs, `libtawcroot.so`, `libvine_helper.so` + shims, runs the engine on arm64 Linux (`scripts/test_engine.sh`) and `tawcroot` network, binder and socket host tests, builds `app-debug.apk` & runs Gradle unit tests, and optionally repacks & publishes `VOS-Custom-a13gapps.vrom`.
 - **Signing key:** published APKs are signed with one fixed key, so updates install over each other and keep the machines. The workflow reads it from the repository secrets `VOS_KEYSTORE_BASE64` and `VOS_KEYSTORE_PASSWORD`; for a local build, set `VOS_KEYSTORE_FILE` and `VOS_KEYSTORE_PASSWORD`. Never commit the key. Certificate SHA-256: `822ECD53210AC79EE7CD05A36D833E0364D43A2B38CC1904BF1940688A8EFAD6`.
 - **Publishing only the APK:** run `build-rom-and-apk.yml` with `apk_release_tag` set. Without the secrets the release stays a draft.
