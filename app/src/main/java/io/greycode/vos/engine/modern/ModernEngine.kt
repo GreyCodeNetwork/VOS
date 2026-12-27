@@ -362,6 +362,10 @@ class ModernEngine(
                         state.value = VmState.Running
                         if (retriedWithoutGpu) gpuFallback.remember()
                         openDisplay()
+                        // Start battery sync immediately so ROMs whose healthd reports
+                        // no battery (e.g. Android 16) do not trigger shutdown,battery
+                        // before tuneRunningGuest finishes.
+                        startBatterySync()
                         scope.launch { tuneRunningGuest() }
                     }
                     "error" -> scope.launch { failAttempt(from, e.fields.getOrNull(2).orEmpty().ifBlank { "The machine stopped unexpectedly" }) }
@@ -438,7 +442,6 @@ class ModernEngine(
         }
         vm?.let { applyNetworkTransport(it) }
         ensureGuestAdb()
-        startBatterySync()
         runCatching { dropImages(id) }
     }
 

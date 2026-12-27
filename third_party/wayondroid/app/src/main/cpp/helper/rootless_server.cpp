@@ -200,7 +200,10 @@ void RootlessServer::cmd_start(const std::string& id, const std::vector<std::str
     cfg.id = name;
     cfg.path = path;
     cfg.lib_dir = options_.lib_dir;
-    cfg.host_has_32bit = host_supports_aarch32();
+    // tawcroot's loader only executes ELFCLASS64 binaries (loader_elf.c returns
+    // ENOEXEC for 32-bit ELFs), so rootless guests must always be prepared as
+    // 64-bit-only even when the host CPU advertises AArch32 ABIs.
+    cfg.host_has_32bit = false;
     for (size_t i = 2; i < args.size(); ++i) {
         const size_t eq = args[i].find('=');
         if (eq == std::string::npos) continue;

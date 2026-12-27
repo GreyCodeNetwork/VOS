@@ -385,10 +385,45 @@ static long handle_mount(const tawcroot_syscall_args *args, ucontext_t *uc)
 		(const char *)args->c, flags, (const char *)args->e);
 }
 
-/* Android 16's ueventd reads devices through a private sysfs mount: fsopen,
- * fsmount, fspick to change its flags, then openat below it. In an init
- * session each of those is a descriptor of the /sys the guest has. Other
- * file systems and sessions get ENOSYS, see new_mount_api. */
+/* Android 16/17's ueventd reads devices through a private sysfs mount:
+ * fsopen, fsmount, fspick to change its flags, then openat("devices") below
+ * it. In an init session each of those is a descriptor of the /sys the guest
+ * has. On hosts where SELinux denies untrusted_app reading /sys/devices
+ * (e.g., ColorOS 17), Android 17's ueventd does not null-check fdopendir()
+ * after openat(mfd, "devices") fails and aborts with SIGABRT. When /sys/devices
+ * cannot be opened, fall back to an empty guest /dev/.tawc_sysfs/devices tree
+ * so coldboot cleanly sees zero devices. Other filesystems get ENOSYS. */
+static int stub_sysfs_ready;
+static uint64_t stub_sysfs_dev;
+static uint64_t stub_sysfs_ino;
+
+static long open_stub_sysfs(int cloexec)
+{
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	tawcroot_path_result r = tawcroot_path_translate("/dev/.tawc_sysfs", scratch->buf[0], 4096,
+		TAWCROOT_PATH_PARENT_CREATE, TAWCROOT_PATH_INTENT_CREATE);
+	if (r.err) return r.err;
+	const char *leaf = *scratch->buf[0] ? scratch->buf[0] : ".";
+	long m = TAWC_RAW(TAWC_SYS_mkdirat, r.base_fd, (long)leaf, 0755, 0, 0, 0);
+	if (m < 0 && m != TAWC_EEXIST) return m;
+	long fd = tawc_openat(r.base_fd, leaf, O_PATH | O_DIRECTORY | cloexec, 0);
+	if (fd < 0) return fd;
+	long dm = TAWC_RAW(TAWC_SYS_mkdirat, fd, (long)"devices", 0755, 0, 0, 0);
+	if (dm < 0 && dm != TAWC_EEXIST) {
+		tawc_close((int)fd);
+		return dm;
+	}
+	struct stat st;
+	if (TAWC_RAW(TAWC_SYS_fstatat, fd, (long)"", (long)&st, AT_EMPTY_PATH, 0, 0) < 0) {
+		tawc_close((int)fd);
+		return TAWC_EIO;
+	}
+	stub_sysfs_dev = (uint64_t)st.st_dev;
+	stub_sysfs_ino = (uint64_t)st.st_ino;
+	stub_sysfs_ready = 1;
+	return fd;
+}
+
 static long handle_fscontext(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
@@ -397,11 +432,29 @@ static long handle_fscontext(const tawcroot_syscall_args *args, ucontext_t *uc)
 		char type[8];
 		if (tawc_copy_string_from_guest(type, sizeof type, (const char *)args->a) < 0 ||
 		    !tawc_streq(type, "sysfs")) return TAWC_ENOSYS;
-		return tawc_openat(AT_FDCWD, "/sys", O_PATH | O_DIRECTORY | (args->b & 1 ? O_CLOEXEC : 0), 0);
+		int cloexec = (args->b & 1) ? O_CLOEXEC : 0;
+		long fd = tawc_openat(AT_FDCWD, "/sys", O_PATH | O_DIRECTORY | cloexec, 0);
+		if (fd >= 0) {
+			long probe = tawc_openat((int)fd, "devices", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+			if (probe >= 0) {
+				tawc_close((int)probe);
+				return fd;
+			}
+			tawc_close((int)fd);
+		}
+		return open_stub_sysfs(cloexec);
 	}
 	struct statfs fs;
-	if (TAWC_RAW(TAWC_SYS_fstatfs, args->a, (long)&fs, 0, 0, 0, 0) < 0 ||
-	    fs.f_type != 0x62656572 /* sysfs */) return TAWC_ENOSYS;
+	int is_sysfs = TAWC_RAW(TAWC_SYS_fstatfs, args->a, (long)&fs, 0, 0, 0, 0) >= 0 &&
+		fs.f_type == 0x62656572 /* sysfs */;
+	if (!is_sysfs && stub_sysfs_ready) {
+		struct stat st;
+		if (TAWC_RAW(TAWC_SYS_fstatat, args->a, (long)"", (long)&st, AT_EMPTY_PATH, 0, 0) >= 0 &&
+		    (uint64_t)st.st_dev == stub_sysfs_dev &&
+		    (uint64_t)st.st_ino == stub_sysfs_ino)
+			is_sysfs = 1;
+	}
+	if (!is_sysfs) return TAWC_ENOSYS;
 	if (args->nr == 431 /* fsconfig */) return 0;
 	const long cloexec = args->nr == 432 ? args->b & 1 : args->c & 1; /* fsmount, fspick */
 	return tawc_fcntl((int)args->a, cloexec ? F_DUPFD_CLOEXEC : F_DUPFD, 0);

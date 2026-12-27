@@ -368,6 +368,33 @@ static std::vector<std::string> binds(const Layout& l) {
         out.push_back("-b");
         out.push_back(l.work + "/bpf:/sys/fs/bpf");
     }
+    // On hosts where SELinux denies untrusted_app reading /sys/class/power_supply
+    // (e.g. ColorOS 17), healthd reports no battery / level=0, and Android 16's
+    // BatteryService can fire sys.powerctl=shutdown,battery before boot finishes.
+    // Expose a synthetic battery/AC sysfs tree until the app's battery sync takes over.
+    if (access("/sys/class/power_supply", R_OK | X_OK) != 0) {
+        const std::string ps = l.work + "/power_supply";
+        const std::string bat = ps + "/battery";
+        const std::string ac = ps + "/ac";
+        mkdir(ps.c_str(), 0755);
+        mkdir(bat.c_str(), 0755);
+        mkdir(ac.c_str(), 0755);
+        if (is_directory(bat) && is_directory(ac)) {
+            write_file(bat + "/type", "Battery\n");
+            write_file(bat + "/present", "1\n");
+            write_file(bat + "/capacity", "80\n");
+            write_file(bat + "/status", "Discharging\n");
+            write_file(bat + "/health", "Good\n");
+            write_file(bat + "/temp", "300\n");
+            write_file(bat + "/voltage_now", "4000000\n");
+            write_file(bat + "/charge_counter", "4000000\n");
+            write_file(bat + "/technology", "Li-ion\n");
+            write_file(ac + "/type", "Mains\n");
+            write_file(ac + "/online", "0\n");
+            out.push_back("-b");
+            out.push_back(ps + ":/sys/class/power_supply");
+        }
+    }
     // VOS: the phone folder shared with the guest (see patch_helper.py)
     if (const auto shared = read_file(l.instance + "/vos.shared")) {
         std::string host = *shared;
