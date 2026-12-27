@@ -55,6 +55,8 @@ interface VmEngine {
     suspend fun applySpoof(vmId: String, spoof: SpoofProfile): Result<Unit> = Result.success(Unit)
     /** Saves the running guest's screen as a PNG the app can read, and returns it. The caller deletes it. */
     suspend fun screenshot(vmId: String): Result<File> = Result.failure(UnsupportedOperationException("Screenshots are not supported"))
+    /** Moves the simulated position only: cheap enough to call many times while walking the pin. */
+    suspend fun moveLocation(vmId: String, lat: Double, lng: Double): Result<Unit> = Result.success(Unit)
     /** Updates virtual hardware bridge settings (SIM share, Camera, Wi-Fi, GNSS, Sensors). */
     suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = Result.success(Unit)
     /** Brings the shared folder up to date (the engine shares it live, so nothing to copy). */

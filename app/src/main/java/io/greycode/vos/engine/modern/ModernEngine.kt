@@ -657,6 +657,16 @@ class ModernEngine(
         }
     }
 
+    override suspend fun moveLocation(vmId: String, lat: Double, lng: Double): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val v = vm ?: throw IOException("The machine is not running")
+            val moved = v.copy(spoof = v.spoof.movedTo(lat, lng))
+            vm = moved
+            hwBridge?.moveLocation(moved)
+            Unit
+        }
+    }
+
     override suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val v = vm ?: throw IOException("The machine is not running")
@@ -827,7 +837,12 @@ class ModernEngine(
                     }
                     shSafe(update, 10_000)
                 }
-                delay(4_000)
+                // Sooner when the pin moves (joystick), otherwise every 4 seconds.
+                for (i in 1..4) {
+                    delay(1_000)
+                    val now = vm?.spoof
+                    if (now?.lat != curVm.spoof.lat || now?.lng != curVm.spoof.lng) break
+                }
             }
         }
     }

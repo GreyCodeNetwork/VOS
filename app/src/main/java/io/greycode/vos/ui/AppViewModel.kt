@@ -992,18 +992,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         repo.update(id) { it.copy(spoof = profile, hardware = hw) }
         requestMissingHwPermissions(hw)
+        if (profile.joystick && !app.checks.popup()) {
+            // The joystick is a floating window, so it needs the same permission as the sidebar.
+            showToast("Allow floating windows to use the joystick")
+            openFix("popup")
+        }
         val vm = repo.get(id) ?: return
         if (status(vm) == VmStatus.Running) {
             viewModelScope.launch {
                 val res = engine.applySpoof(id, profile)
                 engine.applyHardware(id, hw)
                 res.onSuccess {
-                    showToast(if (needsRestart) "Applied · restart machine for new device IDs" else "Profile applied · reopen apps to refresh")
+                    if (!profile.joystick || app.checks.popup()) {
+                        showToast(if (needsRestart) "Applied · restart machine for new device IDs" else "Profile applied · reopen apps to refresh")
+                    }
                 }.onFailure {
                     showToast("Apply failed: ${it.message ?: "unknown error"}")
                 }
             }
-        } else {
+        } else if (!profile.joystick || app.checks.popup()) {
             showToast(if (needsRestart) "Saved · applies on next start" else "Profile saved")
         }
     }
@@ -1071,8 +1078,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun reason(e: Throwable) = e.message?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-
-    fun toggleJoystick(id: String) = repo.update(id) { it.copy(spoof = it.spoof.copy(joystick = !it.spoof.joystick)) }
 
     // ---- Transfer
     fun loadHostApps() {

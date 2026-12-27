@@ -158,7 +158,7 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         }
         ListCard {
             InfoRow(
-                NbIcons.Gamepad, "Joystick in floating ball", "Walk the pin while apps are open", iconTint = Nb.Text3,
+                NbIcons.Gamepad, "Map joystick", "Walk the pin with a floating joystick while apps are open", iconTint = Nb.Text3,
                 padV = 14.dp, onClick = { edit { it.copy(joystick = !it.joystick) } },
             ) { NbToggle(sp.joystick) }
         }

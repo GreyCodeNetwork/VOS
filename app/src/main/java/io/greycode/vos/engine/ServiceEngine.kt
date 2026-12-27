@@ -284,6 +284,12 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
     override suspend fun applySpoof(vmId: String, spoof: io.greycode.vos.vm.SpoofProfile): Result<Unit> =
         request(vmId, VmProtocol.OP_SPOOF, 60_000) { putString("spoof", json.encodeToString(io.greycode.vos.vm.SpoofProfile.serializer(), spoof)) }.map { }
 
+    override suspend fun moveLocation(vmId: String, lat: Double, lng: Double): Result<Unit> =
+        request(vmId, VmProtocol.OP_MOVE, 5_000) {
+            putDouble("lat", lat)
+            putDouble("lng", lng)
+        }.map { }
+
     override suspend fun applyHardware(vmId: String, hardware: io.greycode.vos.vm.HardwareProfile): Result<Unit> =
         request(vmId, VmProtocol.OP_HARDWARE, 60_000) { putString("hardware", json.encodeToString(io.greycode.vos.vm.HardwareProfile.serializer(), hardware)) }.map { }
 

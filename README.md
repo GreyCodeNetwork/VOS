@@ -148,6 +148,7 @@ Android 12 and newer kill apps whose child processes exceed 32 (`max_phantom_pro
 - **Create a machine:** Tap **+ New machine** → pick **Android 13 + Google**, or **Android 13** without Google apps for phones with little memory (or **Import ROM** for a custom `.vrom`) → choose a preset & resolution → **Create and start**. Placing a `.vrom` in `/sdcard/Download` or `/sdcard/VOS/roms` skips downloading; VOS matches it by size and SHA-256.
 - **Navigation inside a machine:** Phone Back goes to the guest. **Tap with three fingers** (or press Home) to minimize to the machine card.
 - **Floating Hover Sidebar:** Enable **Floating hover button** in Settings to get a collapsible edge tab over running guests with quick stats, APK copy/install, and shared file actions.
+- **Map joystick:** Turn on **Map joystick** in **Machine card › Spoof** (then **Apply to machine**) or in the sidebar's **Location** tab. Hold the stick to walk the pin, tap the speed (Walk, Run, Bike, Drive) to change it, and drag the bar on top to move the joystick. It needs the *Display over other apps* permission.
 - **Transfer & Shared Storage:** Open **Machine card › Transfer** to copy installed host apps (including split APKs) or install any `.apk`, or exchange files via phone `/sdcard/VOS` ↔ guest `/sdcard/Host`.
 - **Spoof & Hardware:** Open **Machine card › Spoof** to configure region (carrier, MCC/MNC, timezone, locale), device model (`ro.product.*`), and GPS coordinates via the interactive OpenStreetMap picker, or configure SIM / Camera / Wi-Fi / GNSS / Sensors modes.
 - **Guest Root (`su`):** Toggle **Root** on the machine card and restart the machine to enable `/system/xbin/su` inside the container only.
@@ -335,7 +336,7 @@ Apps that enforce Play Integrity hardware attestation or detect userspace contai
 - [x] LSPosed (Riru via `LD_PRELOAD` + Dobby) inside the guest container
 - [x] Guest notifications forwarding, app drawer launcher & host App-Drawer stub APKs
 - [x] Container filesystem snapshots (capture, restore, delete)
-- [ ] Location joystick overlay
+- [x] Location joystick overlay
 - [ ] `.nbx` export/import backup archives, repair, and factory reset
 - [ ] Custom Android 12 (`LineageOS 19.1`) container ROM — see [docs/ANDROID12.md](docs/ANDROID12.md)
 

@@ -147,8 +147,8 @@ class VosApp : Application() {
 
     fun syncHover() {
         if (!isUiProcess) return
-        val enabled = settings.settings.value.hoverButton
-        val running = repo.vms.value.firstOrNull { engine.state(it.id).value == VmState.Running }
-        HoverService.sync(this, enabled, running?.name)
+        val running = repo.vms.value.filter { engine.state(it.id).value == VmState.Running }
+        val enabled = settings.settings.value.hoverButton || running.any { it.spoof.joystick }
+        HoverService.sync(this, enabled, running.firstOrNull()?.name)
     }
 }

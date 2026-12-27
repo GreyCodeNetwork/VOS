@@ -5,6 +5,11 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// Tests that draw the floating windows (src/testScreens) run with -PscreenTests. They download a
+// whole Android system, which Maven Central often refuses on GitHub's shared runners, so a normal
+// build does not depend on them.
+val screenTests = providers.gradleProperty("screenTests").isPresent
+
 android {
     namespace = "io.greycode.vos"
     compileSdk = 35
@@ -15,8 +20,8 @@ android {
         // 28: legacy storage for the shared folder (/sdcard/VOS) and boot logs, and the engine may
         // run guest programs from app storage, which Android blocks for apps targeting 29+.
         targetSdk = 28
-        versionCode = 17
-        versionName = "0.9.0"
+        versionCode = 18
+        versionName = "0.9.1"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -58,8 +63,14 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        // Robolectric tests draw the real screens, so they need the app's fonts and strings.
+        unitTests.isIncludeAndroidResources = screenTests
+        unitTests.all { it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+    }
     sourceSets {
         getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/stubAssets"))
+        if (screenTests) getByName("test").java.srcDir("src/testScreens/java")
     }
 }
 
@@ -97,4 +108,5 @@ dependencies {
     implementation(libs.conscrypt.android)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlin:kotlin-test:2.0.21")
+    if (screenTests) testImplementation("org.robolectric:robolectric:4.14.1")
 }
