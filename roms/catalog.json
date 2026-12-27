@@ -13,6 +13,18 @@
         "sha256": "2c5fed8e18a9c8b5857c12bc4f0b564a7501df1ba02163c7cd052bbe6a48cc57",
         "mirror": "a13gapps-system.vrom"
       }
+    },
+    {
+      "id": "a13vanilla",
+      "engine": "modern",
+      "name": "Android 13",
+      "sdk": 33,
+      "kind": "vrom",
+      "system": {
+        "url": "https://github.com/GreyCodeNetwork/VOS/releases/download/rom-vanilla/waydroid-lineage20-vanilla.vrom",
+        "bytes": 745868272,
+        "sha256": "c3472800dad8a91eb57bf001e89b362c3a1854042c9cbe10a40866bf497d1dfa"
+      }
     }
   ]
 }

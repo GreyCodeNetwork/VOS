@@ -67,6 +67,10 @@ class RomStore(private val context: Context) {
 
     private suspend fun download(src: Catalog.Source.File, out: File, progress: (Float, String) -> Unit) {
         val part = File(out.path + ".part")
+        val need = src.bytes - part.length() + 200_000_000L
+        if (dir.usableSpace < need) {
+            throw IOException("Not enough free storage: the download needs ${mb(need)}, ${mb(dir.usableSpace)} free")
+        }
         val conn = open(src.url, part.length())
         val resumed = conn.responseCode == HttpURLConnection.HTTP_PARTIAL
         if (!resumed) part.delete()

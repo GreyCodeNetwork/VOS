@@ -1,5 +1,6 @@
 package io.greycode.vos.vm
 
+import io.greycode.vos.host.DeviceCompat
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -128,9 +129,9 @@ data class VmConfig(
     fun effectiveCores(maxCores: Int = Int.MAX_VALUE): Int =
         (cpuCores ?: Catalog.preset(preset).cores).coerceIn(1, maxCores.coerceAtLeast(1))
 
-    /** Effective RAM cap in GB, clamped to at most [maxRamGb]. */
+    /** Effective RAM cap in GB, clamped to at most [maxRamGb]. Presets take less on phones with little memory. */
     fun effectiveRamGb(maxRamGb: Int = Int.MAX_VALUE): Int =
-        (ramGb ?: Catalog.preset(preset).ramGb).coerceIn(1, maxRamGb.coerceAtLeast(1))
+        (ramGb ?: minOf(Catalog.preset(preset).ramGb, DeviceCompat.presetRamCapGb(maxRamGb))).coerceIn(1, maxRamGb.coerceAtLeast(1))
 
     /** Effective refresh rate in Hz (`null` = preset fps, `0` = match host max, `> 0` = custom Hz). */
     fun effectiveRefreshHz(maxHostHz: Int = 240): Int {

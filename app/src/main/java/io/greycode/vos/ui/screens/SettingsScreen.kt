@@ -43,6 +43,7 @@ import io.greycode.vos.ui.theme.mono
 import io.greycode.vos.ui.theme.ui
 import io.greycode.vos.host.HostInfo
 import io.greycode.vos.vm.Catalog
+import io.greycode.vos.xiaomi.OemGuide
 
 /** One option in a choice dialog. */
 private data class Option(val key: String, val label: String, val description: String)
@@ -63,6 +64,7 @@ private sealed interface Item {
 fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
     val s by vm.settings.collectAsStateWithLifecycle()
     var dialog by remember { mutableStateOf<Item.Choice?>(null) }
+    val gpuFallback = remember(s.gpuAcceleration) { vm.gpuFallbackActive() }
 
     val sections = listOf(
         "Machine defaults" to listOf(
@@ -93,7 +95,11 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
         "Engine" to listOf(
             Item.Switch(
                 NbIcons.Speed, "GPU acceleration",
-                "Render machines on the phone's GPU. Software rendering crashes on this chip. Applies on next start",
+                when {
+                    s.gpuAcceleration && gpuFallback -> "This phone's GPU did not start a machine, so VOS uses software rendering. Turn this off and on to try the GPU again"
+                    vm.host.softwareRenderingSafe -> "Render machines on the phone's GPU. Off is slower, but works without GPU support. Applies on next start"
+                    else -> "Render machines on the phone's GPU. Software rendering crashes on this chip. Applies on next start"
+                },
                 { it.gpuAcceleration },
             ) { it.copy(gpuAcceleration = !it.gpuAcceleration) },
             Item.Switch(
@@ -139,11 +145,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
         "Phone" to listOf(
             Item.Link(
                 NbIcons.Tune,
-                when (vm.host.oem) {
-                    HostInfo.Oem.ColorOS -> "ColorOS setup"
-                    HostInfo.Oem.Xiaomi -> "Xiaomi setup"
-                    HostInfo.Oem.Other -> "Phone setup"
-                },
+                OemGuide.of(vm.host.oem, vm.host.osName).name,
                 "Autostart, battery, floating windows, process limit",
             ) { nav.navigate(Routes.Setup) },
             Item.Info(NbIcons.Memory, vm.host.deviceName, "${vm.host.socName} · ${vm.host.gpu} · ${vm.host.ramGb} GB · ${vm.host.osVersion}"),
@@ -178,12 +180,6 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                         is Item.Link -> InfoRow(item.icon, item.title, item.sub, onClick = item.onClick)
                         is Item.Info -> InfoRow(item.icon, item.title, item.sub, titleWeight = 400)
                     }
-                }
-                if (title == "Display") {
-                    Text(
-                        "Screen fit applies the next time a machine starts.",
-                        style = ui(Nb.T12, 400, Nb.Text3), modifier = Modifier.padding(horizontal = 4.dp),
-                    )
                 }
             }
         }

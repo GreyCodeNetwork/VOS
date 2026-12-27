@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -60,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import io.greycode.vos.engine.VmState
 import io.greycode.vos.settings.NavButtons
+import io.greycode.vos.settings.ScreenFit
 import io.greycode.vos.ui.AppViewModel
 import io.greycode.vos.ui.components.Bar
 import io.greycode.vos.ui.components.NbIcon
@@ -68,6 +70,7 @@ import io.greycode.vos.ui.theme.Nb
 import io.greycode.vos.ui.theme.mono
 import io.greycode.vos.ui.theme.ui
 import io.greycode.vos.ui.toDetail
+import io.greycode.vos.vm.Catalog
 import kotlinx.coroutines.delay
 
 /**
@@ -125,7 +128,12 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (vm.hasGuestDisplay) {
-            GuestSurface(vm, id, running, targetFps, onView = { surfaceView = it }, onThreeFingerTap = minimize)
+            // The surface takes the machine's shape, so touches (scaled by the view's size) stay exact.
+            val shape = if (settings.screenFit == ScreenFit.KeepAspect) Catalog.parseResolution(v.res) else null
+            val fit = if (shape == null) Modifier.fillMaxSize() else {
+                Modifier.align(Alignment.Center).aspectRatio(shape.first.toFloat() / shape.second)
+            }
+            GuestSurface(vm, id, running, targetFps, fit, onView = { surfaceView = it }, onThreeFingerTap = minimize)
         }
         if (!running) BootConsole(state, v.res, vm.hasGuestDisplay, onMinimize = minimize)
         if (running && !vm.hasGuestDisplay) DemoScreen(v.res)
@@ -176,12 +184,12 @@ private fun applySurfaceFrameRate(surface: Surface, fps: Float) {
 
 @SuppressLint("ClickableViewAccessibility")
 @Composable
-private fun GuestSurface(vm: AppViewModel, id: String, running: Boolean, targetFps: Float, onView: (SurfaceView) -> Unit, onThreeFingerTap: () -> Unit) {
+private fun GuestSurface(vm: AppViewModel, id: String, running: Boolean, targetFps: Float, modifier: Modifier, onView: (SurfaceView) -> Unit, onThreeFingerTap: () -> Unit) {
     val live by rememberUpdatedState(running)
     val tap by rememberUpdatedState(onThreeFingerTap)
     val fps by rememberUpdatedState(targetFps)
     AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier,
         factory = { ctx ->
             SurfaceView(ctx).apply {
                 onView(this)

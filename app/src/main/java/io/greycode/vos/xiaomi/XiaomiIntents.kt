@@ -10,7 +10,7 @@ import android.provider.Settings
 import io.greycode.vos.host.HostInfo
 
 /**
- * OEM deep links (Xiaomi MIUI / HyperOS and OPPO/OnePlus/Realme ColorOS).
+ * OEM deep links (Xiaomi, OPPO/OnePlus/realme, Samsung, vivo, Huawei/Honor, Tecno/Infinix, ASUS).
  * Each one falls back to the app details screen when an OEM update moves activities around.
  */
 object XiaomiIntents {
@@ -31,8 +31,42 @@ object XiaomiIntents {
             Intent().setComponent(ComponentName("com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity")),
             Intent().setComponent(ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity")),
         )
-        HostInfo.Oem.Other -> launch(context)
+        HostInfo.Oem.Samsung -> launch(
+            context,
+            component("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.usage.CheckableAppListActivity"),
+            component("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"),
+            component("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"),
+            component("com.samsung.android.sm_cn", "com.samsung.android.sm.ui.battery.BatteryActivity"),
+        )
+        HostInfo.Oem.Vivo -> launch(
+            context,
+            component("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            component("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"),
+            component("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+        )
+        HostInfo.Oem.Huawei -> launch(
+            context,
+            component("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            component("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"),
+            component("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
+        )
+        HostInfo.Oem.Transsion -> launch(
+            context,
+            component("com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity"),
+        )
+        HostInfo.Oem.Asus -> launch(
+            context,
+            component("com.asus.mobilemanager", "com.asus.mobilemanager.autostart.AutoStartActivity"),
+            component("com.asus.mobilemanager", "com.asus.mobilemanager.powersaver.PowerSaverSettings"),
+        )
+        // OnePlus phones on OxygenOS 11 and older; every other phone goes to app details
+        HostInfo.Oem.Other -> launch(
+            context,
+            component("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"),
+        )
     }
+
+    private fun component(pkg: String, activity: String) = Intent().setComponent(ComponentName(pkg, activity))
 
     /** Battery optimization / background activity allowance */
     @SuppressLint("BatteryLife")
@@ -44,7 +78,7 @@ object XiaomiIntents {
                 .putExtra("package_label", "VOS"),
             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + context.packageName)),
         )
-        HostInfo.Oem.ColorOS, HostInfo.Oem.Other -> launch(
+        else -> launch(
             context,
             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + context.packageName)),
             Intent("oplus.intent.action.power_control"),
@@ -67,7 +101,7 @@ object XiaomiIntents {
             Intent().setComponent(ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.floatwindow.FloatWindowListActivity")),
             Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.floatwindow.FloatWindowListActivity")),
         )
-        HostInfo.Oem.Other -> launch(
+        else -> launch(
             context,
             Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)),
         )
