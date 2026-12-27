@@ -14,6 +14,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -367,6 +368,30 @@ static std::vector<std::string> binds(const Layout& l) {
     if (is_directory(l.work + "/bpf")) {
         out.push_back("-b");
         out.push_back(l.work + "/bpf:/sys/fs/bpf");
+    }
+    // Expose the host DMA-BUF system heap when this device allows untrusted_app
+    // to open it and allocate from it, so WaydroidService stops warning about
+    // missing DMA-BUF support and guests can allocate real DMA-BUF buffers.
+    {
+        struct dma_heap_alloc {
+            uint64_t len;
+            uint32_t fd;
+            uint32_t fd_flags;
+            uint64_t heap_flags;
+        };
+        const unsigned long kDmaHeapAlloc = _IOWR('H', 0x0, struct dma_heap_alloc);
+        const int hfd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
+        if (hfd >= 0) {
+            dma_heap_alloc req{4096, 0, O_RDWR | O_CLOEXEC, 0};
+            const bool usable = ioctl(hfd, kDmaHeapAlloc, &req) == 0;
+            if (usable) close(static_cast<int>(req.fd));
+            close(hfd);
+            if (usable) {
+                mkdir((l.rootfs + "/dev/dma_heap").c_str(), 0755);
+                out.push_back("-b");
+                out.push_back("/dev/dma_heap/system:/dev/dma_heap/system");
+            }
+        }
     }
     // On hosts where SELinux denies untrusted_app reading /sys/class/power_supply
     // (e.g. ColorOS 17), healthd reports no battery / level=0, and Android 16's
