@@ -52,6 +52,7 @@ class GuestCamera(private val context: Context, data: File, private val profile:
         path.delete()
         val s = LocalSocket()
         s.bind(LocalSocketAddress(path.path, LocalSocketAddress.Namespace.FILESYSTEM))
+        runCatching { android.system.Os.chmod(path.path, 0b110_110_110) }
         bound = s
         val listening = LocalServerSocket(s.fileDescriptor)
         server = listening

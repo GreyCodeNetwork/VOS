@@ -53,6 +53,8 @@ interface VmEngine {
         Result.failure(UnsupportedOperationException("Guest to host file transfer is not supported"))
     /** Applies a spoof profile to the running guest; the rest applies from the next start. */
     suspend fun applySpoof(vmId: String, spoof: SpoofProfile): Result<Unit> = Result.success(Unit)
+    /** Saves the running guest's screen as a PNG the app can read, and returns it. The caller deletes it. */
+    suspend fun screenshot(vmId: String): Result<File> = Result.failure(UnsupportedOperationException("Screenshots are not supported"))
     /** Updates virtual hardware bridge settings (SIM share, Camera, Wi-Fi, GNSS, Sensors). */
     suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = Result.success(Unit)
     /** Brings the shared folder up to date (the engine shares it live, so nothing to copy). */

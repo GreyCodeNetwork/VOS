@@ -1,6 +1,7 @@
 package io.greycode.vos.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,10 +18,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import io.greycode.vos.ui.AppViewModel
@@ -66,6 +71,7 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     }
     val edit = { change: (io.greycode.vos.vm.SpoofProfile) -> io.greycode.vos.vm.SpoofProfile -> vm.spoofDraft.value = change(vm.spoofDraft.value) }
     val editHw = { change: (io.greycode.vos.vm.HardwareProfile) -> io.greycode.vos.vm.HardwareProfile -> vm.hwDraft.value = change(vm.hwDraft.value) }
+    var editingId by remember { mutableStateOf<Spoof.Id?>(null) }
 
     Column(
         Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState())
@@ -132,6 +138,23 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Catalog.devices.forEach { d -> ChoiceChip(d, d == sp.device) { edit { it.copy(device = d) } } }
             }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("Device IDs")
+            CardRows(Spoof.Id.entries) { d ->
+                Box(Modifier.clickable { editingId = d }) {
+                    KeyValueRow(d.label, d.shown(v.id, sp), kSize = Nb.T13, vSize = Nb.T12_5)
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip("New random device", false) { edit { Spoof.randomIdentity(it) } }
+                ChoiceChip("Defaults", false) { edit { it.copy(serial = null, androidId = null, device = Catalog.devices[0]) } }
+            }
+            Text(
+                "Tap a value to change it. Serial numbers are generated per machine — never from your real phone. Changing Android ID also gives every app inside the machine a new ID on next start.",
+                style = ui(Nb.T11, 400, Nb.Text3).copy(lineHeight = Nb.T11 * 1.45),
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
         ListCard {
             InfoRow(
@@ -248,6 +271,59 @@ fun SpoofScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             style = ui(Nb.T11, 400, Nb.Text3).copy(lineHeight = Nb.T11 * 1.45),
             modifier = Modifier.padding(horizontal = 4.dp),
         )
+    }
+
+    editingId?.let { d ->
+        val current = when (d) {
+            Spoof.Id.Serial -> sp.serial ?: Spoof.serial(v.id, sp)
+            Spoof.Id.AndroidId -> sp.androidId.orEmpty()
+        }
+        var text by remember(d) { mutableStateOf(current) }
+        val parsed = d.parse(text)
+        Dialog(onDismissRequest = { editingId = null }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(Nb.R12)).background(Nb.Surface).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(d.label, style = ui(Nb.T15, 600, Nb.Text))
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    textStyle = mono(Nb.T13, 400, Nb.Text),
+                    cursorBrush = SolidColor(Nb.Accent),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        Box(
+                            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(Nb.R12)).background(Nb.Bg)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (text.isEmpty()) Text(d.hint, style = ui(Nb.T12, 400, Nb.Text3))
+                            inner()
+                        }
+                    },
+                )
+                Text(
+                    if (text.isBlank() || parsed != null) d.hint else "Invalid format · ${d.hint}",
+                    style = ui(Nb.T11, 400, if (text.isBlank() || parsed != null) Nb.Text3 else Nb.Red),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip("Random", false) { text = d.random() }
+                    ChoiceChip("Default", false) {
+                        edit { d.set(it, null) }
+                        editingId = null
+                    }
+                    ChoiceChip("Cancel", false) { editingId = null }
+                    ChoiceChip("Save", parsed != null) {
+                        if (parsed != null) {
+                            edit { d.set(it, parsed) }
+                            editingId = null
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

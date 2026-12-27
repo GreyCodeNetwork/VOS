@@ -1,5 +1,5 @@
 # In /system: from Android 14 on, vendor programs can't use libcamera_metadata.so
 service vos-camera /system/bin/vos-camera
-    class hal
-    user cameraserver
-    group camera system inet graphics
+    class main
+    user root
+    group root

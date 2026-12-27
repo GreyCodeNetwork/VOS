@@ -95,8 +95,7 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         leaving = true
         // Copy first: the display surface goes away as soon as this screen leaves.
         captureFrame(surfaceView) { bmp ->
-            if (bmp != null) vm.saveLastFrame(id, bmp)
-            vm.setVisible(id, false)
+            vm.minimized(id, bmp)
             nav.toDetail(id)
         }
     }

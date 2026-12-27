@@ -55,6 +55,67 @@ object GuestProps {
         listOf("device_config", "put", "activity_manager", "max_cached_processes", "32"),
     ) + COMMON_RUNTIME_COMMANDS
 
+    /** Google packages toggled by the machine's "Google services" switch (disabled, never removed). */
+    val GMS_PACKAGES = listOf(
+        "com.google.android.gms",
+        "com.google.android.gsf",
+        "com.android.vending",
+    )
+
+    /**
+     * Run once per machine version after boot, so user edits in the guest stick.
+     * Bumping [TUNED_VERSION] re-runs [TUNE_SHELL] on existing machines.
+     */
+    const val TUNED_VERSION = "1"
+    val TUNE_SHELL: String = listOf(
+        // "VOS 13", unless the user renamed the machine already
+        "case \"${'$'}(settings get global device_name)\" in null|*[Ww]ay[Dd]roid*|\"${'$'}(getprop ro.product.model)\") " +
+            "settings put global device_name \"VOS ${'$'}(getprop ro.build.version.release)\";; esac",
+        // Suppress LineageOS first-start contributors / trust hint
+        "pm disable org.lineageos.lineageparts/org.lineageos.lineageparts.contributors.ContributorsCloudFragment >/dev/null 2>&1",
+        "settings --lineage put system trust_interface_hinted 1 >/dev/null 2>&1",
+        // Default user name in Settings
+        "case ${'$'}(getprop ro.build.version.sdk) in 29) service call user 12 i32 0 s16 VOS;; " +
+            "33) service call user 13 i32 0 s16 VOS;; *) pm rename-user 0 VOS;; esac >/dev/null 2>&1",
+        // Straight to the home screen until the user sets a lock
+        "locksettings set-disabled true >/dev/null 2>&1",
+        // Mark setup complete so Home works immediately even on ROMs without a setup wizard
+        "settings put secure user_setup_complete 1",
+        "settings put global device_provisioned 1",
+        // Stop Google Play Services from polling for OS OTA updates (can spin ~60x/s on Android 10)
+        "am broadcast -a com.google.gservices.intent.action.GSERVICES_OVERRIDE " +
+            "-n 'com.google.android.gsf/.gservices.GservicesProvider\$OverrideReceiver' --es update_url '' >/dev/null 2>&1",
+        // Android 10 Play Services spams open Wi-Fi network rating logs (>1 CPU core); -1 disables it
+        "[ \"${'$'}(getprop ro.build.version.sdk)\" != 29 ] || { settings put global network_recommendations_enabled -1; " +
+            "kill ${'$'}(pidof com.google.android.gms.persistent); } >/dev/null 2>&1",
+        // Wait for Settings to flush before marking tuned
+        "sleep 4; [ \"${'$'}(settings get global device_provisioned)${'$'}(settings get secure user_setup_complete)\" = 11 ]",
+    ).joinToString("; ")
+
+    /** Run only on a machine's very first tuned boot so later user tweaks stick. */
+    val FIRST_BOOT_SHELL: String = (
+        listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+            .map { "settings put global $it 0.5" } +
+            listOf(
+                "org.lineageos.updater",
+                "org.lineageos.recorder",
+                "org.lineageos.etar",
+                "org.lineageos.eleven",
+                "com.android.egg",
+                "com.android.traceur",
+                "com.android.dreams.basic",
+                "com.android.dreams.phototable",
+                "com.android.wallpaper.livepicker",
+                "com.android.bips",
+                "com.android.bookmarkprovider",
+                "com.android.emergency",
+            ).map { "pm disable-user --user 0 $it >/dev/null 2>&1" } +
+            TUNE_SHELL
+        ).joinToString("; ")
+
+    /** One-time background dexopt pass run shortly after boot so apps stop starting interpreted. */
+    const val COMPILE = "cmd package bg-dexopt-job"
+
     fun release(sdk: Int) = when (sdk) { 29 -> "10"; 30 -> "11"; 31, 32 -> "12"; 34 -> "14"; 35 -> "15"; 36 -> "16"; 37 -> "17"; else -> "13" }
 
     /**
@@ -100,7 +161,8 @@ object GuestProps {
             "persist.vos.sensors.mode=${vm.hardware.sensorMode}",
         )
         val xposedProps = if (xposed) listOf("dalvik.vm.dex2oat-flags=--inline-max-code-units=0") else emptyList()
-        val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + hwProps + xposedProps + extra
+        val serialProps = Spoof.serial(vm.id, vm.spoof).let { listOf("ro.serialno=$it", "ro.boot.serialno=$it") }
+        val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + serialProps + hwProps + xposedProps + extra
         File(guest, "vos.prop").writeText(props.joinToString(NL, postfix = NL))
         val remove = rom.remove +
             LEGACY_NESTBOX_PATHS +
@@ -118,8 +180,12 @@ object GuestProps {
         if (assets.list("guest/common").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/common", files)
         if (assets.list("guest/${rom.id}").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/${rom.id}", files)
         if (rom.sdk >= 33) {
-            // For the camera driver: what this phone has
-            File(files, "system/etc/vos-cameras").apply { parentFile?.mkdirs() }.writeText(cameras)
+            // For the camera driver: what this phone has (0644 so non-root daemons can read it too)
+            File(files, "system/etc/vos-cameras").apply {
+                parentFile?.mkdirs()
+                writeText(cameras)
+                Os.chmod(path, 0b110_100_100)
+            }
         } else {
             // The drivers' interfaces are Android 13's; older systems keep the image's own
             File(files, "vendor").deleteRecursively()

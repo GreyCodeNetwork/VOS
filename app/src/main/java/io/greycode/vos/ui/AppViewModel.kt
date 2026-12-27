@@ -278,7 +278,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun attachSurface(id: String, surface: android.view.Surface?, w: Int, h: Int) = engine.attachSurface(id, surface, w, h)
     fun sendInput(id: String, ev: android.view.MotionEvent) = engine.sendInput(id, ev)
     fun sendKey(id: String, keycode: Int) = engine.sendKey(id, keycode)
-    fun setVisible(id: String, visible: Boolean) = engine.setVisible(id, visible)
+    fun setVisible(id: String, visible: Boolean) {
+        if (visible) hideJob?.cancel()
+        engine.setVisible(id, visible)
+    }
+
+    private var hideJob: Job? = null
+
+    /**
+     * Keeps a snapshot for the machine card before hiding the guest. With GPU acceleration the
+     * host cannot always copy the display layer, so a missing or black frame triggers a guest screencap.
+     */
+    fun minimized(id: String, copy: Bitmap?) {
+        if (copy != null && !isBlack(copy)) {
+            saveLastFrame(id, copy)
+            engine.setVisible(id, false)
+            return
+        }
+        copy?.recycle()
+        hideJob?.cancel()
+        hideJob = viewModelScope.launch {
+            if (states.value[id] == VmState.Running) withContext(Dispatchers.IO) {
+                engine.screenshot(id).onSuccess { f ->
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+                    android.graphics.BitmapFactory.decodeFile(f.path, opts)?.let { saveLastFrame(id, it) }
+                    f.delete()
+                }.onFailure { android.util.Log.w("VOS", "No card picture: ${it.message}") }
+            }
+            // Last: the Battery preset pauses the guest here. Re-opening the machine cancels this job.
+            engine.setVisible(id, false)
+        }
+    }
+
+    private fun isBlack(bmp: Bitmap): Boolean {
+        if (bmp.width < 2 || bmp.height < 2) return true
+        for (y in 0 until 24) for (x in 0 until 24) {
+            val p = bmp.getPixel(x * (bmp.width - 1) / 23, y * (bmp.height - 1) / 23)
+            if ((p and 0xF8F8F8) != 0) return false
+        }
+        return true
+    }
 
     /** When each machine's last frame was saved; the machine card reloads its picture on change. */
     private val _frames = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -945,16 +984,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             p
         }
+        val oldVm = repo.get(id)
+        val needsRestart = oldVm != null && (
+            oldVm.spoof.device != profile.device ||
+                oldVm.spoof.serial != profile.serial ||
+                oldVm.spoof.androidId != profile.androidId
+            )
         repo.update(id) { it.copy(spoof = profile, hardware = hw) }
         requestMissingHwPermissions(hw)
-        showToast("Profile applied · reopen apps to refresh")
-        // A running machine takes the region, location, and hardware bridge updates now; device identity at its next start.
         val vm = repo.get(id) ?: return
         if (status(vm) == VmStatus.Running) {
             viewModelScope.launch {
-                engine.applySpoof(id, profile)
+                val res = engine.applySpoof(id, profile)
                 engine.applyHardware(id, hw)
+                res.onSuccess {
+                    showToast(if (needsRestart) "Applied · restart machine for new device IDs" else "Profile applied · reopen apps to refresh")
+                }.onFailure {
+                    showToast("Apply failed: ${it.message ?: "unknown error"}")
+                }
             }
+        } else {
+            showToast(if (needsRestart) "Saved · applies on next start" else "Profile saved")
         }
     }
 

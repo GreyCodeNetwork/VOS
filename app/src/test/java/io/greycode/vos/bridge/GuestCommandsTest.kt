@@ -45,4 +45,27 @@ class GuestCommandsTest {
         // An unknown guest is asked by the package manager instead
         assertNull(HostApps.cpuMismatch(listOf(old), emptyList()))
     }
+
+    @Test
+    fun deviceSerialIsDeterministicPerMachineAndIdsValidate() {
+        val p = SpoofProfile()
+        val s1 = Spoof.serial("vm-alpha", p)
+        val s2 = Spoof.serial("vm-alpha", p)
+        val s3 = Spoof.serial("vm-beta", p)
+        assertEquals(s1, s2)
+        assertEquals(14, s1.length)
+        assert(s1 != s3)
+
+        assertEquals("ABC12345", Spoof.Id.Serial.parse("  abc12345 "))
+        assertNull(Spoof.Id.Serial.parse("short"))
+        assertNull(Spoof.Id.Serial.parse("bad-serial!"))
+
+        assertEquals("0123456789abcdef", Spoof.Id.AndroidId.parse("0123456789ABCDEF"))
+        assertNull(Spoof.Id.AndroidId.parse("0123"))
+        assertNull(Spoof.Id.AndroidId.parse("0123456789abcdeg"))
+
+        val rnd = Spoof.randomIdentity(p)
+        assertNotNull(Spoof.Id.Serial.parse(assertNotNull(rnd.serial)))
+        assertNotNull(Spoof.Id.AndroidId.parse(assertNotNull(rnd.androidId)))
+    }
 }

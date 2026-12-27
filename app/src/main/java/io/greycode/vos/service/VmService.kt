@@ -111,6 +111,7 @@ abstract class VmService : Service() {
                         e.applySpoof(id, p).getOrThrow()
                         ""
                     }
+                op == VmProtocol.OP_SCREENSHOT -> e.screenshot(id).map { it.path }
                 op == VmProtocol.OP_HARDWARE -> runCatching { json.decodeFromString(io.greycode.vos.vm.HardwareProfile.serializer(), hwJson!!) }
                     .mapCatching { h ->
                         vm = vm?.copy(hardware = h)?.also { refreshForegroundType(it) }

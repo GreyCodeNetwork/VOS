@@ -262,6 +262,9 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
     override suspend fun installApk(vmId: String, apks: List<File>): Result<String> =
         request(vmId, VmProtocol.OP_INSTALL, 300_000) { putStringArrayList("files", ArrayList(apks.map { it.path })) }
 
+    override suspend fun screenshot(vmId: String): Result<File> =
+        request(vmId, VmProtocol.OP_SCREENSHOT, 15_000) { }.map { File(it) }
+
     override suspend fun listGuestDir(vmId: String, guestDir: String): Result<List<GuestEntry>> =
         request(vmId, VmProtocol.OP_LIST_DIR, 30_000) { putString("guestPath", guestDir) }
             .mapCatching { raw -> json.decodeFromString(ListSerializer(GuestEntry.serializer()), raw) }

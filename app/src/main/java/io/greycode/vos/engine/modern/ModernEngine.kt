@@ -82,6 +82,7 @@ class ModernEngine(
     private var viewH = 0
     private var watchdog: Job? = null
     private var eventsJob: Job? = null
+    private var compileJob: Job? = null
     private val gpuFallback = GpuFallback(context)
     private var gpuInUse = false
     private var fallbackJob: Job? = null
@@ -280,6 +281,8 @@ class ModernEngine(
             onGuestClipboardChanged = { text -> _clipboardEvents.tryEmit(text) },
             onGuestPackageRemoved = { pkg -> _pkgRemovedEvents.tryEmit(vm.id to pkg) },
         ).also { it.start() }
+        // Android ID changed: drop settings_ssaid.xml before boot so apps receive fresh per-app IDs.
+        forgetAppIds(vm)
         GuestProps.writeOverlay(
             guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir,
             context.assets, vkHwui, host.hostSim(), adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
@@ -371,15 +374,59 @@ class ModernEngine(
         }
     }
 
-    /** Settings Android reads at runtime: keep fewer apps cached so the guest stays small. */
+    /**
+     * When a new Android ID is chosen, delete settings_ssaid.xml before boot so every app
+     * receives a fresh app-scoped ID (apps never read the system's raw android_id directly).
+     */
+    private fun forgetAppIds(vm: VmConfig) {
+        val id = vm.spoof.androidId ?: return
+        if (runCatching { File(guestDir(vm.id), ID_APPLIED).readText() }.getOrNull() == id) return
+        val users = File(guestDir(vm.id), "rootless/data/system/users/0")
+        for (n in listOf("settings_ssaid.xml", "settings_ssaid.xml.fallback")) File(users, n).delete()
+    }
+
+    /** Settings Android reads at runtime: cached so unchanged values do not stall every boot. */
     private suspend fun tuneRunningGuest() {
         val h = helper ?: return
         val id = vm?.id ?: return
         val rom = vm?.let { Catalog.rom(it.romId) }
         val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) + rom?.afterBoot.orEmpty()
-        for (cmd in cmds) {
-            runCatching { h.request("exec", id, "8000", *cmd.toTypedArray(), timeoutMs = 10_000) }
+        // Google services off: Play Services, its framework and the Play Store are disabled, not removed.
+        val verb = if (vm?.gms != false) "enable" else "disable-user --user 0"
+        // device_config and pm persist across boots and each pm spawns a Java process:
+        // run them only when something changed instead of freezing the first 10-20s of every boot.
+        val applied = File(guestDir(id), APPLIED)
+        val key = (cmds.map { it.joinToString(" ") } + "gms=$verb").joinToString("\n")
+        if (runCatching { applied.readText() }.getOrNull() != key) {
+            var ok = true
+            for (cmd in cmds) {
+                ok = runCatching { h.request("exec", id, "8000", *cmd.toTypedArray(), timeoutMs = 10_000).ok }.getOrDefault(false) && ok
+            }
+            // Only enable packages that are actually disabled so running Play Services aren't restarted mid-boot.
+            val google = GuestProps.GMS_PACKAGES.joinToString("; ") { p ->
+                (if (verb == "enable") "echo \"${'$'}off\" | grep -qx package:$p && " else "") + "pm $verb $p >/dev/null 2>&1"
+            }
+            ok = runCatching { sh((if (verb == "enable") "off=\"${'$'}(pm list packages -d)\"; " else "") + google, 30_000) }.isSuccess && ok
+            if (ok) applied.writeText(key)
         }
+        val tuned = File(guestDir(id), TUNED)
+        if (runCatching { tuned.readText() }.getOrNull() != GuestProps.TUNED_VERSION) {
+            val shell = if (tuned.isFile) GuestProps.TUNE_SHELL else GuestProps.FIRST_BOOT_SHELL
+            if (exitOk(runCatching { sh(shell, 60_000) }.getOrDefault(""))) tuned.writeText(GuestProps.TUNED_VERSION)
+        }
+        val compiled = File(guestDir(id), COMPILED)
+        if (!compiled.isFile) {
+            compileJob?.cancel()
+            compileJob = scope.launch {
+                delay(120_000)
+                if (exitOk(runCatching { sh(GuestProps.COMPILE, 30 * 60_000) }.getOrDefault(""))) compiled.writeText("1")
+            }
+        }
+        val newId = vm?.spoof?.androidId
+        val idApplied = File(guestDir(id), ID_APPLIED)
+        if (newId != null && runCatching { idApplied.readText() }.getOrNull() != newId &&
+            exitOk(runCatching { sh("settings put secure android_id ${Spoof.quote(newId)}", 10_000) }.getOrDefault(""))
+        ) idApplied.writeText(newId)
         vm?.spoof?.let { p ->
             if (p.region != "Off" || p.simulateSim) {
                 runCatching { sh(Spoof.liveCommands(p, host.hostSim()).joinToString("; "), 20_000) }
@@ -563,40 +610,71 @@ class ModernEngine(
         }
     }
 
-    override suspend fun applySpoof(vmId: String, spoof: SpoofProfile): Result<Unit> = runCatching {
-        val v = vm ?: throw IOException("The machine is not running")
-        vm = v.copy(spoof = spoof)
-        // Device identity and the rest apply from the next start.
-        val rom = Catalog.rom(v.romId)
-        val vkHwui = gpuInUse && settings.skiaVulkan
-        val sim = host.hostSim()
-        GuestProps.writeOverlay(
-            guestDir(vmId), rom, settings.lowMemory, vm!!, context.applicationInfo.nativeLibraryDir,
-            context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
-            cameras = GuestCamera.describe(context, vm!!.hardware),
-        )
-        hwBridge?.updateConfig(vm!!)
-        if (state.value !is VmState.Running) return@runCatching
-        sh(Spoof.liveCommands(spoof, sim).joinToString("; "), 20_000)
-        startLocation(spoof)
+    override suspend fun applySpoof(vmId: String, spoof: SpoofProfile): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val v = vm ?: throw IOException("The machine is not running")
+            vm = v.copy(spoof = spoof)
+            // Device identity and the rest apply from the next start.
+            val rom = Catalog.rom(v.romId)
+            val vkHwui = gpuInUse && settings.skiaVulkan
+            val sim = host.hostSim()
+            GuestProps.writeOverlay(
+                guestDir(vmId), rom, settings.lowMemory, vm!!, context.applicationInfo.nativeLibraryDir,
+                context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+                cameras = GuestCamera.describe(context, vm!!.hardware),
+            )
+            hwBridge?.updateConfig(vm!!)
+            if (state.value !is VmState.Running) return@runCatching
+            val out = sh(Spoof.liveCommands(spoof, sim).joinToString("; "), 20_000)
+            val newId = spoof.androidId
+            val idApplied = File(guestDir(vmId), ID_APPLIED)
+            if (newId != null && runCatching { idApplied.readText() }.getOrNull() != newId) {
+                if (exitOk(runCatching { sh("settings put secure android_id ${Spoof.quote(newId)}", 10_000) }.getOrDefault(""))) {
+                    idApplied.writeText(newId)
+                }
+            }
+            startLocation(spoof)
+            if (!exitOk(out)) {
+                throw IOException(out.lineSequence().drop(1).lastOrNull { it.isNotBlank() } ?: "The guest refused the region settings")
+            }
+        }
     }
 
-    override suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = runCatching {
-        val v = vm ?: throw IOException("The machine is not running")
-        val updated = v.copy(hardware = hardware)
-        vm = updated
-        val rom = Catalog.rom(updated.romId)
-        val vkHwui = gpuInUse && settings.skiaVulkan
-        val sim = host.hostSim()
-        GuestProps.writeOverlay(
-            guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir,
-            context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
-            cameras = GuestCamera.describe(context, updated.hardware),
-        )
-        hwBridge?.updateConfig(updated)
-        if (state.value is VmState.Running) {
-            startLocation(updated.spoof)
-            applyNetworkTransport(updated)
+    /** Takes a screenshot from inside the guest session (needed when GPU layers aren't copied by PixelCopy). */
+    override suspend fun screenshot(vmId: String): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val name = "data/local/tmp/vos-frame.png"
+            val f = File(guestDir(vmId), "rootless/$name")
+            f.delete()
+            // Run through init so screencap inherits the guest session's display & libraries.
+            val out = sh(
+                "setprop ctl.start vos-frame; i=0; while [ \$i -lt 60 ]; do sleep 0.1; i=\$((i+1)); " +
+                    "[ -s /$name ] && [ \"\$(getprop init.svc.vos-frame)\" = stopped ] && exit 0; done; exit 1",
+                10_000,
+            )
+            if (!exitOk(out)) throw IOException("No screenshot: ${out.take(200)}")
+            f
+        }
+    }
+
+    override suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val v = vm ?: throw IOException("The machine is not running")
+            val updated = v.copy(hardware = hardware)
+            vm = updated
+            val rom = Catalog.rom(updated.romId)
+            val vkHwui = gpuInUse && settings.skiaVulkan
+            val sim = host.hostSim()
+            GuestProps.writeOverlay(
+                guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir,
+                context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+                cameras = GuestCamera.describe(context, updated.hardware),
+            )
+            hwBridge?.updateConfig(updated)
+            if (state.value is VmState.Running) {
+                startLocation(updated.spoof)
+                applyNetworkTransport(updated)
+            }
         }
     }
 
@@ -812,6 +890,7 @@ class ModernEngine(
             line(if (dir != null) "[vos] logs saved to $dir" else "[vos] could not save logs", 1f)
         }
         state.value = VmState.Failed(message, dir, synchronized(log) { log.toList() })
+        compileJob?.cancel()
         wifiSyncJob?.cancel()
         hwBridge?.stop()
         hwBridge = null
@@ -904,6 +983,7 @@ class ModernEngine(
         attempt.incrementAndGet()
         fallbackJob?.cancelAndJoin()
         watchdog?.cancel()
+        compileJob?.cancel()
         locationJob?.cancel()
         batteryJob?.cancel()
         wifiSyncJob?.cancel()
@@ -971,6 +1051,10 @@ class ModernEngine(
     companion object {
         /** In a machine's guest folder once its images are deleted; the helper (rootless_prep.cpp) looks for it too. */
         private const val UNPACKED = "vos.unpacked"
+        private const val APPLIED = "vos.applied"
+        private const val TUNED = "vos.tuned"
+        private const val COMPILED = "vos.compiled"
+        private const val ID_APPLIED = "vos.id"
         val KEYS = intArrayOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_APP_SWITCH)
     }
 }

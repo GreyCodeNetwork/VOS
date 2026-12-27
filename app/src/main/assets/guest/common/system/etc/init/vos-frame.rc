@@ -1,0 +1,6 @@
+# The machine card's picture (ModernEngine.screenshot): started with ctl.start, exits when done.
+service vos-frame /system/bin/screencap -p /data/local/tmp/vos-frame.png
+    user root
+    group root
+    disabled
+    oneshot

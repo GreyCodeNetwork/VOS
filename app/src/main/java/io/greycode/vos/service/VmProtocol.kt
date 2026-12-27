@@ -29,6 +29,7 @@ object VmProtocol {
 
     const val OP_INSTALL = "install"
     const val OP_SPOOF = "spoof"
+    const val OP_SCREENSHOT = "screenshot"
     const val OP_HARDWARE = "hardware"
     const val OP_SYNC = "sync"
     const val OP_LIST_DIR = "list_dir"

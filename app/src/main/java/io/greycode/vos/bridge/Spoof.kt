@@ -2,6 +2,8 @@ package io.greycode.vos.bridge
 
 import io.greycode.vos.vm.Catalog
 import io.greycode.vos.vm.SpoofProfile
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.TimeZone
 
@@ -127,4 +129,57 @@ object Spoof {
     }
 
     fun quote(s: String) = "'" + s.replace("'", "'\\''") + "'"
+
+    /**
+     * Deterministic per-machine factory serial derived from the machine's own random ID,
+     * never from the phone's real hardware serial.
+     */
+    private fun factory(vmId: String, what: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest("$what:$vmId".toByteArray())
+
+    private fun serialOf(bytes: ByteArray) = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ".let { letters ->
+        bytes.take(14).joinToString("") { letters[(it.toInt() and 0xff) % letters.length].toString() }
+    }
+
+    private fun randomBytes(n: Int) = ByteArray(n).also { SecureRandom().nextBytes(it) }
+
+    fun serial(vmId: String, p: SpoofProfile): String = p.serial ?: serialOf(factory(vmId, "serial"))
+
+    /** Picks a random device model and regenerates all editable identifiers. */
+    fun randomIdentity(p: SpoofProfile): SpoofProfile {
+        val candidates = Catalog.devices.filter { it != p.device }
+        val nextDevice = if (candidates.isNotEmpty()) candidates.random() else p.device
+        return Id.entries.fold(p.copy(device = nextDevice)) { q, id -> id.set(q, id.random()) }
+    }
+
+    /** Per-machine identifiers editable by the user, each with format validation and a generator. */
+    enum class Id(val label: String, val hint: String, private val valid: Regex, val random: () -> String) {
+        Serial(
+            label = "Serial number",
+            hint = "6 to 20 letters and digits",
+            valid = Regex("[0-9A-Za-z]{6,20}"),
+            random = { serialOf(randomBytes(14)) },
+        ),
+        AndroidId(
+            label = "Android ID",
+            hint = "16 hex digits (0-9, a-f)",
+            valid = Regex("[0-9a-f]{16}"),
+            random = { randomBytes(8).joinToString("") { "%02x".format(it) } },
+        );
+
+        /** Normalized value when valid, or null otherwise. */
+        fun parse(text: String): String? = text.trim()
+            .let { if (this == Serial) it.uppercase(Locale.ROOT) else it.lowercase(Locale.ROOT) }
+            .takeIf { valid.matches(it) }
+
+        fun set(p: SpoofProfile, value: String?): SpoofProfile = when (this) {
+            Serial -> p.copy(serial = value)
+            AndroidId -> p.copy(androidId = value)
+        }
+
+        fun shown(vmId: String, p: SpoofProfile): String = when (this) {
+            Serial -> serial(vmId, p)
+            AndroidId -> p.androidId ?: "Made by the machine"
+        }
+    }
 }
