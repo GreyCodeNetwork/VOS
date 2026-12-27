@@ -155,6 +155,14 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 InfoRow(t.icon, t.label, t.sub, onClick = { vm.toggle(v.id, t.key) }) { NbToggle(t.on(v)) }
             }
         }
+        if (v.gms) Section("Google") {
+            CardRows(listOf(Unit)) {
+                InfoRow(
+                    NbIcons.Shop, "Register with Google", "Fixes \"device is not certified\" · copies this machine's ID and opens Google's page",
+                    onClick = { vm.registerWithGoogle(v.id) },
+                )
+            }
+        }
         Section("Launcher & notifications") {
             val allowedCount = v.hardware.notificationAllowedApps.size
             val drawerCount = v.hardware.hostAppDrawerApps.size

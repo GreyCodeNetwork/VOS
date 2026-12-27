@@ -1077,6 +1077,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openWeb(url: String) {
+        runCatching { app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { showToast("No browser to open $url") }
+    }
+
+    /**
+     * Google's own way to use the Play Store on a device it did not certify: its owner registers the
+     * Google services ID on google.com/android/uncertified. The ID is in the machine's gservices.db.
+     */
+    fun registerWithGoogle(id: String) {
+        viewModelScope.launch {
+            val gsf = withContext(Dispatchers.IO) { runCatching { googleId(id) }.getOrNull() }
+            if (gsf == null) return@launch showToast("Start the machine and give Google services a minute first")
+            app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Google services ID", gsf))
+            showToast("ID $gsf copied: paste it on Google's page")
+            delay(1500)
+            openWeb("https://www.google.com/android/uncertified")
+        }
+    }
+
+    private fun googleId(id: String): String? {
+        val db = File(app.filesDir, "vms/$id/guest/rootless/data/data/com.google.android.gsf/databases/gservices.db")
+        if (!db.isFile) return null
+        // A copy: the machine may be writing to it
+        val copy = File(app.cacheDir, "gservices.db")
+        val parts = listOf("", "-wal")
+        try {
+            for (p in parts) File(db.path + p).takeIf { it.isFile }?.copyTo(File(copy.path + p), overwrite = true)
+            return android.database.sqlite.SQLiteDatabase.openDatabase(copy.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { d ->
+                d.rawQuery("SELECT value FROM main WHERE name='android_id'", null).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }?.takeIf { it.isNotBlank() && it != "0" }
+        } finally {
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(copy)
+        }
+    }
+
     private fun reason(e: Throwable) = e.message?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
 
     // ---- Transfer

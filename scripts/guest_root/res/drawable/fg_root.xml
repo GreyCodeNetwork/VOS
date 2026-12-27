@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A shield with a check mark -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M54,31l19,7v14c0,12 -8,21 -19,25c-11,-4 -19,-13 -19,-25v-14zM51,64.5l14,-14l-3.5,-3.5l-10.5,10.5l-5,-5l-3.5,3.5z" />
+</vector>

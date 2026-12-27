@@ -13,6 +13,10 @@
 
 #pragma once
 
+/* VOS: 1 when root is hidden from this process; -1 in the state means not looked up yet */
+extern int nb_hide_state;
+int nb_hide_root(void);
+
 #include <stddef.h>
 
 /* The CURRENT-ROOT fd kept O_PATH | O_DIRECTORY by init. Initially

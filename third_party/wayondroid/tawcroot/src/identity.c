@@ -40,6 +40,7 @@
 #include "errno_neg.h"
 #include "identity.h"
 #include "namespace.h"
+#include "path.h"
 #include "sysnr.h"
 #include "usercopy.h"
 
@@ -110,6 +111,7 @@ static void ident_writer_release(uint32_t s, const tawc_identity *next)
 	uint32_t       *dst = (uint32_t *)&g_ident;
 	for (size_t i = 0; i < IDENT_WORDS; i++)
 		__atomic_store_n(&dst[i], src[i], __ATOMIC_RELAXED);
+	__atomic_store_n(&nb_hide_state, next->euid >= 10000 ? -1 : 0, __ATOMIC_RELAXED);
 	__atomic_store_n(&g_ident_seq, s + 2, __ATOMIC_RELEASE);
 	if (moved) tawcroot_namespace_publish_ids(next->euid, next->egid);
 }

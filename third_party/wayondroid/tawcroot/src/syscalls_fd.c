@@ -483,6 +483,50 @@ static long nb_drop_dead_fds(void *buf, long n)
 	return out;
 }
 
+/* Drops su from a listing of /system/xbin (or nb-runas, VosRoot from theirs) */
+static long nb_hide_entries(int fd, char *buf, long n)
+{
+	static const char *const names[] = { "su", "nb-runas", "VosRoot", "io.greycode.vos.root" };
+	static const char *const dirs[] = { "/system/xbin", "/system/bin", "/product/app", "" };
+	char self[32];
+	char *link = 0;
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	long ln = 0, out = 0;
+	for (long in = 0; in + 19 < n; ) {
+		unsigned reclen = *(unsigned short *)(buf + in + 16);
+		if (reclen < 20 || in + (long)reclen > n) break;
+		int drop = 0;
+		for (int i = 0; i < 4 && !drop; ++i) {
+			if (!tawc_streq(buf + in + 19, names[i])) continue;
+			if (!link) {
+				link = scratch->buf[0];
+				ln = tawc_proc_fd_path(self, sizeof self, fd, 0) < 0 ? 0 :
+					tawc_readlinkat(AT_FDCWD, self, link, TAWCROOT_PATH_SCRATCH_SIZE - 1);
+				if (ln < 0) ln = 0;
+				link[ln] = 0;
+			}
+			long dl = (long)tawc_strlen(dirs[i]);
+			drop = ln >= dl && tawc_streq(link + ln - dl, dirs[i]);
+		}
+		if (!drop) {
+			if (out != in) memmove(buf + out, buf + in, reclen);
+			out += reclen;
+		}
+		in += reclen;
+	}
+	return out;
+}
+
+static long nb_getdents(int fd, void *buf, unsigned count)
+{
+	for (;;) {
+		long n = TAWC_RAW(TAWC_SYS_getdents64, fd, (long)buf, (long)count, 0, 0, 0);
+		if (n <= 0 || !nb_hide_root()) return n;
+		n = nb_hide_entries(fd, buf, n);
+		if (n > 0) return n; /* else only hidden names in this batch */
+	}
+}
+
 static long handle_getdents64(const tawcroot_syscall_args *args,
 			      ucontext_t *uc)
 {
@@ -491,8 +535,7 @@ static long handle_getdents64(const tawcroot_syscall_args *args,
 	void *buf = (void *)(uintptr_t)args->b;
 	unsigned int count = (unsigned int)args->c;
 
-	long n = TAWC_RAW(TAWC_SYS_getdents64, fd, (long)buf,
-	                  (long)count, 0, 0, 0);
+	long n = nb_getdents(fd, buf, count);
 	if (n <= 0 || (tawcroot_n_reserved_fds == 0 && !tawcroot_namespace.init_pid))
 		return n;
 

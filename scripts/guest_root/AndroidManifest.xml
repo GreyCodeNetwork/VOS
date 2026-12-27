@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NestBox's root manager inside a machine: which apps may use su (scripts/nbsu.c) and see that it is there. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.greycode.vos.root"
+    android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <application android:label="Root" android:icon="@drawable/ic_root" android:allowBackup="false">
+        <activity android:name=".Main" android:exported="true" android:launchMode="singleTask"
+            android:theme="@style/App">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".History" android:exported="false"
+            android:theme="@style/App" />
+        <!-- Not exported: su starts it as root, which may -->
+        <activity android:name=".Ask" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@style/Ask" />
+        <receiver android:name=".Removed" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_FULLY_REMOVED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

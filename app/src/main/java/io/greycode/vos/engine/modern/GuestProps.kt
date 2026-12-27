@@ -168,7 +168,7 @@ object GuestProps {
             LEGACY_NESTBOX_PATHS +
             "/system/product/overlay/VosConnectivityOverlay.apk" +
             "/system/app/LSPosedManager" +
-            (if (vm.root) emptyList() else listOf(SU)) +
+            (if (vm.root) emptyList() else listOf(SU, ROOT_APP)) +
             (if (xposed) emptyList() else LSPOSED_PATHS) +
             replacedHals(rom.sdk)
         File(guest, "vos.remove").writeText(remove.joinToString(NL, postfix = NL))
@@ -199,6 +199,7 @@ object GuestProps {
         if (xposed) stageGuestLsposedFiles(assets, libDir, files)
         // Force TelephonyProvider.onCreate() to verify apns-conf.xml checksum against telephony.db on boot.
         File(guest, "rootless/data/user_de/0/com.android.providers.telephony/shared_prefs/build-id.xml").delete()
+        if (!vm.root) File(files, ROOT_APP.removePrefix("/")).deleteRecursively()
         val nbsu = File(libDir, "libnbsu.so")
         if (nbsu.isFile) {
             // nb-runas lets VOS's own root commands run as another user (location as shell).
@@ -326,6 +327,8 @@ object GuestProps {
     private val CAMERA_DRIVER = listOf("system/bin/vos-camera", "system/etc/init/vos-camera.rc")
 
     private const val SU = "/system/xbin/su"
+    /** The per-app root manager (scripts/guest_root), only beside su. */
+    private const val ROOT_APP = "/system/product/app/VosRoot"
     private const val NL = "\n"
 
     private val LSPOSED_PATHS = listOf(

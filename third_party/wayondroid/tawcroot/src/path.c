@@ -873,6 +873,74 @@ static long ro_refusal_errno(int base_fd, const char *suffix,
 /* ---------------------------------------------------------------- */
 /* Public API                                                        */
 
+extern uint32_t tawcroot_identity_euid(void);
+extern void tawcroot_owners_stat(struct stat *st);
+int nb_hide_state;
+
+int nb_hide_root(void)
+{
+	int v = __atomic_load_n(&nb_hide_state, __ATOMIC_RELAXED);
+	if (v >= 0) return v;
+	/* Settled first: the lookup below translates a path itself */
+	__atomic_store_n(&nb_hide_state, 0, __ATOMIC_RELAXED);
+	const uint32_t uid = tawcroot_identity_euid();
+	if (uid < 10000) return 0;
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	char *at = scratch->buf[0];
+	/* The home screen and system UI draw the manager's icon; the manager comes last, its path is used below */
+	static const char *const seers[] = {
+		"/data/user_de/0/com.android.launcher3", "/data/user_de/0/com.android.systemui", "/data/data/io.greycode.vos.root",
+	};
+	tawcroot_path_result r;
+	struct stat st;
+	for (int i = 0; i < 3; ++i) {
+		r = tawcroot_path_translate(seers[i], at, TAWCROOT_PATH_SCRATCH_SIZE, TAWCROOT_PATH_FOLLOW,
+			TAWCROOT_PATH_INTENT_READ);
+		if (r.err || TAWC_RAW(TAWC_SYS_fstatat, r.base_fd, (long)at, (long)&st, 0, 0, 0)) {
+			if (i == 2) return 0; /* Without the manager root is off */
+			continue;
+		}
+		tawcroot_owners_stat(&st);
+		if (st.st_uid == uid) return 0;
+	}
+	size_t end = tawc_strlen(at), n = end;
+	if (tawc_str_append(at, TAWCROOT_PATH_SCRATCH_SIZE, &n, "/files/su/shown") == 0 &&
+	    TAWC_RAW(TAWC_SYS_faccessat, r.base_fd, (long)at, 0, 0, 0, 0) == 0) return 0;
+	char id[] = "00000";
+	uint32_t app = uid % 100000;
+	for (size_t i = sizeof id - 2; app; app /= 10) id[i--] = (char)('0' + app % 10);
+	at[n = end] = 0;
+	if (tawc_str_append(at, TAWCROOT_PATH_SCRATCH_SIZE, &n, "/files/su/policy/") == 0 &&
+	    tawc_str_append(at, TAWCROOT_PATH_SCRATCH_SIZE, &n, id) == 0) {
+		long fd = tawc_openat(r.base_fd, at, O_RDONLY | O_CLOEXEC, 0);
+		if (fd >= 0) {
+			char c = 0;
+			TAWC_RAW(TAWC_SYS_read, fd, (long)&c, 1, 0, 0, 0);
+			tawc_close((int)fd);
+			if (c == 'a') return 0; /* "allow" */
+		}
+	}
+	__atomic_store_n(&nb_hide_state, 1, __ATOMIC_RELAXED);
+	return 1;
+}
+
+/* A finished route (relative to its base) that belongs to root */
+static int nb_is_root_path(const char *suffix)
+{
+	static const char *const paths[] = {
+		"system/xbin/su", "system/bin/nb-runas", "dev/busybox", "busybox",
+		"system/product/app/VosRoot", "product/app/VosRoot",
+		/* below the /data bind, and where Android mounts /data/data again */
+		"io.greycode.vos.root", "data/io.greycode.vos.root", "user/0/io.greycode.vos.root", "user_de/0/io.greycode.vos.root",
+	};
+	for (size_t i = 0; i < sizeof paths / sizeof *paths; ++i) {
+		const char *a = paths[i], *b = suffix;
+		while (*a && *a == *b) { ++a; ++b; }
+		if (!*a && (!*b || *b == '/')) return 1;
+	}
+	return 0;
+}
+
 static tawcroot_path_result path_translate(const char *guest_path,
 					     char *out_suffix, size_t out_cap,
 					     tawcroot_path_mode mode,
@@ -892,6 +960,7 @@ static tawcroot_path_result path_translate(const char *guest_path,
 		return r;
 	}
 	tawcroot_mounts_sync();
+	const int hide = nb_hide_root();
 
 	/* No lazy-reopen needed: handle_close fake-succeeds for reserved
 	 * fds, so the guest cannot kill rootfs_fd or bind src_fds. The
@@ -995,6 +1064,7 @@ static tawcroot_path_result path_translate(const char *guest_path,
 	 * sockaddr translation and the exec open all funnel through here,
 	 * so lazy DAC override needs no per-handler wiring. A no-op unless
 	 * a wrapper-owned slot is live on this thread. */
+	if (r.err == 0 && hide && nb_is_root_path(out_suffix)) r.err = TAWC_ENOENT;
 	if (r.err == 0) tawcroot_rescue_note(r.base_fd, out_suffix);
 	return r;
 }
