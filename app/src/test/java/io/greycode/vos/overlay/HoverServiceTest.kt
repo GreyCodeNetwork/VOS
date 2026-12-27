@@ -29,6 +29,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowSettings
 import org.robolectric.shadows.ShadowWindowManagerImpl
@@ -40,6 +41,7 @@ import kotlin.test.assertTrue
 /** The floating windows as the service shows them, over a simulated machine. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
+@ConscryptMode(ConscryptMode.Mode.OFF) // the app ships Conscrypt for phones only
 class HoverServiceTest {
     private lateinit var app: VosApp
 

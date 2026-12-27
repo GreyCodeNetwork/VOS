@@ -21,11 +21,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
 import kotlin.test.assertTrue
 
 /** The floating sidebar draws in a window that belongs to a service, with no activity behind it. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = Application::class)
+@ConscryptMode(ConscryptMode.Mode.OFF) // the app ships Conscrypt for phones only
 class OverlayMapTest {
     private class Owner : SavedStateRegistryOwner {
         private val registry = LifecycleRegistry(this)
