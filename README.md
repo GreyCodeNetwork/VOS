@@ -170,7 +170,7 @@ VOS is a multi-layer system combining a **Jetpack Compose Android host app**, a 
 │  └─ VmService (:vm1…) : Isolated foreground service process per VM          │
 │       ├─ ModernEngine : Lifecycle, .vrom unpack, snapshots, vos.* overlay   │
 │       ├─ HwBridgeServer (abstract AF_UNIX socket \0vos-hw-<vmId>)           │
-│       │    └─ SimBridge · GuestCamera · WifiBridge · GnssBridge · Sensors  │
+│       │    └─ SimBridge · GuestCamera · WifiBridge · GnssBridge · Sensors   │
 │       └─ libvine_runtime.so (JNI display SurfaceView + input bridge)        │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ Native Host Engine & GPU Stack (app/src/main/jniLibs/arm64-v8a/)            │
