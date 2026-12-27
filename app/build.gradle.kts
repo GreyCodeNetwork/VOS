@@ -61,6 +61,7 @@ android {
     testOptions {
         // Robolectric tests draw the real screens, so they need the app's fonts and strings.
         unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
     }
     sourceSets {
         getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/stubAssets"))

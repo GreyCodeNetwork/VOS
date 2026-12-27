@@ -60,11 +60,11 @@ class HoverServiceTest {
         app.repo.add(vm)
         runBlocking { app.engine.start(vm, null) }
         val service = Robolectric.buildService(HoverService::class.java, Intent()).create().startCommand(0, 1)
-        wait(300)
+        passTime(300)
         return service
     }
 
-    private fun wait(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    private fun passTime(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
     private fun windows(): List<View> =
         Shadow.extract<ShadowWindowManagerImpl>(app.getSystemService(WindowManager::class.java)).views
@@ -83,7 +83,7 @@ class HoverServiceTest {
     private fun click(label: String) {
         val (_, node) = assertNotNull(find(label), "$label is not on the screen")
         assertNotNull(node.config.getOrNull(SemanticsActions.OnClick), "$label has no click").action?.invoke()
-        wait(400)
+        passTime(400)
     }
 
     private fun touch(w: View, action: Int, x: Float, y: Float) {
@@ -99,7 +99,7 @@ class HoverServiceTest {
         val edge = windows().single()
         touch(edge, MotionEvent.ACTION_DOWN, 10f, 40f)
         touch(edge, MotionEvent.ACTION_UP, 10f, 40f)
-        wait(500)
+        passTime(500)
         for (tab in listOf("Location", "Apps", "Files", "System")) click(tab)
         click("Location")
         click("Map joystick")
@@ -115,16 +115,16 @@ class HoverServiceTest {
         val b = node.boundsInRoot
         assertTrue(b.width > 0, "the joystick has no size")
         touch(window, MotionEvent.ACTION_DOWN, b.right - 2, b.center.y)
-        wait(2_000)
+        passTime(2_000)
         touch(window, MotionEvent.ACTION_UP, b.right - 2, b.center.y)
-        wait(100)
+        passTime(100)
         val walked = app.repo.get("test")!!.spoof
         assertEquals(35.6812, walked.lat!!, 1e-6)
         // 2 seconds at 1.4 m/s is 2.8 m east.
         assertEquals(2.8 / (111_320.0 * Math.cos(Math.toRadians(35.6812))), walked.lng!! - 139.7671, 3e-6)
         assertEquals(SpoofProfile.CUSTOM_PIN, walked.place)
 
-        wait(2_000)
+        passTime(2_000)
         assertEquals(walked, app.repo.get("test")!!.spoof, "the pin moved after letting go")
         click("Turn off joystick")
         assertEquals(1, windows().size)
