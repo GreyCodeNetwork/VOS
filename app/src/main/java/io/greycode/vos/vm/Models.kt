@@ -20,7 +20,14 @@ data class SpoofProfile(
     val customMcc: String = "405",
     val customMnc: String = "872",
     val customCountry: String = "in",
-)
+) {
+    /** The pin after it was moved by hand: no longer the city it may have started from. */
+    fun movedTo(lat: Double, lng: Double) = copy(place = CUSTOM_PIN, lat = lat, lng = lng)
+
+    companion object {
+        const val CUSTOM_PIN = "Custom pin"
+    }
+}
 
 @Serializable
 data class HardwareProfile(

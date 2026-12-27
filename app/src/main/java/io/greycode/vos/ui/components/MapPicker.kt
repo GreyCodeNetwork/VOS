@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.os.Looper
 import android.util.LruCache
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -76,6 +77,7 @@ import androidx.core.content.ContextCompat
 import io.greycode.vos.ui.theme.Nb
 import io.greycode.vos.ui.theme.mono
 import io.greycode.vos.ui.theme.ui
+import io.greycode.vos.vm.SpoofProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -319,13 +321,17 @@ fun LocationMapCard(
         }
     }
 
-    val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (granted) locateHostNow()
-        else searchError = "Location permission is required to show your current position"
+    // Only an activity can ask for a permission. The floating window belongs to a service, and
+    // creating the launcher there crashes the app.
+    val permLauncher = if (LocalActivityResultRegistryOwner.current != null) {
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+            val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+            if (granted) locateHostNow()
+            else searchError = "Location permission is required to show your current position"
+        }
+    } else {
+        null
     }
 
     val onLocateClick: () -> Unit = {
@@ -333,6 +339,8 @@ fun LocationMapCard(
         val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (hasFine || hasCoarse) {
             locateHostNow()
+        } else if (permLauncher == null) {
+            searchError = "Open Spoof in the VOS app and tap this button there to allow location"
         } else {
             permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
         }
@@ -468,7 +476,7 @@ fun LocationMapCard(
                 val lat = MapGeoUtil.worldYToLat(wy, worldPx)
                 val lng = MapGeoUtil.worldXToLng(wx, worldPx)
                 skipNextRecenter = true
-                onSelectLocation("Custom pin", lat, lng)
+                onSelectLocation(SpoofProfile.CUSTOM_PIN, lat, lng)
             }
         }
 
@@ -621,7 +629,7 @@ fun LocationMapCard(
 }
 
 @SuppressLint("MissingPermission")
-private suspend fun fetchHostCurrentLocation(context: Context): Pair<Double, Double>? {
+internal suspend fun fetchHostCurrentLocation(context: Context): Pair<Double, Double>? {
     val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     if (!hasFine && !hasCoarse) return null

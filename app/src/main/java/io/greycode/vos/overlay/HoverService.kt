@@ -12,11 +12,14 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Environment
 import android.os.IBinder
+import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.ContextCompat
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -74,6 +77,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -111,7 +115,9 @@ import io.greycode.vos.service.Notifications
 import io.greycode.vos.ui.components.LocationMapCard
 import io.greycode.vos.ui.components.NbIcon
 import io.greycode.vos.ui.components.NbIcons
+import io.greycode.vos.ui.components.NbToggle
 import io.greycode.vos.ui.components.StatusDot
+import io.greycode.vos.ui.components.fetchHostCurrentLocation
 import io.greycode.vos.ui.theme.Nb
 import io.greycode.vos.ui.theme.VosTheme
 import io.greycode.vos.ui.theme.mono
@@ -122,6 +128,7 @@ import io.greycode.vos.vm.Health
 import io.greycode.vos.vm.VmConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -132,7 +139,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -194,6 +200,17 @@ class HoverService : Service() {
     private var selectedVmId by mutableStateOf<String?>(null)
     private var runningVms by mutableStateOf<List<VmConfig>>(emptyList())
 
+    // Map joystick: its own small window, so touches around it still reach the app below.
+    private var joyView: FrameLayout? = null
+    private var joyOwner: OverlayLifecycleOwner? = null
+    private lateinit var joyLp: WindowManager.LayoutParams
+    private var joySpeed by mutableStateOf(WalkSpeed.Walk)
+    private var joyNote by mutableStateOf<String?>(null)
+    private var joyVmId: String? = null
+    private var stick = Offset.Zero
+    private var walkJob: Job? = null
+    private var shownName: String? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -201,6 +218,12 @@ class HoverService : Service() {
         wm = getSystemService(WindowManager::class.java)
         dockedRight = prefs.getBoolean(KEY_DOCKED_RIGHT, true)
         barYFraction = prefs.getFloat(KEY_BAR_Y_FRAC, DEFAULT_Y_FRACTION).coerceIn(MIN_Y_FRAC, MAX_Y_FRAC)
+        joySpeed = WalkSpeed.entries.firstOrNull { it.name == prefs.getString(KEY_JOY_SPEED, null) } ?: WalkSpeed.Walk
+        // Before anything that may stop the service: Android closes the app when a foreground
+        // service stops without having shown its notification.
+        refreshRunningVms()
+        showNotification(runningVms.firstOrNull()?.name ?: "Machine")
+        live = this
         observeRunningState()
     }
 
@@ -208,50 +231,68 @@ class HoverService : Service() {
         val currentName = intent?.getStringExtra(EXTRA_VM_NAME)
             ?: runningVms.firstOrNull()?.name
             ?: "Machine"
+        showNotification(currentName)
+        syncWindows()
+        return START_NOT_STICKY
+    }
+
+    private fun showNotification(name: String) {
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
-            Notifications.hover(this, currentName),
+            Notifications.hover(this, name),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
-        if (!Settings.canDrawOverlays(this) || !app.settings.settings.value.hoverButton) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        shownName = name
+    }
+
+    /** Stops the service. From here on [sync] starts a new one instead of using this one. */
+    private fun shutdown() {
+        if (live === this) live = null
+        stopSelf()
+    }
+
+    /** Shows the windows that are switched on. Returns false if there are none and the service stops. */
+    private fun syncWindows(): Boolean {
         refreshRunningVms()
-        if (runningVms.isEmpty()) {
-            stopSelf()
-            return START_NOT_STICKY
+        val edge = app.settings.settings.value.hoverButton
+        val joyVm = runningVms.firstOrNull { it.id == selectedVmId && it.spoof.joystick }
+            ?: runningVms.firstOrNull { it.spoof.joystick }
+        if (!Settings.canDrawOverlays(this) || runningVms.isEmpty() || (!edge && joyVm == null)) {
+            shutdown()
+            return false
         }
-        ensureOverlayAttached()
-        return START_NOT_STICKY
+        if (joyVm?.id != joyVmId) stopWalking()
+        joyVmId = joyVm?.id
+        try {
+            if (edge) ensureOverlayAttached() else detachOverlay()
+            if (joyVm != null) ensureJoystickAttached() else detachJoystick()
+        } catch (e: RuntimeException) {
+            // Some phones refuse the window even though they report the permission as granted.
+            Log.w(TAG, "Could not show the floating window", e)
+            shutdown()
+            return false
+        }
+        return true
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (view != null) applyLayoutForMode(mode)
+        placeJoystick()
     }
 
     override fun onDestroy() {
+        if (live === this) live = null
         detachOverlay()
+        detachJoystick()
         scope.cancel()
         super.onDestroy()
     }
 
     private fun observeRunningState() {
         scope.launch {
-            while (isActive) {
-                if (!app.settings.settings.value.hoverButton || !Settings.canDrawOverlays(this@HoverService)) {
-                    stopSelf()
-                    break
-                }
-                refreshRunningVms()
-                if (runningVms.isEmpty()) {
-                    stopSelf()
-                    break
-                }
-                delay(1000)
-            }
+            while (isActive && syncWindows()) delay(1000)
         }
     }
 
@@ -301,6 +342,15 @@ class HoverService : Service() {
             y = edgeYForFraction(hitH)
         }
 
+        val (host, life) = overlayHost { HoverRoot() }
+        owner = life
+        view = host
+        wm.addView(host, lp)
+        updateSystemGestureExclusion()
+    }
+
+    /** A view that can show Compose content in a window without an activity. */
+    private fun overlayHost(content: @Composable () -> Unit): Pair<FrameLayout, OverlayLifecycleOwner> {
         val life = OverlayLifecycleOwner().apply { attach() }
         val host = object : FrameLayout(this) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -320,16 +370,11 @@ class HoverService : Service() {
             setViewTreeViewModelStoreOwner(life)
             setViewTreeSavedStateRegistryOwner(life)
             setContent {
-                VosTheme {
-                    HoverRoot()
-                }
+                VosTheme { content() }
             }
         }
         host.addView(cv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        owner = life
-        view = host
-        wm.addView(host, lp)
-        updateSystemGestureExclusion()
+        return host to life
     }
 
     private fun detachOverlay() {
@@ -337,6 +382,160 @@ class HoverService : Service() {
         view = null
         owner?.detach()
         owner = null
+        mode = HoverMode.Edge
+        joyView?.visibility = View.VISIBLE
+    }
+
+    private fun ensureJoystickAttached() {
+        if (joyView != null) return
+        joyLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        val dragFrom = IntArray(2)
+        val (host, life) = overlayHost {
+            JoystickPad(
+                speed = joySpeed,
+                note = joyNote,
+                onSpeed = {
+                    joySpeed = joySpeed.next()
+                    prefs.edit().putString(KEY_JOY_SPEED, joySpeed.name).apply()
+                },
+                // After this touch: closing removes the window that is handling it.
+                onClose = { scope.launch(Dispatchers.Main) { joyVmId?.let { setJoystick(it, false) } } },
+                onMoveStart = {
+                    dragFrom[0] = joyLp.x
+                    dragFrom[1] = joyLp.y
+                },
+                onMove = { dx, dy -> moveJoystick(dragFrom[0] + dx.roundToInt(), dragFrom[1] + dy.roundToInt()) },
+                onMoveEnd = ::saveJoystickPlace,
+                onStick = ::onStick,
+            )
+        }
+        if (mode == HoverMode.Expanded) host.visibility = View.GONE
+        joyOwner = life
+        joyView = host
+        placeJoystick()
+        wm.addView(host, joyLp)
+    }
+
+    private fun detachJoystick() {
+        stopWalking()
+        joyView?.let { v -> runCatching { wm.removeView(v) } }
+        joyView = null
+        joyOwner?.detach()
+        joyOwner = null
+        joyNote = null
+    }
+
+    /** The largest x and y that keep the joystick on the screen. */
+    private fun joystickRoom(): Pair<Int, Int> {
+        val dm = resources.displayMetrics
+        val w = (JOY_W_DP * dm.density).roundToInt()
+        val h = (JOY_H_DP * dm.density).roundToInt()
+        return (dm.widthPixels - w).coerceAtLeast(1) to (dm.heightPixels - h).coerceAtLeast(1)
+    }
+
+    private fun placeJoystick() {
+        if (joyView == null) return
+        val (roomX, roomY) = joystickRoom()
+        moveJoystick(
+            (prefs.getFloat(KEY_JOY_X, 0.06f) * roomX).roundToInt(),
+            (prefs.getFloat(KEY_JOY_Y, 0.8f) * roomY).roundToInt(),
+        )
+    }
+
+    private fun moveJoystick(x: Int, y: Int) {
+        val (roomX, roomY) = joystickRoom()
+        joyLp.x = x.coerceIn(0, roomX)
+        joyLp.y = y.coerceIn(0, roomY)
+        joyView?.takeIf { it.isAttachedToWindow }?.let { runCatching { wm.updateViewLayout(it, joyLp) } }
+    }
+
+    private fun saveJoystickPlace() {
+        val (roomX, roomY) = joystickRoom()
+        prefs.edit()
+            .putFloat(KEY_JOY_X, joyLp.x.toFloat() / roomX)
+            .putFloat(KEY_JOY_Y, joyLp.y.toFloat() / roomY)
+            .apply()
+    }
+
+    private fun setJoystick(vmId: String, on: Boolean) {
+        app.repo.update(vmId) { it.copy(spoof = it.spoof.copy(joystick = on)) }
+        syncWindows()
+    }
+
+    private fun onStick(position: Offset?) {
+        if (position == null) {
+            stopWalking()
+            return
+        }
+        stick = position
+        if (walkJob == null) joyVmId?.let { id -> walkJob = scope.launch { walk(id) } }
+    }
+
+    private fun stopWalking() {
+        walkJob?.cancel()
+        walkJob = null
+    }
+
+    /** Where walking starts: the pin, or the phone's own position if the machine follows that. */
+    private suspend fun walkStart(vm: VmConfig): Pair<Double, Double>? {
+        val place = Catalog.places.firstOrNull { it.name == vm.spoof.place }
+        val lat = vm.spoof.lat ?: place?.lat
+        val lng = vm.spoof.lng ?: place?.lng
+        val pin = if (lat != null && lng != null) lat to lng else null
+        return if (vm.hardware.locationMode == "host_gps") fetchHostCurrentLocation(this) ?: pin
+        else pin ?: fetchHostCurrentLocation(this)
+    }
+
+    /** Moves the pin while the stick is held. */
+    private suspend fun walk(vmId: String) {
+        val vm = app.repo.get(vmId) ?: return
+        val start = walkStart(vm)
+        if (start == null) {
+            joyNote = "Set a pin on the map first"
+            return
+        }
+        joyNote = null
+        var (lat, lng) = start
+        var last = SystemClock.elapsedRealtime()
+        fun advance() {
+            val now = SystemClock.elapsedRealtime()
+            val seconds = (now - last) / 1000.0
+            last = now
+            if (stick == Offset.Zero || seconds <= 0) return
+            val next = WalkMath.step(lat, lng, stick, joySpeed, seconds)
+            lat = next.first
+            lng = next.second
+            movePin(vmId, lat, lng)
+        }
+        try {
+            while (true) {
+                delay(WALK_TICK_MS)
+                advance()
+            }
+        } finally {
+            advance() // the rest of the last step, so a short push counts too
+        }
+    }
+
+    /** Moves the pin by hand, in the saved profile and in the running machine. */
+    private fun movePin(vmId: String, lat: Double, lng: Double) {
+        val vm = app.repo.get(vmId) ?: return
+        // "Host GPS" and "Off" ignore the pin, so moving it switches the machine to the pin.
+        val follows = vm.hardware.locationMode == "auto" || vm.hardware.locationMode == "spoof"
+        val hardware = if (follows) vm.hardware else vm.hardware.copy(locationMode = "spoof")
+        app.repo.update(vmId) { it.copy(spoof = it.spoof.movedTo(lat, lng), hardware = hardware) }
+        scope.launch {
+            app.engine.moveLocation(vmId, lat, lng)
+                .onFailure { joyNote = "The machine did not take the new position" }
+                .onSuccess { joyNote = null }
+            if (!follows) app.engine.applyHardware(vmId, hardware)
+        }
     }
 
     private fun wakeHandle() {
@@ -365,6 +564,8 @@ class HoverService : Service() {
     private fun applyLayoutForMode(next: HoverMode) {
         val (hitW, hitH) = edgeBoundsPx()
         mode = next
+        if (next == HoverMode.Expanded) stopWalking()
+        joyView?.visibility = if (next == HoverMode.Expanded) View.GONE else View.VISIBLE
         when (next) {
             HoverMode.Edge -> {
                 lp.width = WindowManager.LayoutParams.WRAP_CONTENT
@@ -956,14 +1157,17 @@ class HoverService : Service() {
         var stepMeters by remember { mutableIntStateOf(50) }
 
         fun nudge(dNorthMeters: Double, dEastMeters: Double) {
-            val baseLat = activeLat ?: 35.6812
-            val baseLng = activeLng ?: 139.7671
-            val newLat = (baseLat + dNorthMeters / 111_320.0).coerceIn(-85.0, 85.0)
-            val lngScale = cos(Math.toRadians(baseLat)).coerceAtLeast(0.15)
-            val rawLng = baseLng + dEastMeters / (111_320.0 * lngScale)
-            val newLng = ((rawLng + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
-            val label = if (vm.spoof.place == "Real location") "Custom pin" else vm.spoof.place
-            updateVmLocation(vm, label, newLat, newLng, newLocationMode = "spoof", scopeUi = scopeUi, onStatus = onStatus)
+            scopeUi.launch {
+                val current = app.repo.get(vm.id) ?: return@launch
+                val start = walkStart(current)
+                if (start == null) {
+                    onStatus("Set a pin on the map first")
+                    return@launch
+                }
+                val (lat, lng) = WalkMath.move(start.first, start.second, dNorthMeters, dEastMeters)
+                movePin(vm.id, lat, lng)
+                onStatus("Location → ${String.format(Locale.US, "%.4f, %.4f", lat, lng)}")
+            }
         }
 
         Column(
@@ -1005,6 +1209,21 @@ class HoverService : Service() {
                         )
                     }
                 }
+            }
+
+            // Map joystick on/off
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(Nb.R12)).background(Nb.Surface)
+                    .clickable {
+                        val on = !vm.spoof.joystick
+                        setJoystick(vm.id, on)
+                        onStatus(if (on) "Joystick on · close this panel to use it" else "Joystick off")
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Map joystick", style = ui(Nb.T12, 500), modifier = Modifier.weight(1f))
+                NbToggle(vm.spoof.joystick)
             }
 
             // Quick Walk / Step Nudge Controls
@@ -1449,6 +1668,7 @@ class HoverService : Service() {
     }
 
     companion object {
+        private const val TAG = "HoverService"
         private const val NOTIFICATION_ID = 999
         private const val EXTRA_VM_NAME = "vmName"
         private const val PREF_NAME = "hover_sidebar"
@@ -1461,15 +1681,31 @@ class HoverService : Service() {
         private const val EDGE_HIT_H_DP = 92
         private const val EDGE_DIM_DELAY_MS = 2200L
         private const val PANEL_IDLE_HIDE_MS = 10000L
+        private const val KEY_JOY_X = "joystick_x"
+        private const val KEY_JOY_Y = "joystick_y"
+        private const val KEY_JOY_SPEED = "joystick_speed"
+        private const val JOY_W_DP = 148
+        private const val JOY_H_DP = 182
+        private const val WALK_TICK_MS = 500L
 
-        /** Starts/updates or stops the floating hover button according to running VMs and settings. */
+        /** The service that shows the windows now. Main thread only. */
+        private var live: HoverService? = null
+
+        /** Starts/updates or stops the floating windows according to running VMs and settings. */
         fun sync(context: Context, enabled: Boolean, runningVmName: String?) {
-            val intent = Intent(context, HoverService::class.java)
+            // The running service is updated directly. Starting it again, or stopping one that is still
+            // starting, makes Android expect its notification again and close the app when it is late.
+            // A service that is still starting checks by itself whether it is needed.
+            val current = live
             if (enabled && runningVmName != null && Settings.canDrawOverlays(context)) {
-                intent.putExtra(EXTRA_VM_NAME, runningVmName)
-                runCatching { context.startForegroundService(intent) }
+                if (current == null) {
+                    val intent = Intent(context, HoverService::class.java).putExtra(EXTRA_VM_NAME, runningVmName)
+                    runCatching { context.startForegroundService(intent) }
+                } else if (current.syncWindows() && current.shownName != runningVmName) {
+                    current.showNotification(runningVmName)
+                }
             } else {
-                runCatching { context.stopService(intent) }
+                current?.shutdown()
             }
         }
     }

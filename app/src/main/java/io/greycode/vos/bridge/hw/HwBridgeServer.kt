@@ -140,6 +140,12 @@ class HwBridgeServer(
         }
     }
 
+    /** Moves the pin only; guests listening to GNSS get it with the next fix (one per second). */
+    fun moveLocation(updated: VmConfig) {
+        vm = updated
+        syncGnssHostPolling()
+    }
+
     fun updateConfig(updated: VmConfig) {
         vm = updated
         camera.updateProfile(updated.hardware)

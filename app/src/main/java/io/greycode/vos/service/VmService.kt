@@ -111,6 +111,12 @@ abstract class VmService : Service() {
                         e.applySpoof(id, p).getOrThrow()
                         ""
                     }
+                op == VmProtocol.OP_MOVE -> {
+                    val lat = data.getDouble("lat")
+                    val lng = data.getDouble("lng")
+                    vm = vm?.let { it.copy(spoof = it.spoof.movedTo(lat, lng)) }
+                    e.moveLocation(id, lat, lng).map { "" }
+                }
                 op == VmProtocol.OP_HARDWARE -> runCatching { json.decodeFromString(io.greycode.vos.vm.HardwareProfile.serializer(), hwJson!!) }
                     .mapCatching { h ->
                         vm = vm?.copy(hardware = h)?.also { refreshForegroundType(it) }

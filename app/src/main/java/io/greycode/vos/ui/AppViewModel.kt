@@ -947,7 +947,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         repo.update(id) { it.copy(spoof = profile, hardware = hw) }
         requestMissingHwPermissions(hw)
-        showToast("Profile applied · reopen apps to refresh")
+        if (profile.joystick && !app.checks.popup()) {
+            // The joystick is a floating window, so it needs the same permission as the sidebar.
+            showToast("Allow floating windows to use the joystick")
+            openFix("popup")
+        } else {
+            showToast("Profile applied · reopen apps to refresh")
+        }
         // A running machine takes the region, location, and hardware bridge updates now; device identity at its next start.
         val vm = repo.get(id) ?: return
         if (status(vm) == VmStatus.Running) {
@@ -1021,8 +1027,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun reason(e: Throwable) = e.message?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-
-    fun toggleJoystick(id: String) = repo.update(id) { it.copy(spoof = it.spoof.copy(joystick = !it.spoof.joystick)) }
 
     // ---- Transfer
     fun loadHostApps() {
