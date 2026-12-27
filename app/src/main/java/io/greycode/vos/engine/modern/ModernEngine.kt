@@ -701,9 +701,9 @@ class ModernEngine(
             runCatching { sh("service call ethernet 13 i32 0; cmd wifi set-wifi-enabled disabled; cmd phone data disable", 10_000) }
             return
         }
-        // VOS's simulated SIM is a driver for Android 13 (IRadio 1.1; Android 16 wants 1.4 or newer),
-        // so on other systems there is no mobile data to fall back to: they stay on Ethernet.
-        if (Catalog.rom(v.romId).sdk != 33) return
+        val sdk = Catalog.rom(v.romId).sdk
+        // On Android 10 (API 29) there is no AIDL wifi supplicant HAL yet; only Ethernet/RIL run.
+        if (sdk < 33) return
         val hw = v.hardware
         if (hw.ethernetEnabled) {
             if (explicitSwitch) {
@@ -794,8 +794,41 @@ class ModernEngine(
     private fun startLocation(p: SpoofProfile) {
         locationJob?.cancel()
         val v = vm ?: return
-        if (Catalog.rom(v.romId).sdk < 31) return
+        val sdk = Catalog.rom(v.romId).sdk
         val hw = v.hardware
+        if (sdk < 31) {
+            // Android 10 (API 29) has no AIDL IGnss HAL or `cmd location providers add-test-provider`.
+            // Route location updates through VosBridge's mock-location receiver.
+            val clearCmd = "am broadcast -n io.greycode.vos.guestbridge/.VosMockLocationReceiver -a io.greycode.vos.guestbridge.CLEAR_MOCK_LOCATION"
+            if (hw.locationMode == "off") {
+                locationJob = scope.launch { shSafe(clearCmd, 10_000) }
+                return
+            }
+            locationJob = scope.launch {
+                shSafe("appops set io.greycode.vos.guestbridge android:mock_location allow; settings put secure location_mode 3", 12_000)
+                while (isActive && state.value is VmState.Running) {
+                    val curVm = vm ?: v
+                    val coords = hwBridge?.currentLocationCoords()
+                        ?: (curVm.spoof.lat?.let { lat -> curVm.spoof.lng?.let { lng -> lat to lng } })
+                    if (coords != null) {
+                        val cmd = String.format(
+                            Locale.ROOT,
+                            "am broadcast -n io.greycode.vos.guestbridge/.VosMockLocationReceiver " +
+                                "-a io.greycode.vos.guestbridge.SET_MOCK_LOCATION " +
+                                "--es lat %.6f --es lng %.6f --ef acc 5.0",
+                            coords.first, coords.second,
+                        )
+                        shSafe(cmd, 10_000)
+                    }
+                    for (i in 1..4) {
+                        delay(1_000)
+                        val now = vm?.spoof
+                        if (now?.lat != curVm.spoof.lat || now?.lng != curVm.spoof.lng) break
+                    }
+                }
+            }
+            return
+        }
         val providers = listOf("gps", "network")
         val removeMockCmd = providers.joinToString("; ") { "nb-runas 2000 cmd location providers remove-test-provider $it 2>/dev/null" }
         if (hw.locationMode == "off") {

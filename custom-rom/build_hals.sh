@@ -20,13 +20,13 @@ mkdir -p "$OUT"
 
 CXX_FLAGS=(-std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -I"$HERE/protocol" -I"$HERE/hals/common" -Wl,-z,max-page-size=16384)
 
-"$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
+"$BIN/aarch64-linux-android29-clang++" "${CXX_FLAGS[@]}" \
     -o "$OUT/vos-hwd" \
     "$HERE/hals/nb_hw_agent.cpp" \
     "$HERE/hals/common/nb_hw_client.cpp"
 "$BIN/llvm-strip" "$OUT/vos-hwd"
 
-"$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
+"$BIN/aarch64-linux-android29-clang++" "${CXX_FLAGS[@]}" \
     -o "$OUT/vos-rild" \
     "$HERE/hals/ril/vos_rild_legacy.cpp" \
     "$HERE/hals/common/nb_hw_client.cpp" \
@@ -92,13 +92,15 @@ CLIP_OUT="$OUT/clip"
 rm -rf "$CLIP_OUT"
 mkdir -p "$CLIP_OUT/classes"
 "$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$CLIP_OUT/classes" "$HERE/hals/clip/VosClip.java"
-"$BT/d8" --min-api 33 --lib "$ANDROID_JAR" --output "$OUT/vos-clip.jar" $(find "$CLIP_OUT/classes" -name '*.class')
+"$BT/d8" --min-api 29 --lib "$ANDROID_JAR" --output "$OUT/vos-clip.jar" $(find "$CLIP_OUT/classes" -name '*.class')
 
 # Build guest bridge APK (VosBridge.apk: notification forwarding + launcher apps/icons/launch)
 BRIDGE_OUT="$OUT/bridge"
 rm -rf "$BRIDGE_OUT"
 mkdir -p "$BRIDGE_OUT/classes" "$BRIDGE_OUT/dex"
-"$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$BRIDGE_OUT/classes" "$HERE/hals/bridge/src/io/greycode/vos/guestbridge/VosNotifService.java"
+"$JAVAC" --release 11 -cp "$ANDROID_JAR" -d "$BRIDGE_OUT/classes" \
+    "$HERE/hals/bridge/src/io/greycode/vos/guestbridge/VosNotifService.java" \
+    "$HERE/hals/bridge/src/io/greycode/vos/guestbridge/VosMockLocationReceiver.java"
 "$BT/d8" --min-api 29 --lib "$ANDROID_JAR" --output "$BRIDGE_OUT/dex" $(find "$BRIDGE_OUT/classes" -name '*.class')
 "$BT/aapt2" link \
     -o "$BRIDGE_OUT/unsigned.apk" \

@@ -188,9 +188,14 @@ object GuestProps {
                 Os.chmod(path, 0b110_100_100)
             }
         } else {
-            // The drivers' interfaces are Android 13's; older systems keep the image's own
-            File(files, "vendor").deleteRecursively()
+            // Keep HIDL RIL (vos-rild) and vos-hwd on Android 10 (API 29); remove AIDL-only HALs.
+            for (f in AIDL_ONLY_HALS) File(files, f).delete()
             for (f in CAMERA_DRIVER) File(files, f).delete()
+            File(files, "vendor/etc/init/init.vos-hals.rc").apply {
+                parentFile?.mkdirs()
+                writeText(LEGACY_HALS_RC)
+                Os.chmod(path, 0b110_100_100)
+            }
         }
         // Android 17 plays no video or sound without it (never opened, only looked for)
         if (rom.sdk >= 37) File(files, "dev/ion").apply { parentFile?.mkdirs() }.writeText("")
@@ -325,6 +330,36 @@ object GuestProps {
     )
     private val SENSORS_HAL = listOf("/vendor/apex/com.android.hardware.sensors.apex", "/apex/com.android.hardware.sensors")
     private val CAMERA_DRIVER = listOf("system/bin/vos-camera", "system/etc/init/vos-camera.rc")
+    private val AIDL_ONLY_HALS = listOf(
+        "vendor/bin/vos-gnss",
+        "vendor/bin/vos-supplicant",
+        "vendor/bin/vos-sensors",
+        "vendor/etc/vintf/manifest/vos-gnss.xml",
+        "vendor/etc/vintf/manifest/vos-wifi.xml",
+        "vendor/etc/vintf/manifest/vos-sensors.xml",
+        "vendor/etc/vintf/manifest/vos-camera.xml",
+        "vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc",
+    )
+    private const val LEGACY_HALS_RC = """# VOS Hardware Bridge Guest Services (Android 10 HIDL)
+service vos-hwd /vendor/bin/vos-hwd
+    class main
+    user root
+    group root radio wifi inet camera gps
+    onrestart restart vos-hwd
+
+service vendor.ril-daemon /vendor/bin/vos-rild
+    class main
+    user radio
+    group radio cache inet misc audio log readproc wakelock
+    capabilities BLOCK_SUSPEND NET_ADMIN NET_RAW
+    onrestart restart vendor.ril-daemon
+
+service vos-clip /system/bin/app_process /system/bin io.greycode.vos.guest.VosClip
+    class late_start
+    user shell
+    group shell inet
+    setenv CLASSPATH /system/framework/vos-clip.jar
+"""
 
     private const val SU = "/system/xbin/su"
     /** The per-app root manager (scripts/guest_root), only beside su. */
