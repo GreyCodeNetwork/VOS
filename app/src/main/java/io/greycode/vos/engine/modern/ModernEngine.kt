@@ -7,6 +7,7 @@ import android.view.Surface
 import io.greycode.vos.adb.GuestAdb
 import io.greycode.vos.adb.GuestEntry
 import io.greycode.vos.adb.VosAdb
+import io.greycode.vos.bridge.HostApps
 import io.greycode.vos.bridge.SharedFolder
 import io.greycode.vos.bridge.Spoof
 import io.greycode.vos.bridge.hw.HwBridgeServer
@@ -100,6 +101,12 @@ class ModernEngine(
 
     override suspend fun prepare(vm: VmConfig, onProgress: (Float, String) -> Unit) = withContext(Dispatchers.IO) {
         val dir = guestDir(vm.id)
+        // Unpacked for good: the images are gone (dropImages)
+        if (File(dir, UNPACKED).isFile) {
+            // Never unpack over it: that starts with erasing the machine's data
+            if (!File(dir, "rootless/rootfs/system/bin/init").exists()) throw IOException("This machine's system files are damaged")
+            return@withContext
+        }
         if (File(dir, "system.img").isFile) return@withContext
         val rom = Catalog.rom(vm.romId)
         val vrom = roms.ensure(rom, vm.id, vm.importUri) { p, t -> onProgress(p * 0.7f, t) }
@@ -332,12 +339,30 @@ class ModernEngine(
         vm?.spoof?.let { p ->
             if (p.region != "Off" || p.simulateSim) {
                 runCatching { sh(Spoof.liveCommands(p, host.hostSim()).joinToString("; "), 20_000) }
+            } else {
+                // The guest still follows the phone's time zone
+                runCatching { sh(Spoof.timeZoneCommands(p).joinToString("; "), 20_000) }
             }
             startLocation(p)
         }
         vm?.let { applyNetworkTransport(it) }
         ensureGuestAdb()
         startBatterySync()
+        runCatching { dropImages(id) }
+    }
+
+    /**
+     * The system booted from its unpacked files, so the images they came from (about 2 GB) can go.
+     * The mark first: without it and without images the helper would not start the machine.
+     */
+    private fun dropImages(id: String) {
+        val dir = guestDir(id)
+        if (state.value !is VmState.Running || !File(dir, "rootless/rootfs/system/bin/init").exists()) return
+        val mark = File(dir, UNPACKED)
+        mark.writeText("1")
+        if (!mark.isFile) return
+        File(dir, "system.img").delete()
+        File(dir, "vendor.img").delete()
     }
 
     /** Ensures guest `adbd` is enabled, authorized for VOS, and listening on [adbPort]. */
@@ -373,6 +398,7 @@ class ModernEngine(
             for (apk in apks) {
                 if (!apk.isFile) throw IOException("Missing APK: ${apk.name}")
             }
+            HostApps.cpuMismatch(apks, guestAbis())?.let { throw IOException(it) }
             // The guest's /data is a folder of this app, so the APKs are staged there directly.
             val stage = File(guestDir(vmId), "rootless/data/local/tmp/vos-${System.currentTimeMillis()}")
             if (!stage.mkdirs()) throw IOException("Could not stage the APK in the machine")
@@ -408,6 +434,10 @@ class ModernEngine(
             }
         }
     }
+
+    private suspend fun guestAbis(): List<String> =
+        runCatching { sh("getprop ro.product.cpu.abilist", 10_000) }.getOrDefault("").lineSequence().drop(1).firstOrNull()
+            .orEmpty().trim().split(',').filter { it.isNotEmpty() }
 
     private fun pmError(out: String) =
         GuestAdb.extractPmError(out).ifBlank { "The package manager refused the app" }
@@ -890,6 +920,8 @@ class ModernEngine(
     private fun nativeLib(name: String) = File(context.applicationInfo.nativeLibraryDir, name).path
 
     companion object {
+        /** In a machine's guest folder once its images are deleted; the helper (rootless_prep.cpp) looks for it too. */
+        private const val UNPACKED = "vos.unpacked"
         val KEYS = intArrayOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_APP_SWITCH)
     }
 }

@@ -79,6 +79,7 @@ typedef struct alloc_device_t {
 static const gralloc_module_t* real;
 static int gpu;
 static int (*real_alloc)(alloc_device_t*, int, int, int, int, buffer_handle_t*, int*);
+static int (*real_free)(alloc_device_t*, buffer_handle_t);
 
 static const gralloc_module_t* load(void) {
     if (real) return real;
@@ -90,7 +91,17 @@ static const gralloc_module_t* load(void) {
 
 static int padded_alloc(alloc_device_t* dev, int w, int h, int format, int usage, buffer_handle_t* handle,
                         int* stride) {
+    if (!nb_plain_alloc(w, h, format, usage, handle, stride)) return 0;
+    if (format == 0x22 /* IMPLEMENTATION_DEFINED */) format = 1; /* RGBA_8888 */
+    /* nb_rows: lavapipe starts rows at multiples of 64 bytes; without this, dialogs of
+     * other widths are drawn as slanted stripes */
+    const int nb_rows = format == 4 /* RGB_565 */ ? 32 : 16;
+    w = (w + nb_rows - 1) / nb_rows * nb_rows;
     return real_alloc(dev, w, (h + PAD_ROWS - 1) / PAD_ROWS * PAD_ROWS, format, usage, handle, stride);
+}
+
+static int padded_free(alloc_device_t* dev, buffer_handle_t handle) {
+    return nb_plain_is(handle) ? vine_gpu_free(handle) : real_free(dev, handle);
 }
 
 static int gpu_alloc(alloc_device_t* dev, int w, int h, int format, int usage, buffer_handle_t* handle,
@@ -129,6 +140,8 @@ static int shim_open(const hw_module_t* module, const char* id, hw_device_t** de
         if (d->alloc != padded_alloc) {
             real_alloc = d->alloc;
             d->alloc = padded_alloc;
+            real_free = d->free;
+            d->free = padded_free;
         }
     }
     return r;
@@ -136,20 +149,20 @@ static int shim_open(const hw_module_t* module, const char* id, hw_device_t** de
 
 static int shim_register(const gralloc_module_t* m, buffer_handle_t h) {
     (void)m;
-    if (gpu) return vine_gpu_register(h);
+    if (gpu || nb_plain_is(h)) return vine_gpu_register(h);
     return load() ? real->registerBuffer(real, h) : -19;
 }
 
 static int shim_unregister(const gralloc_module_t* m, buffer_handle_t h) {
     (void)m;
-    if (gpu) return vine_gpu_unregister(h);
+    if (gpu || nb_plain_is(h)) return vine_gpu_unregister(h);
     return load() ? real->unregisterBuffer(real, h) : -19;
 }
 
 static int shim_lock(const gralloc_module_t* m, buffer_handle_t h, int usage, int l, int t, int w, int hh,
                      void** vaddr) {
     (void)m;
-    if (gpu) return vine_gpu_lock(h, usage, vaddr);
+    if (gpu || nb_plain_is(h)) return vine_gpu_lock(h, usage, vaddr);
     return load() ? real->lock(real, h, usage, l, t, w, hh, vaddr) : -19;
 }
 
@@ -165,7 +178,7 @@ static int shim_lock_ycbcr(const gralloc_module_t* m, buffer_handle_t h, int usa
 
 static int shim_unlock(const gralloc_module_t* m, buffer_handle_t h) {
     (void)m;
-    if (gpu) return vine_gpu_unlock(h);
+    if (gpu || nb_plain_is(h)) return vine_gpu_unlock(h);
     return load() ? real->unlock(real, h) : -19;
 }
 
@@ -207,6 +220,7 @@ __attribute__((constructor)) static void init(void) {
         HMI.lock_ycbcr = shim_lock_ycbcr;
         return;
     }
+    HMI.lock_ycbcr = shim_lock_ycbcr;
     if (!load()) return;
     HMI.common.module_api_version = real->common.module_api_version;
     HMI.common.hal_api_version = real->common.hal_api_version;

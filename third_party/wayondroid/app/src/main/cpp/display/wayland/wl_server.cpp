@@ -225,6 +225,14 @@ public:
     // Releases the buffers the host is done with; true while some wait
     bool release_held(uint32_t now);
 
+    // Waydroid's hwcomposer reads from two threads and can sleep through the answer to a
+    // wl_display.sync until any other event comes. Up to three pings wake it.
+    // A sync was answered; any other request but a pong ends the watch
+    void nb_watch() { nudges_ = 3; synced_ms_ = now_ms(); }
+    void nb_heard() { nudges_ = 0; }
+    // Pings a client that stayed quiet; true while it is watched
+    bool nb_nudge(uint32_t now);
+
     // The mapped toplevel's surface id, 0 if none
     uint32_t toplevel_surface() const;
     // Seat events for this client's touch and keyboard objects
@@ -253,6 +261,8 @@ private:
     std::vector<Held> held_;
     std::unordered_map<uint32_t, std::unique_ptr<Object>> objects_;
     std::vector<uint32_t> dead_;
+    int nudges_ = 0;
+    uint32_t synced_ms_ = 0;
     bool broken_ = false;
 };
 
@@ -728,12 +738,26 @@ struct Registry : Object {
     }
 };
 
+bool Client::nb_nudge(uint32_t now) {
+    constexpr uint32_t after_ms[] = {1000, 200, 40}; // by nudges left
+    if (nudges_ == 0) return false;
+    if (now - synced_ms_ < after_ms[nudges_ - 1]) return true;
+    --nudges_;
+    for (const auto& [oid, obj] : objects_) {
+        if (!dynamic_cast<const WmBase*>(obj.get())) continue;
+        event(oid, 0).u32(next_serial());
+        break;
+    }
+    return nudges_ > 0;
+}
+
 struct DisplayObj : Object {
     void request(Msg& m) override {
         const uint32_t nid = m.u32();
         if (!m.ok) return;
         if (m.opcode == 0) { // sync
             if (Callback* c = client->add<Callback>(nid, 1)) c->done(client->next_serial());
+            client->nb_watch();
         } else if (m.opcode == 1) { // get_registry
             if (Registry* r = client->add<Registry>(nid, 1)) r->announce();
         }
@@ -832,6 +856,7 @@ void Client::dispatch(uint32_t id, uint16_t opcode, const uint8_t* body, size_t 
         return;
     }
     Msg m{this, id, opcode, body, body + len};
+    if (opcode != 3 || !get<WmBase>(id)) nb_heard();
     it->second->request(m);
     if (!m.ok && !broken_) error(id, 1, "malformed request " + std::to_string(opcode));
 }
@@ -984,11 +1009,12 @@ bool Server::inject(const InputEvent& e) {
 
 bool Server::run() {
     for (;;) {
-        bool holding = false;
+        bool holding = false, watching = false;
         const uint32_t now = now_ms();
         for (size_t k = 0; k < clients_.size();) {
             Client* c = clients_[k].get();
             holding |= c->release_held(now);
+            watching |= c->nb_nudge(now);
             if (c->wants_write() && !c->flush()) {
                 clients_.erase(clients_.begin() + (ptrdiff_t)k);
                 log("wayland client gone");
@@ -1007,7 +1033,8 @@ bool Server::run() {
         const size_t first_input = (sink_notify >= 0) ? (notify_idx + 1) : 3;
         const size_t first_client = pfds.size();
         for (auto& c : clients_) pfds.push_back({c->fd(), (short)(POLLIN | (c->wants_write() ? POLLOUT : 0)), 0});
-        const int timeout_ms = holding ? (sink_notify >= 0 ? (int)kHoldMaxMs : kHoldPollMs) : -1;
+        const int hold_ms = holding ? (sink_notify >= 0 ? (int)kHoldMaxMs : kHoldPollMs) : -1;
+        const int timeout_ms = watching && (hold_ms < 0 || hold_ms > 20) ? 20 : hold_ms;
         if (poll(pfds.data(), pfds.size(), timeout_ms) < 0) {
             if (errno == EINTR) continue;
             return false;

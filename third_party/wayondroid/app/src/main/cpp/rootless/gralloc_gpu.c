@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -225,6 +226,45 @@ int vine_gpu_alloc(int w, int h, int format, int usage, const void** handle, int
     return 0;
 }
 
+int nb_plain_is(const void* handle) { return from(handle) != NULL; }
+
+int nb_plain_alloc(int w, int h, int format, int usage, const void** handle, int* stride) {
+    if (format != FMT_YV12 && format != FMT_YCBCR_420_888 && format != FMT_BLOB) return -EINVAL;
+    if (w <= 0 || h <= 0 || (format != FMT_BLOB && (w > 8192 || h > 8192))) return -EINVAL;
+    uint64_t s = w, size = (uint64_t)w * (uint64_t)h;
+    if (format != FMT_BLOB) {
+        s = ((uint64_t)w + 15) & ~15ull;
+        size = s * h + 2 * (((s / 2 + 15) & ~15ull) * (((uint64_t)h + 1) / 2));
+    }
+    size = (size + 4095) & ~4095ull;
+    if (size > 0x7fffffff) return -EINVAL;
+    int fd = (int)syscall(__NR_memfd_create, "gralloc", 1 /* MFD_CLOEXEC */);
+    if (fd < 0) return -errno;
+    int fd2 = -1;
+    cb_handle* cb = NULL;
+    if (ftruncate(fd, (off_t)size) || (fd2 = dup(fd)) < 0 || !(cb = calloc(1, sizeof *cb))) {
+        close(fd);
+        if (fd2 >= 0) close(fd2);
+        return -ENOMEM;
+    }
+    cb->version = 12;
+    cb->numFds = 2;
+    cb->numInts = 17;
+    cb->bufferFd = fd;
+    cb->refcountFd = fd2;
+    cb->usage = (uint32_t)usage & ~USAGE_GPU_ANY; /* locks never ask the host */
+    cb->mmapedOffset = (uint64_t)w | (uint64_t)h << 32;
+    cb->magic = CB_MAGIC;
+    cb->format = FMT_BLOB;
+    cb->mmapedSize = (uint32_t)size;
+    cb->bufferSize = (uint32_t)size;
+    cb->stride = (uint32_t)s;
+    cb->pad2 = format == FMT_BLOB ? 0 : (uint32_t)format;
+    *handle = cb;
+    *stride = (int)s;
+    return 0;
+}
+
 static void unmap(cb_handle* cb) {
     if (cb->bufferPtr64) munmap((void*)(uintptr_t)cb->bufferPtr64, cb->bufferSize);
     cb->bufferPtr64 = 0;
@@ -304,7 +344,8 @@ int vine_gpu_lock_ycbcr(const void* handle, int usage, struct vine_ycbcr* out) {
     memset(out, 0, sizeof *out);
     out->y = y;
     out->ystride = s;
-    if (cb->format == FMT_YV12) {
+    /* pad2: the YUV format of a buffer from nb_plain_alloc, whose own format is BLOB */
+    if ((cb->pad2 ? cb->pad2 : cb->format) == FMT_YV12) {
         uint32_t cs = (s / 2 + 15) & ~15u;
         out->cr = y + s * h;
         out->cb = y + s * h + cs * ((h + 1) / 2);

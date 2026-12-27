@@ -1089,6 +1089,16 @@ static long handle_socket(const tawcroot_syscall_args *args, ucontext_t *uc)
 		return TAWC_EPROTONOSUPPORT;
 	long ne = tawcroot_netemu_socket(args->a, args->b, args->c);
 	if (ne != TAWC_ENOSYS) return ne;
+	/* Nestbox: the guest Android must never hear the host's device
+	 * events, even where the vendor policy would let an app open the
+	 * socket (MediaTek). ueventd acting on the phone's hotplug events
+	 * crash-loops and init dies (exit 139). */
+	if ((int)args->a == AF_NETLINK_FAMILY &&
+	    (int)args->c == NETLINK_KOBJECT_UEVENT_PROTO &&
+	    (tawcroot_namespace.session & TAWC_NS_INIT_SESSION)) {
+		long nb_stub = open_uevent_stub(args->b, 0);
+		if (nb_stub >= 0) return nb_stub;
+	}
 	long rv = TAWC_RAW(TAWC_SYS_socket, args->a, args->b, args->c,
 			   0, 0, 0);
 	/* Substitute a silent stub only for listening sockets, and only

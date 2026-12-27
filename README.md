@@ -91,7 +91,7 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
 | Guest OS | LineageOS 20 · Android 13 (`arm64_only`, with Google apps) or custom repacked `.vrom` |
 | Guest HAL layer | 6 NDK daemons (`vos-hwd`, `vos-rild`, `vos-gnss`, `vos-sensors`, `vos-camera`, `vos-supplicant`), `vos-clip.jar`, `VosFrameworkOverlay.apk` |
 | Download size | ~1.2 GB with Google apps · ~750 MB without |
-| Storage per machine | ~6 GB |
+| Storage per machine | ~6 GB while installing; the unpacked system images (~2 GB) are deleted after the first complete start |
 | Concurrent machines | Multiple (`:vm1`…`:vm4` foreground service processes) |
 
 ## 📱 Device compatibility
@@ -287,7 +287,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 On Windows, write `sdk.dir=C\:/Users/you/AppData/Local/Android/Sdk` and run the shell scripts in Git Bash.
 
 #### Automated CI Workflows (`.github/workflows/`)
-- [`build-rom-and-apk.yml`](.github/workflows/build-rom-and-apk.yml) — builds guest HALs, `libtawcroot.so`, `libvine_helper.so` + shims, runs `tawcroot` netemu host tests, builds `app-debug.apk` & runs Gradle unit tests, and optionally repacks & publishes `VOS-Custom-a13gapps.vrom`.
+- [`build-rom-and-apk.yml`](.github/workflows/build-rom-and-apk.yml) — builds guest HALs, `libtawcroot.so`, `libvine_helper.so` + shims, runs the engine on arm64 Linux (`scripts/test_engine.sh`) and `tawcroot` network, binder and socket host tests, builds `app-debug.apk` & runs Gradle unit tests, and optionally repacks & publishes `VOS-Custom-a13gapps.vrom`.
 - **Signing key:** published APKs are signed with one fixed key, so updates install over each other and keep the machines. The workflow reads it from the repository secrets `VOS_KEYSTORE_BASE64` and `VOS_KEYSTORE_PASSWORD`; for a local build, set `VOS_KEYSTORE_FILE` and `VOS_KEYSTORE_PASSWORD`. Never commit the key. Certificate SHA-256: `822ECD53210AC79EE7CD05A36D833E0364D43A2B38CC1904BF1940688A8EFAD6`.
 - **Publishing only the APK:** run `build-rom-and-apk.yml` with `apk_release_tag` set. Without the secrets the release stays a draft.
 - [`build-rom.yml`](.github/workflows/build-rom.yml) — standalone `.vrom` repacker from Wayondroid, Waydroid's 64-bit images without Google apps, or official Waydroid OTA (`GAPPS`/`VANILLA`/`FOSS`).
@@ -340,6 +340,7 @@ VOS would not exist without the open-source projects and authors it builds upon.
 
 | Author / Project | Role in VOS | License | Link |
 |---|---|---|---|
+| **rifatrajbd** — **NestBox** | The Android app VOS began as (forked at 0.8.0), and later engine fixes: MediaTek start-up, binder waits and file handling, buffer layouts, non-blocking guest commands | GPL-3.0 | [github.com/rifatrajbd/NestBox](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS) |
 | **yoro1836** — **Wayondroid** | Rootless Android-on-Android engine (`libvine_helper`, `vine_wl`, `vine_pulse`, `vine_runtime`, `vine_gralloc`, `vine_lmkd`, `vine_mediascan`, `vine_vold_shim`, `.vrom` format, GPU build scripts) | GPL-3.0 | [github.com/yoro1836/wayondroid](https://github.com/yoro1836/wayondroid) |
 | **Sophie Winter (`yoro1836`)** — **TAWC / tawcroot** | Freestanding seccomp systrap rootless chroot runtime (`libtawcroot.so`), `netemu`, and userspace `binderd` | MIT | [github.com/yoro1836/tawc](https://github.com/yoro1836/tawc) |
 | **Waydroid Contributors** | Container-ready Android patches, `hwcomposer`, and `lineage-20.0` device/vendor/hardware trees | GPL-3.0 | [github.com/waydroid/waydroid](https://github.com/waydroid/waydroid) · [waydro.id](https://waydro.id) |

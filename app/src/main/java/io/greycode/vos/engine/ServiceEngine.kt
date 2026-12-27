@@ -309,7 +309,7 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
     override suspend fun reconnect(vm: VmConfig): Boolean {
         val hb = Heartbeat.read(context, vm.id)
         val slot = slots.slotOf(vm.id) ?: hb?.slot
-        if (hb == null || hb.stopped || !hb.fresh() || slot == null) {
+        if (hb == null || hb.stopped || !hb.fresh() || !hb.alive() || slot == null) {
             slots.release(vm.id)
             stateFlow(vm.id).value = if (hb != null && hb.stopped) VmState.Stopped else VmState.Killed(hb?.timeMs ?: vm.lastSeenMs)
             return false

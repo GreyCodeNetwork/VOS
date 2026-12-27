@@ -185,6 +185,7 @@ static size_t rewrite_stat(const char *in, char *out, size_t cap, long pid)
 /* /proc/<pid>/status: the Tgid/Pid/PPid/NS* pid lines. */
 static int put_cap(char *out, size_t cap, size_t *n, const char *line, long pid);
 static int put_ids(char *out, size_t cap, size_t *n, const char *line, long pid);
+static int nb_put_groups(char *out, size_t cap, size_t *n, const char *line, long pid);
 
 static size_t rewrite_status(const char *in, char *out, size_t cap, long pid)
 {
@@ -197,7 +198,8 @@ static size_t rewrite_status(const char *in, char *out, size_t cap, long pid)
         size_t k = 0;
         for (; k < sizeof keys / sizeof keys[0]; ++k) if (tawc_starts_with(line, keys[k])) break;
         if (k == sizeof keys / sizeof keys[0]) {
-            if (!put_cap(out, cap, &n, line, pid) && !put_ids(out, cap, &n, line, pid))
+            if (!put_cap(out, cap, &n, line, pid) && !put_ids(out, cap, &n, line, pid) &&
+                !nb_put_groups(out, cap, &n, line, pid))
                 for (const char *d = line; d < end && n + 1 < cap; ++d) out[n++] = *d;
         } else {
             const char *d = line;
@@ -291,6 +293,32 @@ static int put_ids(char *out, size_t cap, size_t *n, const char *line, long pid)
     for (int i = 0; i < 4; ++i) {
         (void)tawc_str_append(out, cap, n, "\t");
         (void)tawc_str_append_dec(out, cap, n, v[i]);
+    }
+    return 1;
+}
+
+static int nb_put_groups(char *out, size_t cap, size_t *n, const char *line, long pid)
+{
+    /* adbd's groups for the shell user, without the ones above 4000 */
+    static const uint32_t shell[] = { 1004, 1007, 1011, 1015, 1028, 1078, 1079, 2000,
+                                      3001, 3002, 3003, 3006, 3009, 3011, 3012 };
+    if (!(tawcroot_namespace.session & TAWC_NS_INIT_SESSION) || !tawc_starts_with(line, "Groups:")) return 0;
+    tawc_identity id;
+    const uint32_t *g = shell;
+    uint32_t count = sizeof shell / sizeof shell[0];
+    if (pid == tawc_getpid()) {
+        tawcroot_identity_get(&id);
+        g = id.groups;
+        count = id.ngroups < TAWC_IDENTITY_NGROUPS ? id.ngroups : TAWC_IDENTITY_NGROUPS;
+    } else {
+        uint32_t u, gid;
+        (void)tawcroot_namespace_peer_ids(pid, &u, &gid);
+        if (u != 2000) return 0;
+    }
+    (void)tawc_str_append(out, cap, n, "Groups:\t");
+    for (uint32_t i = 0; i < count; ++i) {
+        (void)tawc_str_append_dec(out, cap, n, g[i]);
+        (void)tawc_str_append(out, cap, n, " ");
     }
     return 1;
 }
@@ -795,6 +823,9 @@ static long namespace_signal(const tawcroot_syscall_args *a, ucontext_t *uc)
     long pid = a->a, tid = a->b;
     if (init && pid == 1) pid = init;
     if (init && tid == 1 && (a->nr == __NR_tgkill || a->nr == __NR_rt_tgsigqueueinfo)) tid = init;
+    /* nb_kill: Android 13 can kill(-0, SIGKILL) for an app that ends while it starts; without cgroups
+     * that is system_server's own group, and the whole system restarts */
+    if (a->nr == __NR_kill && (int)a->a == 0 && (int)a->b == 9 && tawcroot_identity_euid() == 1000) return TAWC_ESRCH;
     if (!init) return TAWC_RAW(a->nr, a->a, a->b, a->c, a->d, 0, 0);
     switch (a->nr) {
     case __NR_kill:
@@ -939,7 +970,7 @@ void tawcroot_namespace_register(void)
     tawcroot_dispatch_install_lazy(__NR_setrlimit, namespace_rlimit);
     tawcroot_dispatch_install_lazy(__NR_prlimit64, namespace_rlimit);
     tawcroot_dispatch_install_lazy(TAWC_SYS_write, namespace_write);
-    tawcroot_dispatch_install_lazy(__NR_kill, namespace_signal);
+    tawcroot_dispatch_install(__NR_kill, namespace_signal);
     tawcroot_dispatch_install_lazy(__NR_tgkill, namespace_signal);
     tawcroot_dispatch_install_lazy(__NR_tkill, namespace_signal);
     tawcroot_dispatch_install_lazy(__NR_rt_sigqueueinfo, namespace_signal);

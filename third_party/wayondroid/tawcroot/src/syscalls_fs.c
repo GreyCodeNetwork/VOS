@@ -276,6 +276,8 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	char *path = scratch->buf[0];
 	long fe = fetch_guest_path(scratch, 0, gpath);
 	if (fe) return fe;
+	/* nb_kmsg: a plain file here, that every program logs to */
+	if ((flags & 3) && tawc_streq(path, "/dev/kmsg")) flags |= 02000 /* O_APPEND */;
 	long gamepad = tawcroot_gamepad_open(dirfd, path, flags);
 	if (gamepad != TAWC_ENOSYS) return gamepad;
 	long binder = tawcroot_binder_open(dirfd, path, flags);

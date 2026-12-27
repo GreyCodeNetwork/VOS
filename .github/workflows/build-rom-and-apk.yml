@@ -23,6 +23,21 @@ permissions:
   contents: write
 
 jobs:
+  # Phones are arm64: this is the only place their fast path runs before a phone does
+  engine-arm64:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run the engine on arm64
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          bash scripts/test_engine.sh
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -54,8 +69,8 @@ jobs:
           bash scripts/build_tawcroot.sh third_party/wayondroid "$ANDROID_HOME/ndk/28.2.13676358"
           bash scripts/build_helper.sh third_party/wayondroid "$ANDROID_HOME"
 
-      - name: Run tawcroot netemu host tests
-        run: bash third_party/wayondroid/tawcroot/test.sh --host '.*net.*'
+      - name: Run tawcroot host tests (network, binder, sockets)
+        run: bash third_party/wayondroid/tawcroot/test.sh --host '.*net.*' '.*binder.*' '.*socket.*'
 
       # Secrets VOS_KEYSTORE_BASE64 and VOS_KEYSTORE_PASSWORD hold the fixed signing key.
       - name: Load signing key

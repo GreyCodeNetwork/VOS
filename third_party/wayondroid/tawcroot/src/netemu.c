@@ -1604,7 +1604,18 @@ long tawcroot_netemu_setsockopt(const tawcroot_syscall_args *a, ucontext_t *uc)
 			return r < 0 ? 0 : r;
 		}
 	}
-	return TAWC_RAW(TAWC_SYS_setsockopt, a->a, a->b, a->c, a->d, a->e, 0);
+	long r = TAWC_RAW(TAWC_SYS_setsockopt, a->a, a->b, a->c, a->d, a->e, 0);
+	/* nb_rcvbuf: SO_RCVBUFFORCE / SO_SNDBUFFORCE need CAP_NET_ADMIN.
+	 * ueventd treats the refusal as fatal; give it the largest
+	 * ordinary buffer instead. */
+	if ((r == TAWC_EPERM || r == TAWC_EACCES) && level == NE_SOL_SOCKET &&
+	    (opt == 32 /* SO_SNDBUFFORCE */ || opt == 33 /* SO_RCVBUFFORCE */)) {
+		(void)TAWC_RAW(TAWC_SYS_setsockopt, a->a, a->b,
+			       opt == 33 ? 8 /* SO_RCVBUF */ : 7 /* SO_SNDBUF */,
+			       a->d, a->e, 0);
+		return 0;
+	}
+	return r;
 }
 
 /* ---- SIOC* ioctls ---- */

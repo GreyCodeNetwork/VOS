@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <functional>
+
 #include "rootless_prep.h"
 
 #include <cstdint>
@@ -60,6 +63,10 @@ public:
 
     // Runs a command in the guest as root, through the guest's sh and PATH
     ExecResult exec(const std::vector<std::string>& argv, int timeout_ms) const;
+    // nb_exec_async: starts it now; the returned function waits for its end, on any
+    // thread and without this object. *cancel gives up early, as at the timeout.
+    std::function<ExecResult()> exec_start(const std::vector<std::string>& argv, int timeout_ms,
+                                           const std::atomic<bool>* cancel) const;
     // The same without waiting; its output is dropped
     void exec_detached(const std::vector<std::string>& argv);
     // One input line for vine_wl (input_lines.h)

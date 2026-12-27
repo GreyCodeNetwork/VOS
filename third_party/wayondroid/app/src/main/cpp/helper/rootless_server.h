@@ -3,6 +3,8 @@
 #include "line_server.h"
 #include "../rootless/rootless_instance.h"
 
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -35,10 +37,16 @@ private:
     void cmd_launch(const std::string& id, const std::vector<std::string>& args);
     void cmd_rmtree(const std::string& id, const std::vector<std::string>& args);
 
+    // nb_exec_async: runs argv in the guest, then done(result) on another thread
+    void exec_async(rootless::Instance* in, const std::vector<std::string>& argv, int timeout_ms,
+                    std::function<void(const rootless::ExecResult&)> done);
+
     rootless::Instance* find(const std::string& instance);
     rootless::Instance* running(const std::string& id, const std::vector<std::string>& args);
     bool path_allowed(const std::string& path) const;
 
+    std::atomic<int> jobs_{0};
+    std::atomic<bool> quitting_{false};
     RootlessOptions options_;
     std::unordered_map<std::string, std::unique_ptr<rootless::Instance>> instances_;
     std::unordered_map<std::string, std::string> last_state_;

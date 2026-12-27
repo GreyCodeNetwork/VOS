@@ -538,17 +538,23 @@ std::vector<std::string> Instance::exec_argv(const std::vector<std::string>& arg
 }
 
 ExecResult Instance::exec(const std::vector<std::string>& argv, int timeout_ms) const {
+    return exec_start(argv, timeout_ms, nullptr)();
+}
+
+// nb_exec_async
+std::function<ExecResult()> Instance::exec_start(const std::vector<std::string>& argv, int timeout_ms,
+                                                 const std::atomic<bool>* cancel) const {
     ExecResult r;
     if (phase_ != Phase::Booting && phase_ != Phase::Up) {
         r.error = "instance is not running";
-        return r;
+        return [r] { return r; };
     }
     const auto args = exec_argv(argv);
     const auto env = guest_env();
     int out[2];
     if (pipe2(out, O_CLOEXEC) != 0) {
         r.error = std::string("pipe: ") + strerror(errno);
-        return r;
+        return [r] { return r; };
     }
     const pid_t pid = fork();
     if (pid == 0) {
@@ -565,32 +571,40 @@ ExecResult Instance::exec(const std::vector<std::string>& argv, int timeout_ms) 
     if (pid < 0) {
         close(out[0]);
         r.error = std::string("fork: ") + strerror(errno);
-        return r;
+        return [r] { return r; };
     }
     const int64_t deadline = monotonic_ms() + timeout_ms;
+    const int from = out[0];
+    return [pid, from, deadline, cancel] {
+    ExecResult r;
     char buf[4096];
     for (;;) {
         const int64_t left = deadline - monotonic_ms();
-        if (left <= 0) {
+        if (left <= 0 || (cancel && *cancel)) {
             r.timed_out = true;
             break;
         }
-        pollfd p{out[0], POLLIN, 0};
-        const int pr = ::poll(&p, 1, (int)std::min<int64_t>(left, 1000));
+        pollfd p{from, POLLIN, 0};
+        const int pr = ::poll(&p, 1, (int)std::min<int64_t>(left, 200));
         if (pr < 0 && errno != EINTR) break;
+        // Ended, but its output is still open: Android 13's system_server keeps what `cmd` hands
+        // it, and so do background jobs. What it wrote has been read by now.
+        siginfo_t si{};
+        if (pr == 0 && waitid(P_PID, (id_t)pid, &si, WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == pid) break;
         if (pr <= 0) continue;
-        const ssize_t n = read(out[0], buf, sizeof buf);
+        const ssize_t n = read(from, buf, sizeof buf);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
         if (r.output.size() < (1u << 20)) r.output.append(buf, (size_t)n);
     }
-    close(out[0]);
+    close(from);
     if (r.timed_out) kill(pid, SIGKILL);
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
     }
     r.exit_code = r.timed_out ? -1 : (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     return r;
+    };
 }
 
 void Instance::exec_detached(const std::vector<std::string>& argv) {

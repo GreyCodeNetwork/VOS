@@ -12,6 +12,7 @@
 namespace vine {
 
 void LineServer::write_out(const std::string& line) {
+    const std::lock_guard<std::recursive_mutex> lock(out_lock_); // nb_exec_async
     const std::string msg = line + "\n";
     const char* p = msg.data();
     size_t left = msg.size();
@@ -74,6 +75,7 @@ void LineServer::serve_debug() {
     std::string line;
     char ch;
     while (line.size() < 65536 && read(c, &ch, 1) == 1 && ch != '\n') line += ch;
+    const std::lock_guard<std::recursive_mutex> lock(out_lock_);
     const int saved = out_fd_;
     out_fd_ = c;
     in_debug_ = true;

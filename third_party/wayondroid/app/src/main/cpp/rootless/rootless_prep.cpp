@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <vector>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -164,6 +165,38 @@ std::string rootless_rc(bool own_audio_hal, bool gpu, int ram_mb) {
               "    override\n";
     }
     return rc;
+}
+
+// Software rendering: Mesa's LLVM takes the processor's name from /proc/cpuinfo and assumes everything
+// that model can do. Phone makers switch parts of it off (SVE on some Cortex-A720), and the first shader
+// is then an illegal instruction. The library no longer finds the file and compiles for any arm64
+// processor; apps still read the real one. From NestBox 0.8.9.
+bool nb_llvm_cpu(const std::string& R, std::string* error) {
+    const std::string dir = R + "/vendor/lib64";
+    DIR* d = opendir(dir.c_str());
+    if (!d) return true;
+    std::vector<std::string> names;
+    while (const dirent* e = readdir(d)) names.emplace_back(e->d_name);
+    closedir(d);
+    for (const std::string& n : names) {
+        if (n.rfind("libLLVM", 0) != 0) continue;
+        const std::string lib = dir + "/" + n, done = dir + "/." + n + ".nb";
+        // The mark holds the changed library's time: one unpacked anew has another
+        struct stat a{};
+        if (stat(lib.c_str(), &a) != 0 || !S_ISREG(a.st_mode)) continue;
+        if (read_file(done).value_or("") == std::to_string(a.st_mtime)) continue;
+        const int fd = open(lib.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) return fail_errno(error, "open " + lib);
+        void* p = mmap(nullptr, (size_t)a.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (p == MAP_FAILED) return fail_errno(error, "mmap " + lib);
+        static const char kFile[] = "/proc/cpuinfo"; // with its end
+        char* at = (char*)memmem(p, (size_t)a.st_size, kFile, sizeof kFile);
+        if (at) at[sizeof kFile - 2] = '-';
+        munmap(p, (size_t)a.st_size);
+        if (stat(lib.c_str(), &a) != 0 || !write_file(done, std::to_string(a.st_mtime))) return fail_errno(error, "mark " + done);
+    }
+    return true;
 }
 
 // What Waydroid's host writes with no GPU device: software GLES (ANGLE on
@@ -403,6 +436,9 @@ std::vector<std::pair<std::string, std::string>> parse_environ_rc(const std::str
 }
 
 bool extract_rootfs(const Layout& l, std::string* error) {
+    // VOS deletes the images after the first complete boot and leaves this mark: keep the unpacked
+    // system then, because starting over would erase the machine's data first.
+    if (is_regular_file(l.instance + "/vos.unpacked") && is_regular_file(l.rootfs + "/system/bin/init")) return true;
     const std::string stamp_path = l.work + "/rootfs.stamp";
     const std::string stamp = image_stamp(l);
     if (is_directory(l.rootfs) && read_file(stamp_path).value_or("") == stamp) return true;
@@ -501,6 +537,7 @@ bool nb_apply_overlay(const Layout& l, std::string* error) {
 
 bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
     const std::string& R = l.rootfs;
+    if (!o.gpu && !nb_llvm_cpu(R, error)) return false;
 
     // Flattened APEXes, where /apex/<name> is expected
     if (DIR* d = opendir((R + "/system/apex").c_str())) {

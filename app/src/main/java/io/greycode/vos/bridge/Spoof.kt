@@ -90,14 +90,17 @@ object Spoof {
     }
 
     /**
+     * Shell commands that give a running guest its time zone (run as root). AlarmManager goes first:
+     * with the property already changed it sees nothing to do, and the clock is never told.
+     */
+    fun timeZoneCommands(p: SpoofProfile): List<String> =
+        timeZone(p).let { listOf("cmd alarm set-timezone $it", "setprop persist.sys.timezone $it") }
+
+    /**
      * Shell commands that apply the region and SIM props to a running guest (run as root).
-     * The time zone goes through AlarmManager's setTimeZone (transaction 3 from Android 8.1 to 13).
      */
     fun liveCommands(p: SpoofProfile, hostSim: SimInfo? = null): List<String> {
-        val tz = timeZone(p)
-        val cmds = ArrayList<String>()
-        cmds += "setprop persist.sys.timezone $tz"
-        cmds += "service call alarm 3 s16 $tz"
+        val cmds = ArrayList<String>(timeZoneCommands(p))
         cmds += "setprop persist.sys.locale ${locale(p)}"
         val sim = resolvedSim(p, hostSim)
         if (sim != null) {
@@ -123,5 +126,5 @@ object Spoof {
         return cmds
     }
 
-    fun quote(s: String) = "'" + s.replace("'", "'\''") + "'"
+    fun quote(s: String) = "'" + s.replace("'", "'\\''") + "'"
 }

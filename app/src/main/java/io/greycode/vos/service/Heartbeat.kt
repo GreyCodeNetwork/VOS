@@ -14,6 +14,9 @@ data class Heartbeat(val state: String, val timeMs: Long, val slot: Int, val pid
     val stopped get() = state == STOPPED
     fun fresh(now: Long = System.currentTimeMillis()) = now - timeMs < STALE_MS
 
+    /** The process that wrote this still runs a machine. A killed one leaves a beat that stays fresh for a while. */
+    fun alive() = runCatching { File("/proc/$pid/cmdline").readText().contains(":vm") }.getOrDefault(false)
+
     companion object {
         const val RUNNING = "running"
         const val BOOTING = "booting"

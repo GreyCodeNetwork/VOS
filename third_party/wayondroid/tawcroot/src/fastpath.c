@@ -360,13 +360,23 @@ long tawcroot_fast_entry(long a, long b, long c, long d, long e, long f,
 {
 	long nb_rv;
 	if (nb_fast_direct(a, b, c, d, e, f, nr, &nb_rv)) return nb_rv;
+	uint64_t old = 0;
 #if TAWCROOT_FASTPATH == 1
-	uint64_t all = ~((uint64_t)1 << (SIGSYS - 1)), old;
+	uint64_t all = ~((uint64_t)1 << (SIGSYS - 1));
 	int mask = __atomic_load_n(&g_caught, __ATOMIC_RELAXED);
 	if (mask)
 		TAWC_RAW(TAWC_SYS_rt_sigprocmask, SIG_SETMASK, (long)&all,
 			 (long)&old, 8, 0, 0);
+	const int wake_blocked = !mask && nr == TAWC_SYS_ioctl;
+#else
+	const int wake_blocked = nr == TAWC_SYS_ioctl;
 #endif
+	if (wake_blocked) {
+		/* nb_wait: binder's wake-up must stay pending until it is waited for */
+		uint64_t wake = (uint64_t)1 << (SIGURG - 1);
+		TAWC_RAW(TAWC_SYS_rt_sigprocmask, SIG_BLOCK, (long)&wake,
+			 (long)&old, 8, 0, 0);
+	}
 	tawcroot_syscall_args args = {
 		.nr = nr, .a = a, .b = b, .c = c, .d = d, .e = e, .f = f,
 	};
@@ -395,10 +405,12 @@ long tawcroot_fast_entry(long a, long b, long c, long d, long e, long f,
 #endif
 	}
 #if TAWCROOT_FASTPATH == 1
-	if (mask)
+	if (mask || wake_blocked)
+#else
+	if (wake_blocked)
+#endif
 		TAWC_RAW(TAWC_SYS_rt_sigprocmask, SIG_SETMASK, (long)&old, 0, 8,
 			 0, 0);
-#endif
 	return rv;
 }
 

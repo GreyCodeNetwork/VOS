@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <set>
+#include <thread>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -108,7 +109,23 @@ void RootlessServer::tick() {
 }
 
 void RootlessServer::shutdown() {
+    quitting_ = true;
     for (auto& [name, in] : instances_) in->stop();
+    // The waiting threads use this object: they notice quitting_ within 200 ms
+    while (jobs_ > 0) usleep(10000);
+}
+
+// nb_exec_async
+void RootlessServer::exec_async(Instance* in, const std::vector<std::string>& argv, int timeout_ms,
+                                std::function<void(const rootless::ExecResult&)> done) {
+    if (in_debug()) return done(in->exec(argv, timeout_ms));
+    // Started here, not on the thread: its death signal follows the thread that forks it
+    auto wait = in->exec_start(argv, timeout_ms, &quitting_);
+    ++jobs_;
+    std::thread([this, wait, done] {
+        done(wait());
+        --jobs_;
+    }).detach();
 }
 
 void RootlessServer::dispatch(const std::string& id, const std::string& cmd, const std::vector<std::string>& args) {
@@ -218,9 +235,11 @@ void RootlessServer::cmd_exec(const std::string& id, const std::vector<std::stri
     if (args.size() < 3) return reply(id, false, "usage: exec <instance> <timeout_ms> <program> [args...]");
     Instance* in = running(id, args);
     if (!in) return;
-    const auto r = in->exec(std::vector<std::string>(args.begin() + 2, args.end()), std::max(100, to_int(args[1], 10000)));
+    exec_async(in, std::vector<std::string>(args.begin() + 2, args.end()), std::max(100, to_int(args[1], 10000)),
+               [this, id](const rootless::ExecResult& r) {
     if (!r.error.empty()) return reply(id, false, r.error);
     reply(id, true, "exit=" + std::to_string(r.exit_code) + "\n" + r.output);
+    });
 }
 
 // There is no guest agent: input goes to vine_wl, "ping" says input works
@@ -246,9 +265,9 @@ void RootlessServer::cmd_agent(const std::string& id, const std::vector<std::str
 void RootlessServer::cmd_apps(const std::string& id, const std::vector<std::string>& args) {
     Instance* in = running(id, args);
     if (!in) return;
-    const auto r = in->exec({"cmd", "package", "query-activities", "--brief", "--components", "-a", "android.intent.action.MAIN",
-                             "-c", "android.intent.category.LAUNCHER"},
-                            30000);
+    exec_async(in, {"cmd", "package", "query-activities", "--brief", "--components", "-a", "android.intent.action.MAIN",
+                    "-c", "android.intent.category.LAUNCHER"},
+               30000, [this, id](const rootless::ExecResult& r) {
     if (!r.error.empty()) return reply(id, false, r.error);
     if (r.exit_code != 0) return reply(id, false, "cmd package failed: " + r.output.substr(0, 200));
     std::set<std::string> seen;
@@ -258,6 +277,7 @@ void RootlessServer::cmd_apps(const std::string& id, const std::vector<std::stri
         if (valid_package(pkg) && seen.insert(pkg).second) out += pkg + "\t" + pkg + "\n";
     }
     reply(id, true, out);
+    });
 }
 
 void RootlessServer::cmd_launch(const std::string& id, const std::vector<std::string>& args) {
@@ -265,9 +285,11 @@ void RootlessServer::cmd_launch(const std::string& id, const std::vector<std::st
     Instance* in = running(id, args);
     if (!in) return;
     if (!valid_package(args[1])) return reply(id, false, "invalid package name");
-    const auto r = in->exec({"sh", "-c", kLaunchScript, "sh", args[1]}, 15000);
+    const std::string package = args[1];
+    exec_async(in, {"sh", "-c", kLaunchScript, "sh", package}, 15000, [this, id, package](const rootless::ExecResult& r) {
     if (!r.error.empty()) return reply(id, false, r.error);
-    reply(id, r.exit_code == 0, r.exit_code == 0 ? "" : "could not launch " + args[1]);
+    reply(id, r.exit_code == 0, r.exit_code == 0 ? "" : "could not launch " + package);
+    });
 }
 
 void RootlessServer::cmd_rmtree(const std::string& id, const std::vector<std::string>& args) {

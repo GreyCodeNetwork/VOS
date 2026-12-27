@@ -67,19 +67,18 @@ class RomStore(private val context: Context) {
 
     private suspend fun download(src: Catalog.Source.File, out: File, progress: (Float, String) -> Unit) {
         val part = File(out.path + ".part")
-        val need = src.bytes - part.length() + 200_000_000L
+        val need = src.bytes - RangeDownload.bytesOnDisk(part, src.bytes) + 200_000_000L
         if (dir.usableSpace < need) {
             throw IOException("Not enough free storage: the download needs ${mb(need)}, ${mb(dir.usableSpace)} free")
         }
-        val conn = open(src.url, part.length())
-        val resumed = conn.responseCode == HttpURLConnection.HTTP_PARTIAL
-        if (!resumed) part.delete()
-        val total = src.bytes
-        conn.inputStream.use { input ->
-            java.io.FileOutputStream(part, resumed).use { os ->
-                copy(input, os, part.length(), total, "Downloading system", progress)
+        val label = "Downloading system"
+        // A download that an older version left as one unfinished stream is finished that way.
+        val oneStream = part.length() in 1 until src.bytes && !RangeDownload.segFile(part).exists()
+        val inRanges = src.bytes >= PARALLEL_MIN && !oneStream &&
+            RangeDownload(part, src.bytes) { from, to -> open(src.url, from, to) }.run { done ->
+                progress((done.toFloat() / src.bytes).coerceAtMost(0.99f), "$label · ${mb(done)} / ${mb(src.bytes)}")
             }
-        }
+        if (!inRanges) downloadOneStream(src, part, label, progress)
         progress(1f, "Checking download")
         val sha = sha256(part)
         if (!sha.equals(src.sha256, ignoreCase = true)) {
@@ -87,6 +86,17 @@ class RomStore(private val context: Context) {
             throw IOException("The download is damaged (checksum mismatch). Start the machine again to retry.")
         }
         if (!part.renameTo(out)) throw IOException("Could not save the system file")
+    }
+
+    private suspend fun downloadOneStream(src: Catalog.Source.File, part: File, label: String, progress: (Float, String) -> Unit) {
+        val conn = open(src.url, part.length())
+        val resumed = conn.responseCode == HttpURLConnection.HTTP_PARTIAL
+        if (!resumed) part.delete()
+        conn.inputStream.use { input ->
+            java.io.FileOutputStream(part, resumed).use { os ->
+                copy(input, os, part.length(), src.bytes, label, progress)
+            }
+        }
     }
 
     private suspend fun copyImport(uri: String, out: File, progress: (Float, String) -> Unit) {
@@ -118,31 +128,35 @@ class RomStore(private val context: Context) {
     }
 
     /** The original host first, then VOS's GitHub copy (roms release) if there is one. */
-    private fun open(url: String, from: Long): HttpURLConnection = try {
-        connect(url, from)
+    private fun open(url: String, from: Long, to: Long = -1): HttpURLConnection = try {
+        connect(url, from, to)
     } catch (e: IOException) {
         val mirror = Catalog.mirrorOf(url) ?: throw e
         try {
-            connect(mirror, from)
+            connect(mirror, from, to)
         } catch (_: IOException) {
             throw e
         }
     }
 
-    private fun connect(url: String, from: Long): HttpURLConnection {
+    private fun connect(url: String, from: Long, to: Long): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
         c.instanceFollowRedirects = true
         // SourceForge serves an HTML page instead of the file to browser-like clients.
         c.setRequestProperty("User-Agent", "curl/8.5.0")
         c.connectTimeout = 20_000
         c.readTimeout = 60_000
-        if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
+        if (to >= 0) c.setRequestProperty("Range", "bytes=$from-$to")
+        else if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
         val code = c.responseCode
         if (code !in 200..299) throw IOException("Download failed (HTTP $code)")
         return c
     }
 
     companion object {
+        /** Smaller files are not worth splitting. */
+        private const val PARALLEL_MIN = 32_000_000L
+
         fun mb(b: Long) = if (b >= 1_000_000_000) String.format(java.util.Locale.US, "%.2f GB", b / 1e9) else "${b / 1_000_000} MB"
 
         fun sha256(f: File): String {

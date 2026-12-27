@@ -382,7 +382,10 @@ static void inc_node(struct node *n, bool strong, bool internal, struct thread *
 	if (strong) {
 		if (internal) n->internal_strong++;
 		else n->local_strong++;
-		if (!n->has_strong) queue_node_work(n, target);
+		if (!n->has_strong) {
+			if (target && target->proc == n->proc) list_del(&n->work.entry);
+			queue_node_work(n, target);
+		}
 	} else {
 		if (!internal) n->local_weak++;
 		if (!n->has_weak) queue_node_work(n, target);
@@ -1278,12 +1281,13 @@ static bool thread_read(struct thread *th, struct out *o, bool at_start)
 	if (at_start) put(o, BR_NOOP, NULL, 0);
 	uint64_t start_len = o->len;
 	bool done = false;
+	const bool nb_proc_work = wait_for_proc_work(th);
 	while (!done) {
 		struct list *e = NULL;
 		bool from_proc = false;
 		if (!list_empty(&th->todo)) {
 			e = th->todo.next;
-		} else if (wait_for_proc_work(th) && !list_empty(&p->todo)) {
+		} else if (nb_proc_work && !list_empty(&p->todo)) {
 			e = p->todo.next;
 			from_proc = true;
 		} else {

@@ -5,6 +5,7 @@
 # Usage: scripts/build_tawcroot.sh <wayondroid-source-dir> <ndk-dir>
 #   source: https://codeload.github.com/yoro1836/wayondroid/tar.gz/a45f80b (the bundled build)
 #   patch:  scripts/patch_tawcroot.py is applied to tawcroot/src/syscalls_fd.c first
+# It also builds binderd, the binder server (MIT too), as libbinderd.so.
 set -euo pipefail
 
 SRC="$1/tawcroot"
@@ -52,3 +53,9 @@ done
 if "$BIN/llvm-readelf" -l "$OUT_DIR/libtawcroot.so" | grep -q INTERP; then echo "has PT_INTERP" >&2; exit 1; fi
 cp -f "$OUT_DIR/libtawcroot.so" "$JNI/libtawcroot.so"
 echo "staged $(stat -c %s "$JNI/libtawcroot.so") bytes at jniLibs/arm64-v8a/libtawcroot.so"
+
+"${CC[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -fPIE -pie -ffile-prefix-map="$SRC/=" -I"$SRC/include" \
+  -Wl,-z,max-page-size=16384 -Wl,--build-id=none "$SRC/binderd/binderd.c" -o "$OUT_DIR/binderd"
+"$BIN/llvm-strip" "$OUT_DIR/binderd"
+cp -f "$OUT_DIR/binderd" "$JNI/libbinderd.so"
+echo "staged $(stat -c %s "$JNI/libbinderd.so") bytes at jniLibs/arm64-v8a/libbinderd.so"

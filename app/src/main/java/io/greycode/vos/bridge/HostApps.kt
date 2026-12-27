@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import androidx.core.graphics.drawable.toBitmap
 import java.io.File
+import java.util.zip.ZipFile
 
 /** Installed user app on the host phone; [apks] is the base APK followed by split APKs. */
 data class HostApp(val pkg: String, val name: String, val sizeBytes: Long, val apks: List<File>, val icon: Bitmap?)
@@ -29,5 +30,25 @@ object HostApps {
                 )
             }
             .sortedBy { it.name.lowercase() }
+    }
+
+    /**
+     * Why an app can't run on a system with these CPU types, or null when it can. An app without
+     * native code runs on all of them.
+     */
+    fun cpuMismatch(apks: List<File>, guestAbis: List<String>): String? {
+        if (guestAbis.isEmpty()) return null
+        val abis = apks.flatMap { f ->
+            runCatching {
+                ZipFile(f).use { z ->
+                    z.entries().asSequence().map { it.name }.filter { it.startsWith("lib/") && it.endsWith(".so") }
+                        .map { it.split('/')[1] }.toSet()
+                }
+            }.getOrDefault(emptySet())
+        }.toSet()
+        if (abis.isEmpty() || abis.any { it in guestAbis }) return null
+        val app = if (abis.any { "64" in it }) "for ${abis.joinToString()} processors" else "32-bit only (${abis.joinToString()})"
+        val guest = if (guestAbis.all { "64" in it }) "64-bit apps only" else "${guestAbis.joinToString()} apps only"
+        return "This app is $app. This machine runs $guest."
     }
 }

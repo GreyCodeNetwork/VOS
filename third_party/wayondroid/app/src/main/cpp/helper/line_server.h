@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -29,6 +31,8 @@ protected:
     void reply(const std::string& id, bool ok, const std::string& payload);
     void emit(const std::string& event, const std::vector<std::string>& fields);
     void request_quit() { quit_ = true; }
+    // A debug request's reply goes to its own connection, so it can't come later
+    bool in_debug() const { return in_debug_; }
 
 private:
     void handle_line(const std::string& line);
@@ -38,7 +42,8 @@ private:
     int in_fd_;
     int out_fd_;
     std::string inbox_;
-    bool quit_ = false;
+    std::atomic<bool> quit_{false};
+    std::recursive_mutex out_lock_; // nb_exec_async: replies also come from other threads
     int debug_fd_ = -1;
     bool in_debug_ = false;
 };

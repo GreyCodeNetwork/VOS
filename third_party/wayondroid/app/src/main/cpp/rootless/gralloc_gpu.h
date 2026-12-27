@@ -16,6 +16,10 @@ struct vine_ycbcr {
 
 int vine_gpu_alloc(int w, int h, int format, int usage, const void** handle, int* stride);
 int vine_gpu_free(const void* handle);
+/* YUV and blob buffers in shared memory for software rendering, without the GPU service;
+ * -EINVAL for other formats. The image's gralloc has no YUV, so video had no buffers. */
+int nb_plain_alloc(int w, int h, int format, int usage, const void** handle, int* stride);
+int nb_plain_is(const void* handle);
 int vine_gpu_register(const void* handle);
 int vine_gpu_unregister(const void* handle);
 int vine_gpu_lock(const void* handle, int usage, void** vaddr);

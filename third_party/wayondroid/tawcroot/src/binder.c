@@ -56,6 +56,13 @@
 #define SIGSYS_           31
 #define SIGKILL_          9
 #define SIGSTOP_          19
+/* nb_wait: "your socket has something", for one thread */
+#define NB_WAKE_          23           /* SIGURG */
+#define NB_WAKE_BIT_      (1ull << (NB_WAKE_ - 1))
+#define F_SETFL_          4
+#define F_SETSIG_         10
+#define F_SETOWN_EX_      15
+#define O_RDWR_ASYNC_     (2 | 0x2000)
 
 #define MAX_BINDERS 16
 #define MAX_THREADS 512
@@ -97,13 +104,16 @@ struct binder_slot {
 	long owner;           /* host pid that opened it */
 	uint64_t map_base, map_size;
 	uint8_t *alias;       /* our RW view of the buffer */
+	uint32_t *nb_fda;     /* per message: count, then the fds of its arrays */
 };
 
 struct thread_slot {
 	int binder;           /* index + 1 into g_binders; 0 = free */
 	int tid;
 	int sock;             /* reserved */
-	int sigfd;            /* reserved, -1 until needed */
+	int async;            /* the kernel signals tid when sock has something */
+	int waiting;          /* tid is in nb_wait_done */
+	int sigfd;            /* reserved, -1 until needed (not async) */
 	uint64_t sigmask;     /* what sigfd watches */
 	uint8_t *stage;
 };
@@ -368,6 +378,8 @@ long tawcroot_binder_open(int dirfd, const char *path, int flags)
 		s->owner = tawc_getpid();
 		s->map_base = s->map_size = 0;
 		s->alias = alias;
+		long side = tawc_mmap(0, BW_BUFFER_SIZE, PROT_READ_ | PROT_WRITE_, MAP_PRIVATE_ | MAP_ANONYMOUS_, -1, 0);
+		s->nb_fda = side < 0 && side > -4096 ? (uint32_t *)0 : (uint32_t *)side;
 		__atomic_store_n(&s->fd, (int)guest_fd, __ATOMIC_RELEASE);
 	}
 	unlock();
@@ -388,7 +400,10 @@ static void free_thread_locked(struct thread_slot *t)
 	unreserve(t->sock);
 	unreserve(t->sigfd);
 	t->stage = 0;
-	t->sock = t->sigfd = -1;
+	__atomic_store_n(&t->sock, -1, __ATOMIC_SEQ_CST);
+	t->sigfd = -1;
+	if (__atomic_exchange_n(&t->waiting, 0, __ATOMIC_SEQ_CST))
+		TAWC_RAW(TAWC_SYS_tgkill, tawc_getpid(), t->tid, NB_WAKE_, 0, 0, 0);
 	t->binder = 0;
 }
 
@@ -443,6 +458,10 @@ static struct thread_slot *get_thread(struct binder_slot *s)
 	slot->tid = tid;
 	slot->sock = (int)sock;
 	slot->sigfd = -1;
+	struct { int type, pid; } owner = { 0 /* F_OWNER_TID */, tid };
+	slot->async = !TAWC_RAW(TAWC_SYS_fcntl, sock, F_SETOWN_EX_, (long)&owner, 0, 0, 0) &&
+		      !TAWC_RAW(TAWC_SYS_fcntl, sock, F_SETSIG_, NB_WAKE_, 0, 0, 0) &&
+		      !TAWC_RAW(TAWC_SYS_fcntl, sock, F_SETFL_, O_RDWR_ASYNC_, 0, 0, 0);
 	slot->stage = stage;
 	__atomic_store_n(&slot->binder, index, __ATOMIC_RELEASE);
 	unlock();
@@ -470,6 +489,8 @@ void tawcroot_binder_close(int fd)
 	if (s->alias) tawc_munmap(s->alias, BW_BUFFER_SIZE);
 	unreserve(s->buf_fd);
 	s->alias = 0;
+	if (s->nb_fda) tawc_munmap(s->nb_fda, BW_BUFFER_SIZE);
+	s->nb_fda = 0;
 	__atomic_store_n(&s->fd, 0, __ATOMIC_RELEASE);
 	unlock();
 }
@@ -497,17 +518,64 @@ static void fill_header(struct bw_request *rq, struct binder_slot *s, uint32_t k
 	rq->map_size = s->map_size;
 }
 
+/* Waits for binderd's answer in *m without waking for other threads'
+ * signals. Returns recv_msg's result. */
+static long nb_wait_done(struct thread_slot *t, int sock, struct bw_msg *m, int *fds, int *nfds, int has_mask, uint64_t guest_mask)
+{
+	uint64_t guest = has_mask ? ~guest_mask : 0;
+	guest &= ~((1ull << (SIGSYS_ - 1)) | (1ull << (SIGKILL_ - 1)) | (1ull << (SIGSTOP_ - 1)));
+	long n;
+	__atomic_store_n(&t->waiting, 1, __ATOMIC_SEQ_CST);
+	for (;;) {
+		if (__atomic_load_n(&t->sock, __ATOMIC_SEQ_CST) != sock) return TAWC_EBADF;  /* closed */
+		_Alignas(8) unsigned char info[128];
+		uint64_t set = guest | NB_WAKE_BIT_;
+		struct { long sec, nsec; } limit = { 60, 0 };  /* only a safety net */
+		long sig = TAWC_RAW(__NR_rt_sigtimedwait, (long)&set, (long)info, (long)&limit, 8, 0, 0);
+		if (sig < 0 && sig != TAWC_EINTR && sig != TAWC_EAGAIN) {
+			n = sig;
+			break;
+		}
+		if (sig < 0 || sig == NB_WAKE_) {
+			if (__atomic_load_n(&t->sock, __ATOMIC_SEQ_CST) != sock) return TAWC_EBADF;
+			n = recv_msg(sock, m, fds, nfds, BW_MAX_FDS, MSG_DONTWAIT_);
+			if (n != TAWC_EAGAIN && n != TAWC_EINTR) break;
+			int code;
+			memcpy(&code, info + 8, sizeof code);
+			if (sig < 0 || code > 0 || !(guest & NB_WAKE_BIT_)) continue;
+		}
+		/* The guest's own: put it back, it is delivered when the call returns. */
+		if (TAWC_RAW(__NR_rt_tgsigqueueinfo, tawc_getpid(), t->tid, sig, (long)info, 0, 0) < 0)
+			TAWC_RAW(TAWC_SYS_tgkill, tawc_getpid(), t->tid, sig, 0, 0, 0);
+		struct bw_msg c = { .magic = BW_MAGIC, .type = BW_CANCEL };
+		if (send_msg(sock, &c, 0, 0)) {
+			n = TAWC_EIO;
+			break;
+		}
+		guest = 0;
+	}
+	__atomic_store_n(&t->waiting, 0, __ATOMIC_SEQ_CST);
+	return n;
+}
+
 /* Send the request in t->stage and wait for BW_DONE; the fds that come
  * back replace the sent ones at SCRATCH_FDS. Returns 0 or -errno for
  * transport failures. A pending guest signal turns a blocked wait into
  * BW_CANCEL. */
-static long round_trip_mask(struct thread_slot *t, int nsend, int *nfds, int has_mask, uint64_t guest_mask)
+static long round_trip_mask(struct thread_slot *t, int nsend, uint64_t close_sent, int *nfds, int has_mask, uint64_t guest_mask)
 {
 	int *fds = (int *)(t->stage + SCRATCH_FDS);
 	struct bw_msg m = { .magic = BW_MAGIC, .type = BW_GO, .nfds = (uint32_t)nsend };
 	long rv = send_msg(t->sock, &m, (const int *)(t->stage + SCRATCH_FDS), nsend);
+	for (int i = 0; i < nsend; i++)
+		if (close_sent >> i & 1) tawc_close(fds[i]);
 	if (rv) return rv;
 	int cancelled = 0;
+	long n;
+	if (t->async) {
+		n = nb_wait_done(t, t->sock, &m, fds, nfds, has_mask, guest_mask);
+		goto done;
+	}
 	for (;;) {
 		struct k_pollfd pf[2] = { { t->sock, POLLIN_, 0 }, { -1, POLLIN_, 0 } };
 		if (has_mask && !cancelled) {
@@ -525,7 +593,7 @@ static long round_trip_mask(struct thread_slot *t, int nsend, int *nfds, int has
 			}
 			pf[1].fd = t->sigfd;
 		}
-		long n = TAWC_RAW(__NR_ppoll, (long)pf, pf[1].fd >= 0 ? 2 : 1, 0, 0, 8, 0);
+		n = TAWC_RAW(__NR_ppoll, (long)pf, pf[1].fd >= 0 ? 2 : 1, 0, 0, 8, 0);
 		if (n < 0 && n != TAWC_EINTR) return n;
 		if (pf[0].revents) break;
 		if (pf[1].fd >= 0 && pf[1].revents && !cancelled) {
@@ -534,7 +602,8 @@ static long round_trip_mask(struct thread_slot *t, int nsend, int *nfds, int has
 			cancelled = 1;
 		}
 	}
-	long n = recv_msg(t->sock, &m, fds, nfds, BW_MAX_FDS, 0);
+	n = recv_msg(t->sock, &m, fds, nfds, BW_MAX_FDS, 0);
+done:
 	if (n != (long)sizeof m || m.magic != BW_MAGIC || m.type != BW_DONE) {
 		for (int i = 0; i < *nfds; i++) tawc_close(fds[i]);
 		*nfds = 0;
@@ -639,6 +708,52 @@ bad:
 	memcpy(stage + at, &sec, sizeof sec);
 }
 
+/* The message at guest address `addr` is about to be freed: close the files of its arrays. Those
+ * the same request sends on are returned as a mask of `sent`, to close once it is out. */
+static uint64_t nb_fda_free(struct binder_slot *s, uint64_t addr, const int *sent, int nsent)
+{
+	uint64_t off = addr - s->map_base, later = 0;
+	if (!s->nb_fda || !s->map_base || off > BW_BUFFER_SIZE - 4 || off % 4) return 0;
+	uint32_t *list = s->nb_fda + off / 4;
+	uint32_t n = *list;
+	*list = 0;
+	for (uint32_t i = 1; i <= n && i <= BW_MAX_FDS; i++) {
+		int fd = (int)list[i], k = 0;
+		list[i] = 0; /* a later message may start here, and read it as its count */
+		while (k < nsent && sent[k] != fd) k++;
+		if (k < nsent) later |= 1ull << k;
+		else tawc_close(fd);
+	}
+	return later;
+}
+
+/* A message arrived: remember the files that lie past its data and offsets, in its arrays. */
+static void nb_fda_note(struct binder_slot *s, const uint8_t *br, uint64_t len, const struct bw_fixup *fx, uint32_t n)
+{
+	if (!s->nb_fda || !n) return;
+	for (uint64_t at = 0; len - at >= 4;) {
+		uint32_t cmd;
+		memcpy(&cmd, br + at, 4);
+		uint64_t size = _IOC_SIZE(cmd);
+		if (len - at - 4 < size) return;
+		if (cmd == BR_TRANSACTION || cmd == BR_TRANSACTION_SEC_CTX || cmd == BR_REPLY) {
+			struct binder_transaction_data tr; /* secctx: starts with the same */
+			memcpy(&tr, br + at + 4, sizeof tr);
+			uint64_t off = tr.data.ptr.buffer - s->map_base;
+			uint64_t arrays = off + BW_ALIGN8(tr.data_size) + BW_ALIGN8(tr.offsets_size);
+			if (off > BW_BUFFER_SIZE - 4 || off % 4) return;
+			uint32_t *list = s->nb_fda + off / 4, count = 0;
+			for (uint32_t i = 0; i < n && i < BW_MAX_FDS; i++) {
+				if (fx[i].offset < arrays || fx[i].offset > BW_BUFFER_SIZE - 4) continue;
+				memcpy(&list[++count], s->alias + fx[i].offset, 4);
+			}
+			if (count) *list = count;
+			return; /* binderd puts one message into a response */
+		}
+		at += 4 + size;
+	}
+}
+
 static long write_read_mask(struct binder_slot *s, struct thread_slot *t, long arg, int has_mask, uint64_t guest_mask)
 {
 	struct binder_write_read bwr;
@@ -674,9 +789,22 @@ static long write_read_mask(struct binder_slot *s, struct thread_slot *t, long a
 	}
 	rq->total = pos;
 
+	uint64_t close_sent = 0;
+	for (uint64_t at = 0; rq->write_size - at >= 4;) {
+		uint32_t cmd;
+		memcpy(&cmd, bc + at, 4);
+		uint64_t len = _IOC_SIZE(cmd), addr;
+		if (rq->write_size - at - 4 < len) break;
+		if (cmd == BC_FREE_BUFFER) {
+			memcpy(&addr, bc + at + 4, 8);
+			close_sent |= nb_fda_free(s, addr, (const int *)(stage + SCRATCH_FDS), nsend);
+		}
+		at += 4 + len;
+	}
+
 	drain_poll(s);
 	int nfds = 0;
-	long rv = round_trip_mask(t, nsend, &nfds, has_mask, guest_mask);
+	long rv = round_trip_mask(t, nsend, close_sent, &nfds, has_mask, guest_mask);
 	if (rv) return rv;
 	const int *fds = (const int *)(stage + SCRATCH_FDS);
 
@@ -688,6 +816,7 @@ static long write_read_mask(struct binder_slot *s, struct thread_slot *t, long a
 		uint32_t fd = (uint32_t)fds[fx[i].fd_index];
 		memcpy(s->alias + fx[i].offset, &fd, 4);
 	}
+	nb_fda_note(s, br, r->read_len, fx, r->nfixups < (uint32_t)nfds ? r->nfixups : (uint32_t)nfds);
 	long status = r->status;
 	uint64_t read_len = r->read_len <= rq->read_size ? r->read_len : 0;
 	if (read_len && tawc_copy_to_guest((void *)(uintptr_t)(bwr.read_buffer + bwr.read_consumed), br, read_len))
@@ -711,7 +840,7 @@ static long plain_ioctl(struct binder_slot *s, struct thread_slot *t, unsigned i
 		return TAWC_EFAULT;
 	rq->total = sizeof *rq;
 	int nfds = 0;
-	long rv = round_trip_mask(t, 0, &nfds, 0, 0);
+	long rv = round_trip_mask(t, 0, 0, &nfds, 0, 0);
 	for (int i = 0; i < nfds; i++) tawc_close(((int *)(t->stage + SCRATCH_FDS))[i]);
 	if (rv) return rv;
 	const struct bw_response *r = (const struct bw_response *)(t->stage + BW_STAGE_REQ);
