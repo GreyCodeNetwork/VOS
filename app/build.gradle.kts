@@ -58,6 +58,10 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        // Robolectric tests draw the real screens, so they need the app's fonts and strings.
+        unitTests.isIncludeAndroidResources = true
+    }
     sourceSets {
         getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/stubAssets"))
     }
@@ -97,4 +101,5 @@ dependencies {
     implementation(libs.conscrypt.android)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlin:kotlin-test:2.0.21")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
