@@ -35,12 +35,30 @@ class RomStore(private val context: Context) {
                 is Catalog.Source.File -> {
                     // Copied to the phone by USB: read it where it is instead of downloading
                     findLocal(src.bytes, src.sha256, progress)?.let { return@withContext it }
-                    download(src, out, progress)
+                    download(src, out, "Downloading system", progress)
                 }
+                is Catalog.Source.Waydroid -> throw IOException("This system is two files (ensureWaydroid)")
                 Catalog.Source.Import -> copyImport(importUri ?: throw IOException("No ROM file was chosen"), out, progress)
             }
             out
         }
+
+    /** Both zips of a Waydroid system (system, vendor), kept for every machine that uses them. */
+    suspend fun ensureWaydroid(src: Catalog.Source.Waydroid, progress: (Float, String) -> Unit): Pair<File, File> =
+        withContext(Dispatchers.IO) {
+            val share = src.system.bytes.toFloat() / src.bytes
+            val system = ensureZip(src.system, "Downloading system") { p, t -> progress(p * share, t) }
+            val vendor = ensureZip(src.vendor, "Downloading vendor") { p, t -> progress(share + p * (1 - share), t) }
+            system to vendor
+        }
+
+    private suspend fun ensureZip(src: Catalog.Source.File, label: String, progress: (Float, String) -> Unit): File {
+        val out = File(dir, zipName(src.url))
+        if (out.isFile && out.length() == src.bytes) return out
+        findLocal(src.bytes, src.sha256, progress)?.let { return it }
+        download(src, out, label, progress)
+        return out
+    }
 
     /**
      * A download the user already copied to the phone (by USB): any file of the exact size in
@@ -65,13 +83,12 @@ class RomStore(private val context: Context) {
         if (rom.source == Catalog.Source.Import) fileFor(rom, vmId).delete()
     }
 
-    private suspend fun download(src: Catalog.Source.File, out: File, progress: (Float, String) -> Unit) {
+    private suspend fun download(src: Catalog.Source.File, out: File, label: String, progress: (Float, String) -> Unit) {
         val part = File(out.path + ".part")
         val need = src.bytes - RangeDownload.bytesOnDisk(part, src.bytes) + 200_000_000L
         if (dir.usableSpace < need) {
             throw IOException("Not enough free storage: the download needs ${mb(need)}, ${mb(dir.usableSpace)} free")
         }
-        val label = "Downloading system"
         // A download that an older version left as one unfinished stream is finished that way.
         val oneStream = part.length() in 1 until src.bytes && !RangeDownload.segFile(part).exists()
         val inRanges = src.bytes >= PARALLEL_MIN && !oneStream &&
@@ -156,6 +173,9 @@ class RomStore(private val context: Context) {
     companion object {
         /** Smaller files are not worth splitting. */
         private const val PARALLEL_MIN = 32_000_000L
+
+        /** "…/x-vendor.zip/download" -> "x-vendor.zip": systems with the same vendor share its download. */
+        fun zipName(url: String) = url.removeSuffix("/download").substringAfterLast('/')
 
         fun mb(b: Long) = if (b >= 1_000_000_000) String.format(java.util.Locale.US, "%.2f GB", b / 1e9) else "${b / 1_000_000} MB"
 

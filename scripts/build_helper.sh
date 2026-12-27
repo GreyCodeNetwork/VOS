@@ -22,25 +22,26 @@ BIN="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin"
 [ -d "$BIN" ] || BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 PY="$(command -v python3 || command -v python)"
 
+# vine_hal_service and the *_shim ones run inside Android (hwc and apexd: 16 and 17, vold_q: 10).
+LIBS=(vine_helper vine_gralloc vine_pulse vine_runtime vine_wl
+  vine_hal_service vine_vold_shim vine_vold_q_shim vine_apexd_shim vine_hwc_shim)
+
 "$PY" -I "$HERE/patch_helper.py" "$SRC/rootless"
 "$CMAKE" -S "$SRC" -B "$OUT" -G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DCMAKE_CXX_FLAGS=-std=c++17 -Wall -Wextra -Wpedantic" >/dev/null
-"$CMAKE" --build "$OUT" --target vine_helper vine_gralloc vine_pulse vine_runtime vine_wl
-"$BIN/llvm-strip" -o "$JNI/libvine_helper.so" "$OUT/libvine_helper.so"
-echo "staged $(stat -c %s "$JNI/libvine_helper.so") bytes at jniLibs/arm64-v8a/libvine_helper.so"
-"$BIN/llvm-strip" -o "$JNI/libvine_gralloc.so" "$OUT/libvine_gralloc.so"
-echo "staged $(stat -c %s "$JNI/libvine_gralloc.so") bytes at jniLibs/arm64-v8a/libvine_gralloc.so"
-"$BIN/llvm-strip" -o "$JNI/libvine_pulse.so" "$OUT/libvine_pulse.so"
-echo "staged $(stat -c %s "$JNI/libvine_pulse.so") bytes at jniLibs/arm64-v8a/libvine_pulse.so"
-"$BIN/llvm-strip" -o "$JNI/libvine_runtime.so" "$OUT/libvine_runtime.so"
-echo "staged $(stat -c %s "$JNI/libvine_runtime.so") bytes at jniLibs/arm64-v8a/libvine_runtime.so"
-"$BIN/llvm-strip" -o "$JNI/libvine_wl.so" "$OUT/libvine_wl.so"
-echo "staged $(stat -c %s "$JNI/libvine_wl.so") bytes at jniLibs/arm64-v8a/libvine_wl.so"
+"$CMAKE" --build "$OUT" --target "${LIBS[@]}"
+for lib in "${LIBS[@]}"; do
+  "$BIN/llvm-strip" -o "$JNI/lib$lib.so" "$OUT/lib$lib.so"
+  echo "staged $(stat -c %s "$JNI/lib$lib.so") bytes at jniLibs/arm64-v8a/lib$lib.so"
+done
 "$BIN/clang" --target=aarch64-linux-android29 -O2 -fPIE -pie -Wall -o "$OUT/nbsu" "$HERE/nbsu.c"
 "$BIN/llvm-strip" -o "$JNI/libnbsu.so" "$OUT/nbsu"
 echo "staged $(stat -c %s "$JNI/libnbsu.so") bytes at jniLibs/arm64-v8a/libnbsu.so"
 "$BIN/clang" --target=aarch64-linux-android29 -O2 -shared -fPIC -Wall -fvisibility=hidden -o "$OUT/libvine_vk_shim.so" "$HERE/vk_ahb_shim.c" -ldl -lnativewindow -lvulkan -Wl,-z,max-page-size=16384
 "$BIN/llvm-strip" -o "$JNI/libvine_vk_shim.so" "$OUT/libvine_vk_shim.so"
 echo "staged $(stat -c %s "$JNI/libvine_vk_shim.so") bytes at jniLibs/arm64-v8a/libvine_vk_shim.so"
+"$BIN/clang" --target=aarch64-linux-android29 -O2 -shared -fPIC -Wall -fvisibility=hidden -o "$OUT/libnb_vk.so" "$HERE/nb_vk.c" -Wl,-soname,libnb_vk.so -Wl,--no-as-needed -lvulkan -Wl,-z,max-page-size=16384
+"$BIN/llvm-strip" -o "$JNI/libnb_vk.so" "$OUT/libnb_vk.so"
+echo "staged $(stat -c %s "$JNI/libnb_vk.so") bytes at jniLibs/arm64-v8a/libnb_vk.so"

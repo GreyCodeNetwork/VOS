@@ -1,0 +1,62 @@
+diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
+index 756c6e41..1943f403 100644
+--- a/host/vulkan/vk_decoder.cpp
++++ b/host/vulkan/vk_decoder.cpp
+@@ -28,6 +28,8 @@
+ // $CEREAL_OUTPUT_DIR
+ //
+ 
++#include <unistd.h>
++
+ #include "vk_decoder.h"
+ 
+ #include <cstring>
+@@ -163,6 +165,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+             }
+             if (seqnoPtr && !m_forSnapshotLoad) {
+                 {
++                    uint32_t tries = 0;
+                     while ((seqno - seqnoPtr->load(std::memory_order_seq_cst) != 1)) {
+                         if (shouldExit.load(std::memory_order_relaxed)) {
+                             GFXSTREAM_WARNING(
+@@ -175,7 +178,12 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                         _mm_pause();
+ #elif (defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__)))
+                         __asm__ __volatile__("pause;");
++#elif defined(__aarch64__)
++                        __asm__ __volatile__("yield");
+ #endif
++                        // The commands before this one can take a frame, or never come when the app
++                        // died in between: don't keep a core busy for that.
++                        if (++tries > 1000) usleep(50);
+                     }
+                     m_prevSeqno = seqno;
+                 }
+diff --git a/host/vulkan/vulkan_boxed_handles.cpp b/host/vulkan/vulkan_boxed_handles.cpp
+index 78102168..501f6bc1 100644
+--- a/host/vulkan/vulkan_boxed_handles.cpp
++++ b/host/vulkan/vulkan_boxed_handles.cpp
+@@ -93,8 +93,10 @@ void BoxedHandleManager::update(BoxedHandle handle, const BoxedHandleInfo& item,
+     UnboxedHandle oldHandle = (UnboxedHandle)storedItem->underlying;
+     *storedItem = item;
+     std::lock_guard<std::mutex> lock(mMutex);
+-    if (oldHandle) {
+-        mReverseMap.erase(oldHandle);
++    // The driver may have given another object this address since
++    auto old = mReverseMap.find(oldHandle);
++    if (old != mReverseMap.end() && old->second == handle) {
++        mReverseMap.erase(old);
+     }
+     mReverseMap[(UnboxedHandle)(item.underlying)] = handle;
+ }
+@@ -103,7 +105,9 @@ void BoxedHandleManager::remove(BoxedHandle h) {
+     auto item = get(h);
+     if (item) {
+         std::lock_guard<std::mutex> lock(mMutex);
+-        mReverseMap.erase((UnboxedHandle)(item->underlying));
++        // The driver may have given a new object the address of this one, just destroyed
++        auto it = mReverseMap.find((UnboxedHandle)(item->underlying));
++        if (it != mReverseMap.end() && it->second == h) mReverseMap.erase(it);
+     }
+     mStore.remove(h);
+ }

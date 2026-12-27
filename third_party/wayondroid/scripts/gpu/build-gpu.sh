@@ -34,7 +34,7 @@ CC="$NDK_BIN/aarch64-linux-android28-clang"
   AR_aarch64_linux_android="$NDK_BIN/llvm-ar" \
   GFXSTREAM_PATH="$REPO_DIR/build/gfxstream-android-aarch64" \
   CARGO_TARGET_DIR="$REPO_DIR/build/kumquat" \
-  RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN -C link-arg=-Wl,-z,max-page-size=16384 --cfg gfxstream_unstable' \
+  RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--export-dynamic-symbol=pthread_sigmask --cfg gfxstream_unstable' \
   cargo build --release --target aarch64-linux-android )
 cp "$REPO_DIR/build/kumquat/aarch64-linux-android/release/vine_kumquat" "$JNI/libvine_kumquat.so"
 "$NDK_BIN/llvm-strip" "$JNI/libvine_kumquat.so"

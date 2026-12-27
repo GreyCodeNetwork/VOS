@@ -26,10 +26,7 @@ WAYONDROID = (
 
 # Wayondroid libraries VOS needs (its AndroidX helpers come from VOS's own dependencies).
 WAYONDROID_LIBS = [
-    "libbinderd.so", "libc++_shared.so", "libgfxstream_backend.so",
-    "libvine_gralloc.so", "libvine_hal_service.so", "libvine_kumquat.so",
-    "libvine_lmkd.so", "libvine_mediascan.so", "libvine_pulse.so", "libvine_runtime.so",
-    "libvine_vk_gfxstream.so", "libvine_vold_shim.so", "libvine_wl.so",
+    "libc++_shared.so", "libvine_lmkd.so", "libvine_mediascan.so",
 ]
 
 

@@ -83,11 +83,31 @@ static uint32_t hash_pair(uint64_t a, uint64_t b, uint32_t mask) {
     return (uint32_t)((x ^ (x >> 31)) & mask);
 }
 
+/*
+ * libnb_vk.so (scripts/nb_vk.c) beside this library: the phone's libvulkan.so, plus the Vulkan 1.2 and
+ * 1.3 functions that older drivers lack. Without it, the phone's own.
+ */
+static void *open_vk(void) {
+    Dl_info self;
+    if (dladdr((void *)open_vk, &self) && self.dli_fname) {
+        const char *slash = strrchr(self.dli_fname, '/');
+        char path[1024];
+        size_t dir = slash ? (size_t)(slash - self.dli_fname) + 1 : 0;
+        if (dir && dir + sizeof "libnb_vk.so" <= sizeof path) {
+            memcpy(path, self.dli_fname, dir);
+            memcpy(path + dir, "libnb_vk.so", sizeof "libnb_vk.so");
+            void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+            if (lib) return lib;
+        }
+    }
+    return dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+}
+
 static void ensure_vk(void) {
     if (__atomic_load_n(&g_vk_ready, __ATOMIC_ACQUIRE)) return;
     pthread_mutex_lock(&g_mu);
     if (!g_vk) {
-        g_vk = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+        g_vk = open_vk();
         if (g_vk) {
             real_gipa = (PFN_vkGetInstanceProcAddr)dlsym(g_vk, "vkGetInstanceProcAddr");
             real_gpifp2 = (PFN_vkGetPhysicalDeviceImageFormatProperties2)dlsym(

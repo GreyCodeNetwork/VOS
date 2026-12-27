@@ -110,9 +110,76 @@ class ModernEngine(
         }
         if (File(dir, "system.img").isFile) return@withContext
         val rom = Catalog.rom(vm.romId)
+        val src = rom.source
+        if (src is Catalog.Source.Waydroid) {
+            val (system, vendor) = roms.ensureWaydroid(src) { p, t -> onProgress(p * 0.7f, t) }
+            unpackWaydroid(rom, system, vendor, dir) { p, t -> onProgress(0.7f + p * 0.3f, t) }
+            return@withContext
+        }
         val vrom = roms.ensure(rom, vm.id, vm.importUri) { p, t -> onProgress(p * 0.7f, t) }
         unpackVrom(vrom, dir) { p, t -> onProgress(0.7f + p * 0.3f, t) }
         roms.delete(rom, vm.id) // imported copies are not kept twice
+    }
+
+    /** Waydroid's release: one zip with system.img, one with vendor.img. system.img is renamed last. */
+    private fun unpackWaydroid(rom: Catalog.Rom, system: File, vendor: File, dir: File, progress: (Float, String) -> Unit) {
+        dir.mkdirs()
+        ZipFile(vendor).use { v ->
+            ZipFile(system).use { s ->
+                val wanted = listOf("vendor.img" to v, "system.img" to s).map { (name, zip) ->
+                    Triple(name, zip, zip.getEntry(name) ?: throw IOException("The download has no $name"))
+                }
+                val need = wanted.sumOf { it.third.size }
+                checkSpace(dir, need)
+                File(dir, "manifest.json").writeText(
+                    """{"kind":"waydroid","name":"${rom.name}","androidVersion":"${GuestProps.release(rom.sdk)}","apiLevel":${rom.sdk}}""" + "\n",
+                )
+                var done = 0L
+                for ((name, zip, entry) in wanted) {
+                    // The store checked the whole zip's SHA-256 after the download; the zip has each file's CRC.
+                    extractImage(zip, entry, File(dir, name), null) { n ->
+                        done += n
+                        progress(done.toFloat() / need, "Unpacking $name · ${RomStore.mb(done)} / ${RomStore.mb(need)}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkSpace(dir: File, need: Long) {
+        val free = dir.usableSpace
+        if (free < need + 1_000_000_000L) {
+            throw IOException("Not enough free storage: needs ${RomStore.mb(need + 1_000_000_000L)}, ${RomStore.mb(free)} free")
+        }
+    }
+
+    /** Copies one zip entry to [out] through a .part file, checking its SHA-256 when [expected] is given. */
+    private fun extractImage(zip: ZipFile, entry: java.util.zip.ZipEntry, out: File, expected: String?, onBytes: (Long) -> Unit) {
+        val part = File(out.path + ".part")
+        val md = MessageDigest.getInstance("SHA-256")
+        zip.getInputStream(entry).use { input ->
+            part.outputStream().buffered(1 shl 18).use { os ->
+                val buf = ByteArray(1 shl 18)
+                var pending = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (expected != null) md.update(buf, 0, n)
+                    os.write(buf, 0, n)
+                    pending += n
+                    if (pending > 20_000_000) {
+                        onBytes(pending)
+                        pending = 0
+                    }
+                }
+                onBytes(pending)
+            }
+        }
+        if (expected != null && !md.digest().joinToString("") { "%02x".format(it) }.equals(expected, true)) {
+            part.delete()
+            throw IOException("${out.name} is damaged (checksum mismatch). Delete the machine and download again.")
+        }
+        if (!part.renameTo(out)) throw IOException("Could not save ${out.name}")
     }
 
     /** .vrom = zip with manifest.json (sha256 per image), system.img and optional vendor.img. */
@@ -127,40 +194,15 @@ class ModernEngine(
             }.getOrNull().orEmpty()
             val wanted = listOf("vendor.img", "system.img").mapNotNull { n -> zip.getEntry(n)?.let { n to it } }
             if (wanted.none { it.first == "system.img" }) throw IOException("This ROM file has no system.img")
-            val free = dir.usableSpace
             val need = wanted.sumOf { it.second.size }
-            if (free < need + 1_000_000_000L) {
-                throw IOException("Not enough free storage: needs ${RomStore.mb(need + 1_000_000_000L)}, ${RomStore.mb(free)} free")
-            }
+            checkSpace(dir, need)
             File(dir, "manifest.json").writeText(manifestText)
             var done = 0L
             for ((name, entry) in wanted) {
-                val part = File(dir, "$name.part")
-                val md = MessageDigest.getInstance("SHA-256")
-                zip.getInputStream(entry).use { input ->
-                    part.outputStream().buffered(1 shl 18).use { os ->
-                        val buf = ByteArray(1 shl 18)
-                        var last = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            md.update(buf, 0, n)
-                            os.write(buf, 0, n)
-                            done += n
-                            if (done - last > 20_000_000) {
-                                last = done
-                                progress(done.toFloat() / need, "Unpacking $name · ${RomStore.mb(done)} / ${RomStore.mb(need)}")
-                            }
-                        }
-                    }
+                extractImage(zip, entry, File(dir, name), sums[name]) { n ->
+                    done += n
+                    progress(done.toFloat() / need, "Unpacking $name · ${RomStore.mb(done)} / ${RomStore.mb(need)}")
                 }
-                val sha = md.digest().joinToString("") { "%02x".format(it) }
-                val expected = sums[name]
-                if (expected != null && !sha.equals(expected, true)) {
-                    part.delete()
-                    throw IOException("$name is damaged (checksum mismatch). Delete the machine and download again.")
-                }
-                part.renameTo(File(dir, name))
             }
         }
     }
@@ -568,6 +610,9 @@ class ModernEngine(
             runCatching { sh("service call ethernet 13 i32 0; cmd wifi set-wifi-enabled disabled; cmd phone data disable", 10_000) }
             return
         }
+        // VOS's simulated SIM is a driver for Android 13 (IRadio 1.1; Android 16 wants 1.4 or newer),
+        // so on other systems there is no mobile data to fall back to: they stay on Ethernet.
+        if (Catalog.rom(v.romId).sdk != 33) return
         val hw = v.hardware
         if (hw.ethernetEnabled) {
             if (explicitSwitch) {

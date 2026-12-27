@@ -151,7 +151,7 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             Tile(NbIcons.Terminal, "ADB", "port ${vm.adbPort(v.id)}", Modifier.weight(1f)) { vm.copyAdb(v.id) }
         }
         Section("System") {
-            CardRows(sysToggles) { t ->
+            CardRows(sysToggles.filter { it.key != "xposed" || Catalog.rom(v.romId).sdk == 33 }) { t ->
                 InfoRow(t.icon, t.label, t.sub, onClick = { vm.toggle(v.id, t.key) }) { NbToggle(t.on(v)) }
             }
         }

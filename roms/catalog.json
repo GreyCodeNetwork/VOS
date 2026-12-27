@@ -25,6 +25,132 @@
         "bytes": 745868272,
         "sha256": "c3472800dad8a91eb57bf001e89b362c3a1854042c9cbe10a40866bf497d1dfa"
       }
+    },
+    {
+      "id": "a17gapps",
+      "engine": "modern",
+      "name": "Android 17 + Google",
+      "sdk": 37,
+      "kind": "waydroid",
+      "experimental": true,
+      "system": {
+        "url": "https://github.com/webOS-ports/waydroid-images/releases/download/lineage-24.2-20261226-gapps-r2/lineage-24.2-20261226-r2-GAPPS-waydroid_arm64_only-system.zip",
+        "bytes": 1311485888,
+        "sha256": "e4317af98b3706830fd6a1bab253bb561046bfe3c473a001d30624b298ab856f"
+      },
+      "vendor": {
+        "url": "https://github.com/webOS-ports/waydroid-images/releases/download/lineage-24.2-20261226/lineage-24.2-20261226-waydroid_arm64_only-vendor.zip",
+        "bytes": 96216059,
+        "sha256": "6cc4eefa77edf787a444075f611e09e9bbb740285ef79840e65db94f27e72210"
+      }
+    },
+    {
+      "id": "a17lite",
+      "engine": "modern",
+      "name": "Android 17 Lite",
+      "sdk": 37,
+      "kind": "waydroid",
+      "experimental": true,
+      "system": {
+        "url": "https://github.com/webOS-ports/waydroid-images/releases/download/lineage-24.2-20261226/lineage-24.2-20261226-VANILLA-waydroid_arm64_only-system.zip",
+        "bytes": 979363914,
+        "sha256": "de6f74b8cab8413b741f878a3536f6c7a85d08d61894f8eaccb35b79668ae4c5"
+      },
+      "vendor": {
+        "url": "https://github.com/webOS-ports/waydroid-images/releases/download/lineage-24.2-20261226/lineage-24.2-20261226-waydroid_arm64_only-vendor.zip",
+        "bytes": 96216059,
+        "sha256": "6cc4eefa77edf787a444075f611e09e9bbb740285ef79840e65db94f27e72210"
+      }
+    },
+    {
+      "id": "a16gapps",
+      "engine": "modern",
+      "name": "Android 16 + Google",
+      "sdk": 36,
+      "kind": "waydroid",
+      "experimental": true,
+      "system": {
+        "url": "https://sourceforge.net/projects/waydroid-atv/files/images/system/waydroid_arm64/lineage-23.2-20260313-GAPPS-waydroid_arm64-system.zip/download",
+        "bytes": 1236307076,
+        "sha256": "d1a408e13f90b4d7c1ca952c542144ee89180c8e2e3ad0fad4a5dc6e2fd19b17"
+      },
+      "vendor": {
+        "url": "https://sourceforge.net/projects/waydroid-atv/files/images/vendor/waydroid_arm64/lineage-23.2-20260313-MAINLINE-waydroid_arm64-vendor.zip/download",
+        "bytes": 154046093,
+        "sha256": "8b942dffd8531ccdeccedd64b5dafa6e11074ac44b428b5afcf0aa02d9d11822"
+      }
+    },
+    {
+      "id": "a16lite",
+      "engine": "modern",
+      "name": "Android 16 Lite",
+      "sdk": 36,
+      "kind": "waydroid",
+      "experimental": true,
+      "system": {
+        "url": "https://sourceforge.net/projects/waydroid-atv/files/images/system/waydroid_arm64/lineage-23.2-20260313-VANILLA-waydroid_arm64-system.zip/download",
+        "bytes": 927771924,
+        "sha256": "7f6e0c1143f5360251992bf97521b0fdb7381f7cc2d1b326bd93f30ae7f3ddd5"
+      },
+      "vendor": {
+        "url": "https://sourceforge.net/projects/waydroid-atv/files/images/vendor/waydroid_arm64/lineage-23.2-20260313-MAINLINE-waydroid_arm64-vendor.zip/download",
+        "bytes": 154046093,
+        "sha256": "8b942dffd8531ccdeccedd64b5dafa6e11074ac44b428b5afcf0aa02d9d11822"
+      }
+    },
+    {
+      "id": "a13gapps64",
+      "engine": "modern",
+      "name": "Android 13 + Google, 64-bit",
+      "sdk": 33,
+      "kind": "waydroid",
+      "experimental": true,
+      "system": {
+        "url": "https://sourceforge.net/projects/waydroid/files/images/system/lineage/waydroid_arm64_only/lineage-20.0-20260927-GAPPS-waydroid_arm64_only-system.zip/download",
+        "bytes": 1176311793,
+        "sha256": "29bf7d8b0a795f2b6972acc6bebb3607afc357b8d91a5e95310335bda87a728d"
+      },
+      "vendor": {
+        "url": "https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_arm64_only/lineage-20.0-20260927-MAINLINE-waydroid_arm64_only-vendor.zip/download",
+        "bytes": 77357342,
+        "sha256": "bd502c53ada5019e0fad3beb6feb248ce45c9ea500870f4725e0d12624baef0a"
+      }
+    },
+    {
+      "id": "a13lite64",
+      "engine": "modern",
+      "name": "Android 13 Lite, 64-bit",
+      "sdk": 33,
+      "kind": "waydroid",
+      "experimental": true,
+      "system": {
+        "url": "https://sourceforge.net/projects/waydroid/files/images/system/lineage/waydroid_arm64_only/lineage-20.0-20260927-VANILLA-waydroid_arm64_only-system.zip/download",
+        "bytes": 733009660,
+        "sha256": "a7806741ea8ca5be917d0c66b031d97a60abb7a95031ca5b35c40620b6273ccd"
+      },
+      "vendor": {
+        "url": "https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_arm64_only/lineage-20.0-20260927-MAINLINE-waydroid_arm64_only-vendor.zip/download",
+        "bytes": 77357342,
+        "sha256": "bd502c53ada5019e0fad3beb6feb248ce45c9ea500870f4725e0d12624baef0a"
+      }
+    },
+    {
+      "id": "a10gapps",
+      "engine": "modern",
+      "name": "Android 10 + Google",
+      "sdk": 29,
+      "kind": "waydroid",
+      "experimental": true,
+      "system": {
+        "url": "https://sourceforge.net/projects/waydroid/files/images/system/lineage/waydroid_arm64/lineage-17.1-20220723-GAPPS-waydroid_arm64-system.zip/download",
+        "bytes": 908680142,
+        "sha256": "c8f01418cd6c7bfa3fd0f55a72a2da1225626e79b331f11dad2f0c86e63355f3"
+      },
+      "vendor": {
+        "url": "https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_arm64/lineage-17.1-20220723-MAINLINE-waydroid_arm64-vendor.zip/download",
+        "bytes": 79475718,
+        "sha256": "4a40747f9a9a5ecdc7d881cf546232a9a8ff68b90ecd489a90f6d6499175da21"
+      }
     }
   ]
 }

@@ -1,0 +1,206 @@
+diff --git a/kumquat/server/src/kumquat.rs b/kumquat/server/src/kumquat.rs
+index ca03272..464fab3 100644
+--- a/kumquat/server/src/kumquat.rs
++++ b/kumquat/server/src/kumquat.rs
+@@ -20,6 +20,7 @@ use mesa3d_util::WaitTimeout;
+ use rutabaga_gfx::ResourceCreate3D;
+ use rutabaga_gfx::Transfer3D;
+ 
++use crate::kumquat_gpu::format_refused;
+ use crate::kumquat_gpu::KumquatGpu;
+ use crate::kumquat_gpu::KumquatGpuConnection;
+ use crate::kumquat_gpu::KumquatGpuResult;
+@@ -87,6 +88,8 @@ impl Kumquat {
+         let mut reply = [0u8; 8];
+         let mut status: i32 = 0;
+         match word(&buf, 0) {
++            // nestbox: only textures; plain memory (target 0) has a format just for show
++            GRALLOC_ALLOC if word(&buf, 1) != 0 && format_refused(word(&buf, 2)) => status = -22,
+             GRALLOC_ALLOC => {
+                 let create = ResourceCreate3D {
+                     target: word(&buf, 1),
+@@ -266,6 +269,9 @@ impl Kumquat {
+ 
+                             if hung_up {
+                                 self.wait_ctx.delete(gpu_conn.as_borrowed_descriptor())?;
++                                if let Some(ref mut kumquat_gpu) = self.kumquat_gpu_opt {
++                                    gpu_conn.release(kumquat_gpu);
++                                }
+                                 o.remove_entry();
+                             }
+                         }
+diff --git a/kumquat/server/src/kumquat_gpu/mod.rs b/kumquat/server/src/kumquat_gpu/mod.rs
+index 731e7ca..cfc9b44 100644
+--- a/kumquat/server/src/kumquat_gpu/mod.rs
++++ b/kumquat/server/src/kumquat_gpu/mod.rs
+@@ -7,6 +7,8 @@ use std::collections::BTreeMap as Map;
+ use std::collections::BTreeSet as Set;
+ use std::os::raw::c_void;
+ use std::path::Path;
++use std::sync::atomic::AtomicBool;
++use std::sync::atomic::Ordering;
+ use std::sync::Arc;
+ use std::sync::Mutex;
+ 
+@@ -42,6 +44,33 @@ use thiserror::Error;
+ 
+ const SNAPSHOT_DIR: &str = "/tmp/";
+ 
++/// nestbox: whether the AHardwareBuffer now being exported is still
++/// gfxstream's (a buffer or color buffer resource). Exported device
++/// memory comes with a reference that the export callback must release.
++pub static EXPORT_BORROWED: AtomicBool = AtomicBool::new(false);
++
++/// nestbox: texture formats (virgl's numbers) the host's driver can't make a buffer of
++pub static REFUSED_FORMATS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
++
++/// Waits for the answer: the first buffers come seconds after the start
++pub fn format_refused(format: u32) -> bool {
++    let end = std::time::Instant::now() + std::time::Duration::from_secs(12);
++    while REFUSED_FORMATS.get().is_none() && std::time::Instant::now() < end {
++        std::thread::sleep(std::time::Duration::from_millis(5));
++    }
++    REFUSED_FORMATS.get().is_some_and(|r| r.contains(&format))
++}
++
++/// nestbox: the blob a gfxstreamResourceCreate3d command announces. Its id is
++/// what ties them: an app's threads may create other blobs in between.
++fn announced_blob(cmd: &[u8]) -> Option<u64> {
++    const GFXSTREAM_RESOURCE_CREATE_3D: u32 = 0xa003;
++    if !cmd.starts_with(&GFXSTREAM_RESOURCE_CREATE_3D.to_le_bytes()) {
++        return None;
++    }
++    Some(u64::from_le_bytes(cmd.get(48..56)?.try_into().ok()?))
++}
++
+ #[sorted]
+ #[non_exhaustive]
+ #[derive(Error, Debug)]
+@@ -68,6 +97,10 @@ pub type KumquatGpuResult<T> = std::result::Result<T, KumquatGpuError>;
+ 
+ pub struct KumquatGpuConnection {
+     stream: KumquatStream,
++    // nestbox: the contexts this client made and has not destroyed
++    contexts: Set<u32>,
++    // nestbox: announced blobs (context, blob id) that are resources (EXPORT_BORROWED)
++    create_3d: Set<(u32, u64)>,
+ }
+ 
+ pub struct KumquatGpuResource {
+@@ -142,12 +175,46 @@ impl KumquatGpu {
+         self.id_allocator += 1;
+         self.id_allocator
+     }
++
++    /// nestbox: detaches a context's resources, frees the ones no other
++    /// context has, then destroys it. In this order gfxstream ends the
++    /// context's rings on its cleanup thread, not on the caller's.
++    fn release_context(&mut self, ctx_id: u32) {
++        let ids: Vec<u32> = self
++            .resources
++            .iter()
++            .filter(|(_, r)| r.attached_contexts.contains(&ctx_id))
++            .map(|(id, _)| *id)
++            .collect();
++        for id in ids {
++            let _ = self.rutabaga.context_detach_resource(ctx_id, id);
++            let Some(resource) = self.resources.get_mut(&id) else {
++                continue;
++            };
++            resource.attached_contexts.remove(&ctx_id);
++            if resource.attached_contexts.is_empty() {
++                self.gralloc_free(id);
++            }
++        }
++        let _ = self.rutabaga.destroy_context(ctx_id);
++    }
+ }
+ 
+ impl KumquatGpuConnection {
+     pub fn new(connection: Tube) -> KumquatGpuConnection {
+         KumquatGpuConnection {
+             stream: KumquatStream::new(connection),
++            contexts: Default::default(),
++            create_3d: Default::default(),
++        }
++    }
++
++    /// nestbox: frees what a client that is gone left behind. An app that
++    /// is killed says no goodbye; without this its contexts, their render
++    /// threads and its buffers stayed until the server ended.
++    pub fn release(&mut self, kumquat_gpu: &mut KumquatGpu) {
++        for ctx_id in std::mem::take(&mut self.contexts) {
++            kumquat_gpu.release_context(ctx_id);
+         }
+     }
+ 
+@@ -208,6 +275,7 @@ impl KumquatGpuConnection {
+                         cmd.context_init,
+                         context_name.as_deref(),
+                     )?;
++                    self.contexts.insert(context_id);
+ 
+                     let resp = kumquat_gpu_protocol_ctrl_hdr {
+                         type_: KUMQUAT_GPU_PROTOCOL_RESP_CONTEXT_CREATE,
+@@ -217,6 +285,7 @@ impl KumquatGpuConnection {
+                     self.stream.write(KumquatGpuProtocolWrite::Cmd(resp))?;
+                 }
+                 KumquatGpuProtocol::CtxDestroy(ctx_id) => {
++                    self.contexts.remove(&ctx_id);
+                     kumquat_gpu.rutabaga.destroy_context(ctx_id)?;
+                 }
+                 KumquatGpuProtocol::CtxAttachResource(cmd) => {
+@@ -288,7 +357,7 @@ impl KumquatGpuConnection {
+                     kumquat_gpu.resources.insert(
+                         resource_id,
+                         KumquatGpuResource {
+-                            attached_contexts: Default::default(),
++                            attached_contexts: Set::from([cmd.ctx_id]),
+                             mapping: Some(mapping),
+                         },
+                     );
+@@ -361,6 +430,9 @@ impl KumquatGpuConnection {
+                     event.signal()?;
+                 }
+                 KumquatGpuProtocol::CmdSubmit3d(cmd, mut cmd_buf, fence_ids) => {
++                    if let Some(blob_id) = announced_blob(&cmd_buf) {
++                        self.create_3d.insert((cmd.ctx_id, blob_id));
++                    }
+                     kumquat_gpu.rutabaga.submit_command(
+                         cmd.ctx_id,
+                         &mut cmd_buf[..],
+@@ -433,6 +505,8 @@ impl KumquatGpuConnection {
+                         None,
+                     )?;
+ 
++                    let borrowed = self.create_3d.remove(&(cmd.ctx_id, cmd.blob_id));
++                    EXPORT_BORROWED.store(borrowed, Ordering::Relaxed);
+                     let handle = kumquat_gpu.rutabaga.export_blob(resource_id)?;
+                     let handle = MesaHandle::try_from(handle)?;
+ 
+@@ -536,6 +610,25 @@ impl AsBorrowedDescriptor for KumquatGpuConnection {
+ // guest-shared backing for CPU access, attached to no context: it lives
+ // until every guest copy of its lifetime socket is closed.
+ impl KumquatGpu {
++    /// nestbox: makes a small texture as the guest's gralloc would
++    pub fn gralloc_try(&mut self, format: u32) -> KumquatGpuResult<()> {
++        let create = ResourceCreate3D {
++            target: 2,           // PIPE_TEXTURE_2D
++            format,
++            bind: 1 << 1 | 1 << 3, // render target, sampler view
++            width: 4,
++            height: 4,
++            depth: 1,
++            array_size: 1,
++            last_level: 0,
++            nr_samples: 0,
++            flags: 0,
++        };
++        let (id, _) = self.gralloc_alloc(create, 4096)?;
++        self.gralloc_free(id);
++        Ok(())
++    }
++
+     pub fn gralloc_alloc(
+         &mut self,
+         create: ResourceCreate3D,

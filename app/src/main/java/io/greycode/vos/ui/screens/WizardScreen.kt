@@ -238,7 +238,7 @@ fun WizardScreen(vm: AppViewModel, nav: NavHostController) {
                     )
                 }
 
-                2 -> CardRows(wizToggles) { t ->
+                2 -> CardRows(wizToggles.filter { it.label != "LSPosed" || Catalog.rom(d.rom).sdk == 33 }) { t ->
                     InfoRow(null, t.label, t.sub, titleSize = Nb.T15, padV = 14.dp, onClick = { vm.editDraft(t.flip) }) {
                         NbToggle(t.on(d))
                     }
@@ -253,7 +253,7 @@ fun WizardScreen(vm: AppViewModel, nav: NavHostController) {
                         rHz <= 0 -> "${vm.host.maxRefreshHz} fps (Max)"
                         else -> "$rHz fps"
                     }
-                    val extras = listOfNotNull("Root".takeIf { d.root }, "LSPosed".takeIf { d.xposed }, "GMS".takeIf { d.gms }, "Share".takeIf { d.shared })
+                    val extras = listOfNotNull("Root".takeIf { d.root }, "LSPosed".takeIf { d.xposed && Catalog.rom(d.rom).sdk == 33 }, "GMS".takeIf { d.gms }, "Share".takeIf { d.shared })
                     CardRows(
                         listOf(
                             "Name" to d.name, "System" to rom.name, "Preset" to p.name,

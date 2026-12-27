@@ -14,6 +14,10 @@ use std::ffi::CStr;
 use std::os::raw::c_int;
 
 use kumquat_virtio::kumquat::KumquatBuilder;
+use kumquat_virtio::kumquat_gpu::{KumquatGpu, EXPORT_BORROWED, REFUSED_FORMATS};
+
+// Needs /dev/udmabuf, which apps may not open; FATAL when it fails
+const FEATURES: &str = "VulkanAllocateHostVisibleAsUdmabuf:disabled";
 
 #[repr(C)]
 struct NativeHandle {
@@ -52,16 +56,124 @@ fn get_native_handle() -> Option<GetNativeHandle> {
     (!sym.is_null()).then(|| unsafe { std::mem::transmute::<*mut libc::c_void, GetNativeHandle>(sym) })
 }
 
+/// nestbox: which of a buffer's files is its memory. The first one on Adreno; Mali phones put a
+/// read-only one with the allocator's own notes ("gralloc_extra") in front, which the guest can't
+/// map. So: the first that can be written and is big enough. None: the first, as always.
+fn memory_fd(fds: &[c_int], size: i64) -> usize {
+    fds.iter()
+        .position(|&fd| unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            flags >= 0
+                && flags & libc::O_ACCMODE == libc::O_RDWR
+                && libc::lseek(fd, 0, libc::SEEK_END) >= size
+                && !std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).is_ok_and(|i| i.contains("gralloc_extra"))
+        })
+        .unwrap_or(0)
+}
+
+/// Bytes of a buffer made for plain memory (AHARDWAREBUFFER_FORMAT_BLOB: its width); 1 if not known
+fn blob_size(ahb: i64) -> i64 {
+    type Describe = unsafe extern "C" fn(*const libc::c_void, *mut [u32; 10]);
+    static DESCRIBE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let f = *DESCRIBE.get_or_init(|| nativewindow(c"AHardwareBuffer_describe") as usize);
+    let mut desc = [0u32; 10]; // width, height, layers, format, usage (64 bits), stride, reserved
+    if f != 0 {
+        unsafe { std::mem::transmute::<usize, Describe>(f)(ahb as *const libc::c_void, &mut desc) };
+    }
+    if desc[3] == 0x21 { desc[0] as i64 } else { 1 }
+}
+
 /// Host-visible memory is an AHB; the guest maps its gralloc dmabuf.
 fn ahb_export(ahb: i64) -> Result<i32, ()> {
+    static TOLD: std::sync::Once = std::sync::Once::new();
     let get = get_native_handle().ok_or(())?;
     let nh = unsafe { get(ahb as *const libc::c_void) };
-    if nh.is_null() || unsafe { (*nh).num_fds } < 1 {
-        return Err(());
+    let dup = if nh.is_null() || unsafe { (*nh).num_fds } < 1 {
+        -1
+    } else {
+        let fds = unsafe { std::slice::from_raw_parts((*nh).data.as_ptr(), (*nh).num_fds as usize) };
+        let i = memory_fd(fds, blob_size(ahb));
+        TOLD.call_once(|| eprintln!("vine_kumquat: buffers have {} files, memory is file {}", fds.len(), i));
+        unsafe { libc::dup(fds[i]) }
+    };
+    // nestbox: device memory's AHB comes with a reference, now ours. Kept,
+    // it held every block of memory an app ever mapped.
+    if !EXPORT_BORROWED.load(std::sync::atomic::Ordering::Relaxed) {
+        let release = nativewindow(c"AHardwareBuffer_release");
+        if !release.is_null() {
+            unsafe { std::mem::transmute::<*mut libc::c_void, Release>(release)(ahb as *mut libc::c_void) };
+        }
     }
-    let fd = unsafe { *(*nh).data.as_ptr() };
-    let dup = unsafe { libc::dup(fd) };
     if dup < 0 { Err(()) } else { Ok(dup) }
+}
+
+/// nestbox: the buffer formats of the guest's gralloc (gralloc_gpu.c), as virgl numbers. The first
+/// one, RGBA, no phone can do without.
+const FORMATS: [u32; 6] = [67, 134, 7, 8, 94, 64];
+
+/// Some drivers can't share an image of every format (R8 on Mali-G615), and gfxstream ends the whole
+/// server over it. So the server asks for one of each in a second process, `--formats`, which may
+/// die: what it didn't get is refused, and Android draws with another format.
+fn try_formats(from: usize) {
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+    for sig in CRASHES {
+        unsafe { libc::signal(sig, libc::SIG_DFL) };
+    }
+    let Ok(mut gpu) = KumquatGpu::new("gfxstream-vulkan".into(), FEATURES.into()) else { return };
+    for format in &FORMATS[from..] {
+        if gpu.gralloc_try(*format).is_ok() {
+            println!("{format}");
+        } else {
+            println!("-{format}");
+        }
+    }
+}
+
+fn refused_formats() -> Vec<u32> {
+    let mut refused = Vec::new();
+    let mut from = 0;
+    while from < FORMATS.len() {
+        let Ok(exe) = std::env::current_exe() else { return Vec::new() };
+        let Ok(mut child) = std::process::Command::new(exe)
+            .args(["--formats", &from.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            return Vec::new();
+        };
+        // A driver that hangs is no reason to keep the guest waiting
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let done = loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break true,
+                Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(20)),
+                _ => break false,
+            }
+        };
+        if !done {
+            let _ = child.kill();
+            let _ = child.wait();
+            eprintln!("vine_kumquat: no answer about buffer formats");
+            return refused;
+        }
+        let mut out = String::new();
+        if let Some(mut o) = child.stdout.take() {
+            let _ = std::io::Read::read_to_string(&mut o, &mut out);
+        }
+        let answers: Vec<&str> = out.split_whitespace().collect();
+        refused.extend(answers.iter().filter_map(|a| a.strip_prefix('-')?.parse::<u32>().ok()));
+        from += answers.len();
+        if from < FORMATS.len() {
+            refused.push(FORMATS[from]); // it died here
+            from += 1;
+        }
+        if refused.contains(&FORMATS[0]) {
+            return Vec::new(); // not about formats: the server itself will tell
+        }
+    }
+    refused
 }
 
 /// Answers one app connection on the AHB socket until it closes
@@ -180,14 +292,91 @@ fn pin_performance_cpus() {
     }
 }
 
+/// nestbox: a crash writes where it happened to the log. An app's child gets no tombstone.
+extern "C" fn on_crash(sig: c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    // A second fault, in here, ends the process with what is written so far
+    unsafe { libc::signal(sig, libc::SIG_DFL) };
+    let m = unsafe { &(*(ctx as *const libc::ucontext_t)).uc_mcontext };
+    let mut name = [0u8; 17];
+    unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()) };
+    let name = CStr::from_bytes_until_nul(&name).unwrap_or(c"?").to_string_lossy();
+    eprintln!("vine_kumquat: crash, signal {} at {:#x}, thread {}", sig, unsafe { (*info).si_addr() } as usize, name);
+    let frame = |pc: usize| {
+        let mut d: libc::Dl_info = unsafe { std::mem::zeroed() };
+        if unsafe { libc::dladdr(pc as *const libc::c_void, &mut d) } == 0 || d.dli_fname.is_null() {
+            return eprintln!("  {:#x}", pc);
+        }
+        let file = unsafe { CStr::from_ptr(d.dli_fname) }.to_string_lossy();
+        let sym = if d.dli_sname.is_null() { "".into() } else { unsafe { CStr::from_ptr(d.dli_sname) }.to_string_lossy() };
+        eprintln!("  {}+{:#x} {}", file.rsplit('/').next().unwrap_or(""), pc - d.dli_fbase as usize, sym);
+    };
+    const ADDR: usize = (1 << 48) - 1; // without a pointer signature
+    frame(m.pc as usize);
+    frame(m.regs[30] as usize & ADDR);
+    let (mut fp, top) = (m.regs[29] as usize, m.sp as usize + (1 << 20));
+    let mut low = m.sp as usize;
+    for _ in 0..40 {
+        if fp < low || fp >= top || fp % 8 != 0 {
+            break;
+        }
+        let [next, lr] = unsafe { *(fp as *const [usize; 2]) };
+        frame(lr & ADDR);
+        low = fp + 16;
+        fp = next;
+    }
+    unsafe { libc::raise(sig) };
+}
+
+/// nestbox: gfxstream blocks every signal in its threads, and the kernel ends a process that faults with
+/// the fault's signal blocked, without a word. Exported (build_gpu_server.sh), so its library calls this one.
+#[no_mangle]
+pub unsafe extern "C" fn pthread_sigmask(how: c_int, set: *const libc::sigset_t, old: *mut libc::sigset_t) -> c_int {
+    type Real = unsafe extern "C" fn(c_int, *const libc::sigset_t, *mut libc::sigset_t) -> c_int;
+    static REAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let real = *REAL.get_or_init(|| libc::dlsym(libc::RTLD_NEXT, c"pthread_sigmask".as_ptr()) as usize);
+    let real = std::mem::transmute::<usize, Real>(real);
+    if set.is_null() || how == libc::SIG_UNBLOCK {
+        return real(how, set, old);
+    }
+    let mut kept = *set;
+    for sig in CRASHES {
+        libc::sigdelset(&mut kept, sig);
+    }
+    real(how, &kept, old)
+}
+
+const CRASHES: [c_int; 5] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT, libc::SIGILL, libc::SIGTRAP];
+
+fn catch_crashes() {
+    let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
+    sa.sa_sigaction = on_crash as *const () as usize;
+    sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+    for sig in CRASHES {
+        unsafe { libc::sigaction(sig, &sa, std::ptr::null_mut()) };
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() == 3 && args[1] == "--formats" {
+        try_formats(args[2].parse().unwrap_or(0).min(FORMATS.len()));
+        // Not through exit handlers: the renderer's threads still run
+        unsafe { libc::_exit(0) };
+    }
+    std::thread::spawn(|| {
+        let refused = refused_formats();
+        if !refused.is_empty() {
+            eprintln!("vine_kumquat: this GPU can't share buffer formats {:?}, the guest uses others", refused);
+        }
+        let _ = REFUSED_FORMATS.set(refused);
+    });
+    catch_crashes();
     let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(log::LevelFilter::Warn));
     // Match guest RenderThread (-10) / RenderEngine (-8) priority so CFS does not starve the GPU server.
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, -10);
     }
     pin_performance_cpus();
-    let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 && args.len() != 4 {
         eprintln!("usage: vine_kumquat GPU_SOCKET GRALLOC_SOCKET [AHB_SOCKET]");
         std::process::exit(2);
@@ -197,8 +386,7 @@ fn main() {
     let _ = std::fs::remove_file(&socket);
     let mut kumquat = match KumquatBuilder::new()
         .set_capset_names("gfxstream-vulkan".into())
-        // Needs /dev/udmabuf, which apps may not open; FATAL when it fails
-        .set_renderer_features("VulkanAllocateHostVisibleAsUdmabuf:disabled".into())
+        .set_renderer_features(FEATURES.into())
         .set_gpu_socket(Some(socket.clone()))
         .set_gralloc_socket(Some(args[2].clone()))
         .build()

@@ -40,11 +40,12 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
 
 - **No root needed** — machines run as isolated app processes (`:vm1`…`:vm4`) on the phone's own kernel via `tawcroot` seccomp syscall trapping
 - **Android 13 with Google Play** — LineageOS 20 (`arm64_only`) with Play Services, Play Store, and custom `.vrom` support
+- **More systems, marked TEST** — Android 10, 16 and 17 (LineageOS 17.1, 23.2, 24.2; with Google or without) and newer 64-bit builds of Android 13. They start on a Linux test bench with VOS's engine but have not been tried on a phone. The simulated SIM works on Android 13 only, LSPosed too; Android 10 has software rendering and no camera
 - **Hardware-accelerated GPU (`gfxstream` + Vulkan)** — runs guest GLES/Vulkan on the phone's Vulkan driver, with VOS's `libvine_vk_shim.so` AHB-import & `vkQueueSubmit2` compatibility wrapper for Adreno drivers (including Adreno 740 on ColorOS 17 and Adreno 630), cross-process ASG futex wakeups, and performance-core CPU pinning
 - **Full-screen machines + Floating Hover Sidebar** — VMOS-style full-screen view (three-finger tap to minimize) plus an optional sleek edge sidebar (`HoverService`) for live system stats, quick ADB APK installs, and shared-folder transfers while a guest runs
 - **Host hardware bridge & 6 custom guest HAL daemons** (`vos-hw-<vmId>`):
   - **SIM & RIL (`vos-rild`)** — simulated SIM profiles (carrier, MCC/MNC, phone number, ICCID/IMSI/IMEI, 5G/LTE/3G) or host SIM metadata sharing
-  - **Camera (`vos-camera`)** — host back/front `Camera2` passthrough, local video/`MediaCodec` streaming, or SMPTE test pattern
+  - **Camera (`vos-camera`)** — host back/front `Camera2` passthrough with the phone's own picture sizes, flash and zoom, local video/`MediaCodec` streaming, or SMPTE test pattern
   - **Wi-Fi & Networking (`vos-supplicant` + `tawcroot` `netemu`)** — host Wi-Fi scan/connection mirroring, simulated APs, virtual Ethernet (`eth0`), or mobile-data fallback
   - **GNSS / GPS (`vos-gnss`)** — host GPS passthrough or OpenStreetMap + Nominatim map-picker location spoofing with synthesized NMEA
   - **Sensors (`vos-sensors`)** — host accelerometer/gyroscope/magnetometer passthrough or simulated IMU
@@ -88,7 +89,7 @@ VOS runs full virtual Android machines inside a normal app, in the style of VMOS
 |---|---|
 | Container runtime | [Wayondroid](https://github.com/yoro1836/wayondroid) (`tawcroot` seccomp runtime + `binderd` userspace binder + `vine_wl` + `vine_pulse`) |
 | GPU stack | `gfxstream` + `Mesa` (`vulkan.gfxstream.so`) + `rutabaga_gfx` (`vine_kumquat`) + VOS `libvine_vk_shim.so` |
-| Guest OS | LineageOS 20 · Android 13 (`arm64_only`, with Google apps) or custom repacked `.vrom` |
+| Guest OS | LineageOS 20 · Android 13 (`arm64_only`, with Google apps) or custom repacked `.vrom`; for testing, Android 10, 16 and 17 |
 | Guest HAL layer | 6 NDK daemons (`vos-hwd`, `vos-rild`, `vos-gnss`, `vos-sensors`, `vos-camera`, `vos-supplicant`), `vos-clip.jar`, `VosFrameworkOverlay.apk` |
 | Download size | ~1.2 GB with Google apps · ~750 MB without |
 | Storage per machine | ~6 GB while installing; the unpacked system images (~2 GB) are deleted after the first complete start |
@@ -169,7 +170,7 @@ VOS is a multi-layer system combining a **Jetpack Compose Android host app**, a 
 │  └─ VmService (:vm1…) : Isolated foreground service process per VM          │
 │       ├─ ModernEngine : Lifecycle, .vrom unpack, snapshots, vos.* overlay   │
 │       ├─ HwBridgeServer (abstract AF_UNIX socket \0vos-hw-<vmId>)           │
-│       │    └─ SimBridge · CameraBridge · WifiBridge · GnssBridge · Sensors  │
+│       │    └─ SimBridge · GuestCamera · WifiBridge · GnssBridge · Sensors  │
 │       └─ libvine_runtime.so (JNI display SurfaceView + input bridge)        │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ Native Host Engine & GPU Stack (app/src/main/jniLibs/arm64-v8a/)            │
@@ -209,18 +210,19 @@ VOS is a multi-layer system combining a **Jetpack Compose Android host app**, a 
 - Applies `scripts/patch_helper.py` to `third_party/wayondroid/app/src/main/cpp/rootless/`:
   - **`rootless_prep.cpp`**: runs `nb_apply_overlay()` on every boot to process `vos.remove` (strip bloat / disable `su` / clean legacy paths), inject `vos.prop` into `/system/product/etc/build.prop`, copy `vos.files/` with exact permissions (including `04755` for `su`), and generate `vos-shared.rc` to bind `/sdcard/VOS` into `/sdcard/Host`.
   - **`rootless_instance.cpp`**: mounts `vos.shared` into `/vos_host` and sets `ANDROID_EMU_VK_LOADER_PATH` to `libvine_vk_shim.so` when launching `libvine_kumquat.so`.
-- Builds CMake targets `vine_helper`, `vine_gralloc`, `vine_pulse`, `vine_runtime`, and `vine_wl` (`RelWithDebInfo`, `c++_static`, Android API 26) with VOS's low-latency display upgrades:
+- Builds CMake targets `vine_helper`, `vine_gralloc`, `vine_pulse`, `vine_runtime`, `vine_wl`, `vine_hal_service`, `vine_vold_shim`, and the shims for other Android versions: `vine_apexd_shim` and `vine_hwc_shim` (16, 17), `vine_vold_q_shim` (10) (`RelWithDebInfo`, `c++_static`, Android API 26) with VOS's low-latency display upgrades:
   - **Shared-futex framebuffer sync**: `VineFbWriter` (`vinefb_writer.h`) wakes `VineFbReader::wait_for_frame()` (`vinefb_reader.cpp`) via `SYS_futex` instead of fixed polling loops.
   - **Inotify buffer release & CPU pinning**: `vine_wl` uses an `inotify` fd (`VineFbSink`) to release GPU buffers as soon as the host advances and pins itself + `vine_kumquat` to big/performance CPU cores at priority `-10`.
-- Compiles two VOS-authored C binaries/libraries:
+- Compiles three C binaries/libraries:
   - **`libnbsu.so` (`scripts/nbsu.c`)**: guest-side `su` / `nb-runas` binary.
   - **`libvine_vk_shim.so` (`scripts/vk_ahb_shim.c`)**: intercepts `libvulkan.so` for `libvine_kumquat.so`. On Adreno drivers (such as Adreno 740 on ColorOS 17 and Adreno 630) where `vkAllocateMemory` with `VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID` fails or crashes for formats like `VK_FORMAT_R8_UNORM` / `BGRA_8888`, it allocates via `AHardwareBuffer_allocate()` and imports via `VkImportAndroidHardwareBufferInfoANDROID` (or strips export flags for non-AHB formats), and translates `vkQueueSubmit2` / `KHR` calls to `vkQueueSubmit` when absent.
+  - **`libnb_vk.so` (`scripts/nb_vk.c`, from NestBox)**: loaded by the shim in place of `libvulkan.so`; supplies the Vulkan 1.2/1.3 functions that Vulkan 1.1 drivers (many MediaTek phones, older Snapdragons) lack.
 
 #### 3. Vulkan GPU Stack (`gfxstream` + `Mesa` + `rutabaga_gfx`) — `third_party/wayondroid/scripts/gpu/build-gpu.sh`
 - Prebuilt `.so` libraries are checked into `app/src/main/jniLibs/arm64-v8a/` so normal app builds work out of the box, and can be rebuilt from `third_party/wayondroid/deps/` (pinned commits in `deps/deps.list`):
-  - **`libgfxstream_backend.so`**: Google `gfxstream` compiled via Meson + NDK Clang (API 28) with patches `01`–`05` (including VOS's `04-asg-futex-and-ring-tuning.patch` & `05-asg-futex-fastpath.patch` for 2 MB ASG write buffers and cross-process shared futex wakeups).
-  - **`libvine_vk_gfxstream.so`**: Mesa `vulkan.gfxstream.so` ICD + Cargo static `virtgpu_kumquat_ffi` compiled for `aarch64-linux-android33` with patches `01`–`08` (including `06-asg-futex-backoff.patch`, `07-reduce-sync-vk-rpc.patch` to cache `vkGet*MemoryRequirements2` and poll sync fds non-blockingly, and `08-disable-noop-mesa-trace-scope.patch`).
-  - **`libvine_kumquat.so`**: Rust `rutabaga_gfx` Kumquat server built with Cargo (`--cfg gfxstream_unstable`, `-Wl,-z,max-page-size=16384`, patches `01`–`07`), pinned to performance cores at nice `-10`.
+  - **`libgfxstream_backend.so`**: Google `gfxstream` compiled via Meson + NDK Clang (API 28) with patches `01`–`06` (including VOS's `04-asg-futex-and-ring-tuning.patch` & `05-asg-futex-fastpath.patch` for 2 MB ASG write buffers and cross-process shared futex wakeups).
+  - **`libvine_vk_gfxstream.so`**: Mesa `vulkan.gfxstream.so` ICD + Cargo static `virtgpu_kumquat_ffi` compiled for `aarch64-linux-android33` with patches `01`–`09` (including `06-asg-futex-backoff.patch`, `07-reduce-sync-vk-rpc.patch` to cache `vkGet*MemoryRequirements2` and poll sync fds non-blockingly, and `08-disable-noop-mesa-trace-scope.patch`).
+  - **`libvine_kumquat.so`**: Rust `rutabaga_gfx` Kumquat server built with Cargo (`--cfg gfxstream_unstable`, `-Wl,-z,max-page-size=16384`, patches `01`–`08`), pinned to performance cores at nice `-10`.
 
 #### 4. Guest Hardware HAL Daemons, Clipboard & RRO — `custom-rom/build_hals.sh`
 - Compiles **6 standalone `aarch64-linux-android33` C++17 NDK daemons** (with `16 KB` page-size alignment `-Wl,-z,max-page-size=16384`) speaking the 20-byte `NBHW` binary protocol (`custom-rom/protocol/vos_hw_proto.h`) over abstract Unix socket `\0vos-hw-<vmId>`:
@@ -228,7 +230,7 @@ VOS is a multi-layer system combining a **Jetpack Compose Android host app**, a 
   - `vos-rild` (`ril/vos_rild_legacy.cpp`) — telephony / SIM RIL bridge
   - `vos-gnss` (`gnss/vos_gnss_ndk.cpp`) — `IGnss` binder NDK HAL (non-mock fixes + NMEA)
   - `vos-sensors` (`sensors/vos_sensors_ndk.cpp`) — `ISensors` binder NDK HAL
-  - `vos-camera` (`camera/vos_camera_ndk.cpp`) — `ICameraProvider` binder NDK HAL
+  - `vos-camera` (`camera/vos_camera.cpp`, NestBox's driver; built by `build_camera.sh` into `/system/bin`) — `ICameraProvider` binder NDK HAL
   - `vos-supplicant` (`wifi/vos_supplicant_ndk.cpp`) — Wi-Fi / supplicant bridge
 - Compiles **`vos-clip.jar`** (`custom-rom/hals/clip/VosClip.java`) with `javac --release 11` + `d8 --min-api 33` for guest clipboard synchronization.
 - Builds **`VosBridge.apk`** (`custom-rom/hals/bridge/`) with `javac --release 11` + `d8 --min-api 29` + `aapt2` + `zipalign` + `apksigner` for guest notification forwarding (`NB_OP_SYS_NOTIF`) and guest app list/icon/launch RPCs (`NB_OP_SYS_APPS`).
@@ -343,11 +345,12 @@ VOS would not exist without the open-source projects and authors it builds upon.
 
 | Author / Project | Role in VOS | License | Link |
 |---|---|---|---|
-| **rifatrajbd** — **NestBox** | The Android app VOS began as (forked at 0.8.0), and later engine fixes: MediaTek start-up, binder waits and file handling, buffer layouts, non-blocking guest commands | GPL-3.0 | [github.com/rifatrajbd/NestBox](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS) |
+| **rifatrajbd** — **NestBox** | The Android app VOS began as (forked at 0.8.0), and later engine fixes: MediaTek start-up, binder waits and file handling, buffer layouts, non-blocking guest commands, the camera driver, Android 10, 16 and 17 support, graphics fixes, the list of systems | GPL-3.0 | [github.com/rifatrajbd/NestBox](https://github.com/rifatrajbd/NestBox-An-Android-Emulator-Support-Lineage-OS) |
 | **yoro1836** — **Wayondroid** | Rootless Android-on-Android engine (`libvine_helper`, `vine_wl`, `vine_pulse`, `vine_runtime`, `vine_gralloc`, `vine_lmkd`, `vine_mediascan`, `vine_vold_shim`, `.vrom` format, GPU build scripts) | GPL-3.0 | [github.com/yoro1836/wayondroid](https://github.com/yoro1836/wayondroid) |
 | **Sophie Winter (`yoro1836`)** — **TAWC / tawcroot** | Freestanding seccomp systrap rootless chroot runtime (`libtawcroot.so`), `netemu`, and userspace `binderd` | MIT | [github.com/yoro1836/tawc](https://github.com/yoro1836/tawc) |
 | **Waydroid Contributors** | Container-ready Android patches, `hwcomposer`, and `lineage-20.0` device/vendor/hardware trees | GPL-3.0 | [github.com/waydroid/waydroid](https://github.com/waydroid/waydroid) · [waydro.id](https://waydro.id) |
 | **LineageOS Team** | LineageOS 20 (Android 13) guest system base | Apache-2.0 / GPL | [lineageos.org](https://lineageos.org) · [github.com/LineageOS](https://github.com/LineageOS) |
+| **WayDroid-ATV**, **webOS-ports** and **Waydroid** | The Android 16, 17, and 10 and 13 system images that VOS downloads from them | Apache-2.0 / GPL | [WayDroid-ATV](https://github.com/WayDroid-ATV/waydroid-builds) · [webOS-ports](https://github.com/webOS-ports/waydroid-images) · [waydro.id](https://waydro.id) |
 | **Google gfxstream Authors** | Host Vulkan command decoder (`libgfxstream_backend.so`) & ASG ring transport | Apache-2.0 | [github.com/google/gfxstream](https://github.com/google/gfxstream) |
 | **Mesa 3D & gfxstream-vk Authors** | Guest `vulkan.gfxstream.so` ICD driver & `virtgpu_kumquat_ffi` | MIT | [gitlab.freedesktop.org/mesa/mesa](https://gitlab.freedesktop.org/mesa/mesa) |
 | **crosvm / magma-gpu Authors (`rutabaga_gfx`)** | Kumquat virtgpu/gralloc server (`libvine_kumquat.so`) | BSD-3-Clause / Apache-2.0 | [github.com/magma-gpu/rutabaga_gfx](https://github.com/magma-gpu/rutabaga_gfx) |

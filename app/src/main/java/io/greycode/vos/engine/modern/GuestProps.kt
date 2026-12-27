@@ -55,7 +55,7 @@ object GuestProps {
         listOf("device_config", "put", "activity_manager", "max_cached_processes", "32"),
     ) + COMMON_RUNTIME_COMMANDS
 
-    fun release(sdk: Int) = when (sdk) { 29 -> "10"; 30 -> "11"; 31, 32 -> "12"; else -> "13" }
+    fun release(sdk: Int) = when (sdk) { 29 -> "10"; 30 -> "11"; 31, 32 -> "12"; 34 -> "14"; 35 -> "15"; 36 -> "16"; 37 -> "17"; else -> "13" }
 
     /**
      * The machine's overlay, applied before every boot (the first one included) by VOS's build

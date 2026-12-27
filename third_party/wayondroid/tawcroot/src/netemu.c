@@ -644,7 +644,7 @@ static void rt_dump_addrs(struct ne_state *s, const struct nlmsghdr *h, struct n
 	out_done(o, h);
 }
 
-static void rt_request(struct ne_state *s, const struct nlmsghdr *h, struct ne_out *o)
+__attribute__((noinline)) static void rt_request(struct ne_state *s, const struct nlmsghdr *h, struct ne_out *o)
 {
 	uint16_t t = h->nlmsg_type;
 	if (t < RTM_BASE) return;  /* NOOP, ERROR, DONE, OVERRUN */
@@ -686,7 +686,7 @@ static void rt_request(struct ne_state *s, const struct nlmsghdr *h, struct ne_o
 /* IPsec. Nothing is ever installed, so clearing it succeeds: Android 16's
  * netd quits otherwise. Adding or reading an association is refused, or a
  * VPN app would believe its traffic is encrypted. */
-static void xfrm_request(const struct nlmsghdr *h, struct ne_out *o)
+__attribute__((noinline)) static void xfrm_request(const struct nlmsghdr *h, struct ne_out *o)
 {
 	if (h->nlmsg_type < XFRM_MSG_BASE) return;
 	int clear = h->nlmsg_type == XFRM_MSG_FLUSHSA || h->nlmsg_type == XFRM_MSG_FLUSHPOLICY;

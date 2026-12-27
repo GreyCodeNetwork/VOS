@@ -1,0 +1,47 @@
+diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
+index f3ad72ac601..7c3b6bf044a 100644
+--- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
++++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
+@@ -4852,14 +4852,14 @@ VkResult ResourceTracker::on_vkResetFences(void* context, VkResult, VkDevice dev
+         auto& info = it->second;
+         if (!info.external) continue;
+ 
+-#if GFXSTREAM_ENABLE_GUEST_GOLDFISH
+         if (info.syncFd && *info.syncFd >= 0) {
+             MESA_TRACE_SCOPE("%s: resetting fence. make fd -1\n", __func__);
++#if GFXSTREAM_ENABLE_GUEST_GOLDFISH
+             goldfish_sync_signal(*info.syncFd);
++#endif
+             mSyncHelper->close(*info.syncFd);
+         }
+         info.syncFd.reset();
+-#endif
+     }
+ 
+     return res;
+@@ -4896,13 +4896,13 @@ VkResult ResourceTracker::on_vkImportFenceFdKHR(void* context, VkResult, VkDevic
+ 
+     auto& info = it->second;
+ 
+-#if GFXSTREAM_ENABLE_GUEST_GOLDFISH
+     if (info.syncFd && *info.syncFd >= 0) {
+         MESA_TRACE_SCOPE("%s: previous sync fd exists, close it\n", __func__);
++#if GFXSTREAM_ENABLE_GUEST_GOLDFISH
+         goldfish_sync_signal(*info.syncFd);
++#endif
+         mSyncHelper->close(*info.syncFd);
+     }
+-#endif
+ 
+     if (pImportFenceFdInfo->fd < 0) {
+         MESA_TRACE_SCOPE("%s: import -1, set to -1 and exit\n", __func__);
+@@ -5075,7 +5075,8 @@ VkResult ResourceTracker::on_vkWaitForFences(void* context, VkResult, VkDevice d
+ 
+         std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+         // syncHelper works in milliseconds
+-        mSyncHelper->wait(fd, DIV_ROUND_UP(timeout, 1000));
++        const uint64_t milliseconds = timeout / 1000000 + 1;
++        mSyncHelper->wait(fd, milliseconds > INT_MAX ? INT_MAX : (int)milliseconds);
+         std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
+ 
+         uint64_t timeTaken =

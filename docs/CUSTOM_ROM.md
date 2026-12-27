@@ -8,7 +8,7 @@ This guide documents VOS's **Hybrid Overlay + Full Custom ROM** architecture for
 VOS Host App (:vmN process, Android SDK)
  └─ HwBridgeServer (abstract AF_UNIX socket: \0vos-hw-<vmId>)
      ├─ SimBridge      (Simulated SIM + Host TelephonyManager/SubscriptionManager sharing)
-     ├─ CameraBridge   (Host Camera2 YUV_420_888 + MediaCodec video/stream + SMPTE pattern)
+     ├─ GuestCamera    (Host Camera2 YUV_420_888 + MediaCodec video/stream + SMPTE pattern)
      ├─ WifiBridge     (Host WifiManager/ConnectivityManager mirror + simulated APs)
      ├─ GnssBridge     (Host LocationManager GPS + OSM map-picker spoof with NMEA)
      └─ SensorBridge   (Host SensorManager IMU + simulated resting/motion sensors)
@@ -20,7 +20,7 @@ Guest Container (tawcroot + binderd + gfxstream + libvine_vk_shim.so)
      ├─ vos-hwd          (System properties, shared state, agent channel)
      ├─ vos-rild         (Legacy/HIDL/AIDL RIL bridge -> SIM/operator/signal state)
      ├─ vos-gnss         (IGnss binder NDK service -> non-mock GPS + $GPGGA NMEA)
-     ├─ vos-camera       (ICameraProvider binder NDK service -> Camera2)
+     ├─ vos-camera       (ICameraProvider binder NDK service, in /system/bin -> Camera2)
      ├─ vos-supplicant   (Wi-Fi / supplicant binder NDK service + netemu wlan0)
      ├─ vos-sensors      (ISensors binder NDK service -> host/simulated IMU)
      ├─ vos-clip.jar     (Guest clipboard sync daemon)
@@ -36,9 +36,10 @@ Guest Container (tawcroot + binderd + gfxstream + libvine_vk_shim.so)
 - **Guest side**: `vos-hwd` and `vos-rild` keep `gsm.*` properties and RIL state updated live alongside `VosFrameworkOverlay.apk` (`config_num_physical_slots=1`, `config_voice_capable=true`, `config_sms_capable=true`) and `android.hardware.telephony.gsm.xml`.
 - *Android security note*: Unrooted host apps cannot open raw cellular voice channels or forward arbitrary UICC APDUs without carrier privileges/OMAPI or root/Shizuku, so host SIM sharing mirrors subscription/operator/network state while simulated mode provides a synthetic SIM identity.
 
-### 2. Camera (`NB_CH_CAMERA`)
-- **Host Camera (`host_both`, `host_back`, `host_front`)**: `CameraBridge` opens `CameraManager` (`Camera2`), captures `ImageFormat.YUV_420_888` frames via `ImageReader`, and converts them to tight `NV21` for `vos-camera`.
-- **Custom Streaming (`stream`)**: `CameraBridge` decodes local video files or `content://` URIs via `MediaExtractor` + `MediaCodec` (falling back to animated SMPTE color bars if no stream URI is set).
+### 2. Camera (`/data/local/vos-cam`)
+- **Host Camera (`host_both`, `host_back`, `host_front`)**: `GuestCamera` lists the phone's cameras in `/system/etc/vos-cameras` before the start, listens on the guest's `/data/local/vos-cam` socket and opens `Camera2` when a guest app opens a camera: preview frames in the sizes the phone supports, photos as the phone's own JPEGs, flash and zoom.
+- **Custom Streaming (`stream`)**: `VirtualCamera` decodes local video files or `content://` URIs via `MediaExtractor` + `MediaCodec` (falling back to animated SMPTE color bars if no stream URI is set).
+- **Guest side**: `vos-camera` (`custom-rom/hals/camera/vos_camera.cpp`, NestBox's driver) is in `/system/bin`, because from Android 14 on programs in `/vendor` cannot use `libcamera_metadata.so`. Android 10 has no camera.
 - **Full ROM note**: `a13gapps` (`64_32` Waydroid image) strips 32-bit `mediaserver`/camera binaries on 64-bit-only hosts (`rootless_prep.cpp`). Building `lineage_vos_arm64-userdebug` (`core_64_bit_only.mk`) keeps `cameraserver` and `mediaserver` native 64-bit binaries.
 
 ### 3. Wi-Fi & Networking (`NB_CH_WIFI`)
