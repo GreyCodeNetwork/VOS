@@ -34,6 +34,13 @@ CXX_FLAGS=(-std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -I"$HERE/pr
 "$BIN/llvm-strip" "$OUT/vos-rild"
 
 "$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
+    -o "$OUT/vos-rild-aidl" \
+    "$HERE/hals/ril/vos_rild_aidl.cpp" \
+    "$HERE/hals/common/nb_hw_client.cpp" \
+    -lbinder_ndk -ldl -llog -pthread
+"$BIN/llvm-strip" "$OUT/vos-rild-aidl"
+
+"$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
     -o "$OUT/vos-gnss" \
     "$HERE/hals/gnss/vos_gnss_ndk.cpp" \
     "$HERE/hals/common/nb_hw_client.cpp" \
@@ -121,6 +128,7 @@ mkdir -p "$STAGE/vendor/bin" "$STAGE/vendor/etc/init" "$STAGE/vendor/etc/vintf/m
          "$STAGE/system/app/VosBridge" "$STAGE/system/etc/init" "$STAGE/system/bin"
 cp "$OUT/vos-hwd" "$STAGE/vendor/bin/vos-hwd"
 cp "$OUT/vos-rild" "$STAGE/vendor/bin/vos-rild"
+cp "$OUT/vos-rild-aidl" "$STAGE/vendor/bin/vos-rild-aidl"
 cp "$OUT/vos-gnss" "$STAGE/vendor/bin/vos-gnss"
 cp "$OUT/vos-sensors" "$STAGE/vendor/bin/vos-sensors"
 cp "$OUT/vos-camera" "$STAGE/system/bin/vos-camera"
@@ -134,12 +142,13 @@ cp "$HERE/overlay/system/etc/media_profiles.xml" "$STAGE/system/etc/media_profil
 cp "$HERE/overlay/vendor/etc/init/init.vos-hals.rc" "$STAGE/vendor/etc/init/init.vos-hals.rc"
 cp "$HERE/overlay/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc" "$STAGE/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc"
 cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-ril.xml" "$STAGE/vendor/etc/vintf/manifest/vos-ril.xml"
+cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-ril-aidl.xml" "$STAGE/vendor/etc/vintf/manifest/vos-ril-aidl.xml"
 cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-gnss.xml" "$STAGE/vendor/etc/vintf/manifest/vos-gnss.xml"
 cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-sensors.xml" "$STAGE/vendor/etc/vintf/manifest/vos-sensors.xml"
 cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-camera.xml" "$STAGE/vendor/etc/vintf/manifest/vos-camera.xml"
 cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-wifi.xml" "$STAGE/vendor/etc/vintf/manifest/vos-wifi.xml"
 cp "$HERE/overlay/vendor/etc/permissions/android.hardware.telephony.gsm.xml" "$STAGE/vendor/etc/permissions/android.hardware.telephony.gsm.xml"
-chmod 755 "$STAGE/vendor/bin/vos-hwd" "$STAGE/vendor/bin/vos-rild" \
+chmod 755 "$STAGE/vendor/bin/vos-hwd" "$STAGE/vendor/bin/vos-rild" "$STAGE/vendor/bin/vos-rild-aidl" \
           "$STAGE/vendor/bin/vos-gnss" "$STAGE/vendor/bin/vos-sensors" \
           "$STAGE/system/bin/vos-camera" "$STAGE/vendor/bin/vos-supplicant"
 chmod 644 "$STAGE/system/product/overlay/VosFrameworkOverlay.apk" \
@@ -151,6 +160,7 @@ chmod 644 "$STAGE/system/product/overlay/VosFrameworkOverlay.apk" \
           "$STAGE/vendor/etc/init/init.vos-hals.rc" \
           "$STAGE/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc" \
           "$STAGE/vendor/etc/vintf/manifest/vos-ril.xml" \
+          "$STAGE/vendor/etc/vintf/manifest/vos-ril-aidl.xml" \
           "$STAGE/vendor/etc/vintf/manifest/vos-gnss.xml" \
           "$STAGE/vendor/etc/vintf/manifest/vos-sensors.xml" \
           "$STAGE/vendor/etc/vintf/manifest/vos-camera.xml" \

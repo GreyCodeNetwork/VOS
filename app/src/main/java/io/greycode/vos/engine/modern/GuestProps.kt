@@ -132,7 +132,9 @@ object GuestProps {
         adbPort: Int = 5556, adbPublicKeyLine: String? = null, cameras: String = "",
     ) {
         guest.mkdirs()
-        val xposed = vm.xposed && rom.sdk == 33 // LSPosed's build here is for Android 13's runtime
+        val xposed = vm.xposed
+        val xposedLegacy = xposed && rom.sdk == 33 // LSPosed v1.9.2 (API 33)
+        val xposedVector = xposed && rom.sdk != 33 // Vector v2.2 (API 29, 36, 37)
         val extra = if (skiaVulkan) {
             listOf("debug.hwui.renderer=skiavk")
         } else {
@@ -169,7 +171,12 @@ object GuestProps {
             "/system/product/overlay/VosConnectivityOverlay.apk" +
             "/system/app/LSPosedManager" +
             (if (vm.root) emptyList() else listOf(SU, ROOT_APP)) +
-            (if (xposed) emptyList() else LSPOSED_PATHS) +
+            (when {
+                xposedLegacy -> VECTOR_LSPOSED_PATHS
+                xposedVector -> LEGACY_LSPOSED_PATHS
+                else -> LSPOSED_PATHS
+            }) +
+            (if (rom.sdk >= 34) HIDL_RIL_PATHS else AIDL_RIL_PATHS) +
             replacedHals(rom.sdk)
         File(guest, "vos.remove").writeText(remove.joinToString(NL, postfix = NL))
         // Left by the removed Android 10 port
@@ -187,8 +194,20 @@ object GuestProps {
                 writeText(cameras)
                 Os.chmod(path, 0b110_100_100)
             }
+            if (rom.sdk >= 34) {
+                // Android 14+ dropped HIDL IRadio < 1.4; use AIDL v4 vos-rild-aidl.
+                for (p in HIDL_RIL_PATHS) File(files, p.removePrefix("/")).delete()
+                val halsRc = File(files, "vendor/etc/init/init.vos-hals.rc")
+                if (halsRc.isFile) {
+                    halsRc.writeText(halsRc.readText().replace("/vendor/bin/vos-rild", "/vendor/bin/vos-rild-aidl"))
+                    Os.chmod(halsRc.path, 0b110_100_100)
+                }
+            } else {
+                for (p in AIDL_RIL_PATHS) File(files, p.removePrefix("/")).delete()
+            }
         } else {
             // Keep HIDL RIL (vos-rild) and vos-hwd on Android 10 (API 29); remove AIDL-only HALs.
+            for (p in AIDL_RIL_PATHS) File(files, p.removePrefix("/")).delete()
             for (f in AIDL_ONLY_HALS) File(files, f).delete()
             for (f in CAMERA_DRIVER) File(files, f).delete()
             File(files, "vendor/etc/init/init.vos-hals.rc").apply {
@@ -201,7 +220,8 @@ object GuestProps {
         if (rom.sdk >= 37) File(files, "dev/ion").apply { parentFile?.mkdirs() }.writeText("")
         ensureSimApn(File(files, "system/etc/apns-conf.xml"), Spoof.resolvedSim(vm.spoof, hostSim))
         stageGuestAdbFiles(files, adbPort, adbPublicKeyLine)
-        if (xposed) stageGuestLsposedFiles(assets, libDir, files)
+        if (xposedLegacy) stageGuestLsposedFiles(assets, libDir, files)
+        if (xposedVector) stageGuestVectorFiles(assets, libDir, files, rom.sdk)
         // Force TelephonyProvider.onCreate() to verify apns-conf.xml checksum against telephony.db on boot.
         File(guest, "rootless/data/user_de/0/com.android.providers.telephony/shared_prefs/build-id.xml").delete()
         if (!vm.root) File(files, ROOT_APP.removePrefix("/")).deleteRecursively()
@@ -314,6 +334,88 @@ object GuestProps {
         Os.chmod(rcFile.path, 0b110_100_100)
     }
 
+    /** Stages Vector v2.2 (LSPosed fork supporting Android 8.1-17) in parasitic mode. */
+    private fun stageGuestVectorFiles(assets: AssetManager, libDir: String, files: File, sdk: Int) {
+        if (assets.list("guest/vector").orEmpty().isEmpty()) return
+        val modDir = File(files, "system/etc/vos-lsposed/vector").apply { mkdirs() }
+        copyAssetTree(assets, "guest/vector", modDir)
+        val zygisk = File(libDir, "libvos_zygisk.so")
+        val vector = File(libDir, "libvos_vector.so")
+        val daemonLib = File(libDir, "libvos_vector_daemon.so")
+        if (zygisk.isFile) install(zygisk, File(files, "system/lib64/libvos_zygisk.so"), 0b111_101_101)
+        if (vector.isFile) install(vector, File(files, "system/lib64/libvos_vector.so"), 0b111_101_101)
+        if (daemonLib.isFile) install(daemonLib, File(files, "system/lib64/libdaemon.so"), 0b111_101_101)
+
+        val script = File(files, "system/etc/vos-lsposed/vos-vectord.sh").apply {
+            parentFile?.mkdirs()
+            writeText(
+                "#!/system/bin/sh\n" +
+                    "mkdir -p /data/adb/lspd\n" +
+                    "exec >>/data/adb/lspd/vector_boot.log 2>&1\n" +
+                    "echo \"[vos-vectord] starting pid=\$\$\"\n" +
+                    "# Android 14+ linker namespace clns-1 permits dlopen from /data but not /system/etc.\n" +
+                    "cp -f /system/etc/vos-lsposed/vector/daemon.apk /data/adb/lspd/daemon.apk\n" +
+                    "chmod 0644 /data/adb/lspd/daemon.apk\n" +
+                    "i=0\n" +
+                    "while [ ! -S /dev/socket/zygote ] && [ \"\$i\" -lt 100 ]; do sleep 0.1; i=\$((i+1)); done\n" +
+                    "cd /system/etc/vos-lsposed/vector || exit 1\n" +
+                    "exec /system/bin/app_process64 -Djava.class.path=/data/adb/lspd/daemon.apk " +
+                    "-Djava.library.path=/system/lib64 " +
+                    "/system/bin --nice-name=vectord org.matrix.vector.daemon.VectorDaemon --system-server-max-retry=3\n",
+            )
+        }
+        Os.chmod(script.path, 0b111_101_101)
+
+        val zygoteTail = if (sdk < 30) {
+            "    onrestart write /sys/android_power/request_state wake\n" +
+                "    onrestart write /sys/power/state on\n" +
+                "    onrestart restart audioserver\n" +
+                "    onrestart restart cameraserver\n" +
+                "    onrestart restart media\n" +
+                "    onrestart restart netd\n" +
+                "    onrestart restart wificond\n" +
+                "    writepid /dev/cpuset/foreground/tasks\n"
+        } else {
+            "    onrestart exec_background - system system -- /system/bin/vdc volume abort_fuse\n" +
+                "    onrestart write /sys/power/state on\n" +
+                "    onrestart write /sys/power/wake_lock zygote_kwl\n" +
+                "    onrestart restart audioserver\n" +
+                "    onrestart restart cameraserver\n" +
+                "    onrestart restart media\n" +
+                "    onrestart restart --only-if-running media.tuner\n" +
+                "    onrestart restart netd\n" +
+                "    onrestart restart wificond\n" +
+                "    task_profiles ProcessCapacityHigh MaxPerformance\n" +
+                "    critical window=\${zygote.critical_window.minute:-off} target=zygote-fatal\n"
+        }
+
+        val rcFile = File(files, "system/product/etc/init/vos-lsposed.rc").apply {
+            parentFile?.mkdirs()
+            writeText(
+                "# VOS Vector (LSPosed A8.1-A17) parasitic container integration\n" +
+                    "on post-fs-data\n" +
+                    "    mkdir /data/adb 0700 root root\n" +
+                    "    mkdir /data/adb/lspd 0700 root root\n\n" +
+                    "service vos-vectord /system/etc/vos-lsposed/vos-vectord.sh\n" +
+                    "    class main\n" +
+                    "    user root\n" +
+                    "    group root readproc\n" +
+                    "    onrestart restart vos-vectord\n\n" +
+                    "service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote\n" +
+                    "    override\n" +
+                    "    class main\n" +
+                    "    priority -20\n" +
+                    "    user root\n" +
+                    "    group root readproc reserved_disk\n" +
+                    "    setenv LD_PRELOAD /system/lib64/libvos_zygisk.so\n" +
+                    "    socket zygote stream 660 root system\n" +
+                    "    socket usap_pool_primary stream 660 root system\n" +
+                    zygoteTail,
+            )
+        }
+        Os.chmod(rcFile.path, 0b110_100_100)
+    }
+
     /**
      * The image's own drivers in the place of VOS's. Android refuses the whole list of drivers, and
      * never starts, when two of them declare the same one.
@@ -366,9 +468,33 @@ service vos-clip /system/bin/app_process /system/bin io.greycode.vos.guest.VosCl
     private const val ROOT_APP = "/system/product/app/VosRoot"
     private const val NL = "\n"
 
+    private val HIDL_RIL_PATHS = listOf(
+        "/vendor/bin/vos-rild",
+        "/vendor/etc/vintf/manifest/vos-ril.xml",
+    )
+    private val AIDL_RIL_PATHS = listOf(
+        "/vendor/bin/vos-rild-aidl",
+        "/vendor/etc/vintf/manifest/vos-ril-aidl.xml",
+    )
+    private val LEGACY_LSPOSED_PATHS = listOf(
+        "/system/lib64/libvos_riru.so",
+        "/system/lib64/libvos_lspd.so",
+        "/system/lib64/libdaemon.so",
+        "/system/etc/vos-lsposed/riru_lsposed",
+        "/system/etc/vos-lsposed/vos-lspd.sh",
+    )
+    private val VECTOR_LSPOSED_PATHS = listOf(
+        "/system/lib64/libvos_zygisk.so",
+        "/system/lib64/libvos_vector.so",
+        "/system/lib64/libdaemon.so",
+        "/system/etc/vos-lsposed/vector",
+        "/system/etc/vos-lsposed/vos-vectord.sh",
+    )
     private val LSPOSED_PATHS = listOf(
         "/system/lib64/libvos_riru.so",
         "/system/lib64/libvos_lspd.so",
+        "/system/lib64/libvos_zygisk.so",
+        "/system/lib64/libvos_vector.so",
         "/system/lib64/libdaemon.so",
         "/system/etc/vos-lsposed",
         "/system/product/etc/init/vos-lsposed.rc",

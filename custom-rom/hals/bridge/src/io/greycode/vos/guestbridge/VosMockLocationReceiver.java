@@ -11,6 +11,9 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 
+import java.util.HashSet;
+import java.util.Set;
+
 /**
  * Fallback mock-location receiver for guests without an AIDL IGnss HAL (e.g. Android 10 / API 29,
  * where `cmd location providers add-test-provider` does not exist).
@@ -24,6 +27,7 @@ public final class VosMockLocationReceiver extends BroadcastReceiver {
         LocationManager.GPS_PROVIDER,
         LocationManager.NETWORK_PROVIDER,
     };
+    private static final Set<String> ADDED_PROVIDERS = new HashSet<>();
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -33,6 +37,7 @@ public final class VosMockLocationReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (ACTION_CLEAR.equals(action)) {
             for (String p : PROVIDERS) {
+                ADDED_PROVIDERS.remove(p);
                 try {
                     lm.removeTestProvider(p);
                 } catch (Throwable ignored) {}
@@ -49,22 +54,34 @@ public final class VosMockLocationReceiver extends BroadcastReceiver {
         long nowNs = SystemClock.elapsedRealtimeNanos();
         for (String p : PROVIDERS) {
             try {
-                if (lm.getProvider(p) == null || !isMockEnabled(lm, p)) {
+                if (!ADDED_PROVIDERS.contains(p)) {
                     ensureProvider(lm, p);
                 }
-                Location loc = new Location(p);
-                loc.setLatitude(lat);
-                loc.setLongitude(lng);
-                loc.setAccuracy(acc);
-                loc.setAltitude(0.0);
-                loc.setTime(nowMs);
-                loc.setElapsedRealtimeNanos(nowNs);
-                lm.setTestProviderStatus(p, LocationProvider.AVAILABLE, null, nowMs);
-                lm.setTestProviderLocation(p, loc);
+                Location loc = buildLocation(p, lat, lng, acc, nowMs, nowNs);
+                try {
+                    lm.setTestProviderStatus(p, LocationProvider.AVAILABLE, null, nowMs);
+                    lm.setTestProviderLocation(p, loc);
+                } catch (IllegalArgumentException e) {
+                    // System server may have restarted or removed the test provider; re-register once.
+                    ensureProvider(lm, p);
+                    lm.setTestProviderStatus(p, LocationProvider.AVAILABLE, null, nowMs);
+                    lm.setTestProviderLocation(p, loc);
+                }
             } catch (Throwable t) {
                 Log.w(TAG, "mock location failed for " + p + ": " + t.getMessage());
             }
         }
+    }
+
+    private static Location buildLocation(String p, double lat, double lng, float acc, long nowMs, long nowNs) {
+        Location loc = new Location(p);
+        loc.setLatitude(lat);
+        loc.setLongitude(lng);
+        loc.setAccuracy(acc);
+        loc.setAltitude(0.0);
+        loc.setTime(nowMs);
+        loc.setElapsedRealtimeNanos(nowNs);
+        return loc;
     }
 
     private static double parseDoubleExtra(Intent intent, String key) {
@@ -75,14 +92,6 @@ public final class VosMockLocationReceiver extends BroadcastReceiver {
             } catch (NumberFormatException ignored) {}
         }
         return intent.getDoubleExtra(key, Double.NaN);
-    }
-
-    private static boolean isMockEnabled(LocationManager lm, String provider) {
-        try {
-            return lm.isProviderEnabled(provider);
-        } catch (Throwable ignored) {
-            return false;
-        }
     }
 
     private static void ensureProvider(LocationManager lm, String provider) {
@@ -108,5 +117,6 @@ public final class VosMockLocationReceiver extends BroadcastReceiver {
             accuracy
         );
         lm.setTestProviderEnabled(provider, true);
+        ADDED_PROVIDERS.add(provider);
     }
 }
