@@ -20,12 +20,6 @@ service vos-gnss /vendor/bin/vos-gnss
     group system gps inet
     onrestart restart vos-gnss
 
-service vos-camera /vendor/bin/vos-camera
-    class hal
-    user cameraserver
-    group camera system inet graphics
-    onrestart restart vos-camera
-
 service wpa_supplicant /vendor/bin/vos-supplicant
     class main
     user wifi

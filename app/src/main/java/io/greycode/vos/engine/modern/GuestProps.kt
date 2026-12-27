@@ -68,9 +68,10 @@ object GuestProps {
     fun writeOverlay(
         guest: File, rom: io.greycode.vos.vm.Catalog.Rom, lowMemory: Boolean, vm: VmConfig, libDir: String,
         assets: android.content.res.AssetManager, skiaVulkan: Boolean = false, hostSim: Spoof.SimInfo? = null,
-        adbPort: Int = 5556, adbPublicKeyLine: String? = null,
+        adbPort: Int = 5556, adbPublicKeyLine: String? = null, cameras: String = "",
     ) {
         guest.mkdirs()
+        val xposed = vm.xposed && rom.sdk == 33 // LSPosed's build here is for Android 13's runtime
         val extra = if (skiaVulkan) {
             listOf("debug.hwui.renderer=skiavk")
         } else {
@@ -98,14 +99,15 @@ object GuestProps {
             "persist.vos.location.mode=${vm.hardware.locationMode}",
             "persist.vos.sensors.mode=${vm.hardware.sensorMode}",
         )
-        val xposedProps = if (vm.xposed) listOf("dalvik.vm.dex2oat-flags=--inline-max-code-units=0") else emptyList()
+        val xposedProps = if (xposed) listOf("dalvik.vm.dex2oat-flags=--inline-max-code-units=0") else emptyList()
         val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + hwProps + xposedProps + extra
         File(guest, "vos.prop").writeText(props.joinToString(NL, postfix = NL))
         val remove = rom.remove +
             LEGACY_NESTBOX_PATHS +
             "/system/product/overlay/VosConnectivityOverlay.apk" +
             (if (vm.root) emptyList() else listOf(SU)) +
-            (if (vm.xposed) emptyList() else LSPOSED_PATHS)
+            (if (xposed) emptyList() else LSPOSED_PATHS) +
+            replacedHals(rom.sdk)
         File(guest, "vos.remove").writeText(remove.joinToString(NL, postfix = NL))
         // Left by the removed Android 10 port
         File(guest, "vos.compat-q").delete()
@@ -115,9 +117,19 @@ object GuestProps {
         // assets/guest/common/ holds shared hardware bridge daemons; assets/guest/<rom id>/ can override them
         if (assets.list("guest/common").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/common", files)
         if (assets.list("guest/${rom.id}").orEmpty().isNotEmpty()) copyAssetTree(assets, "guest/${rom.id}", files)
+        if (rom.sdk >= 33) {
+            // For the camera driver: what this phone has
+            File(files, "system/etc/vos-cameras").apply { parentFile?.mkdirs() }.writeText(cameras)
+        } else {
+            // The drivers' interfaces are Android 13's; older systems keep the image's own
+            File(files, "vendor").deleteRecursively()
+            for (f in CAMERA_DRIVER) File(files, f).delete()
+        }
+        // Android 17 plays no video or sound without it (never opened, only looked for)
+        if (rom.sdk >= 37) File(files, "dev/ion").apply { parentFile?.mkdirs() }.writeText("")
         ensureSimApn(File(files, "system/etc/apns-conf.xml"), Spoof.resolvedSim(vm.spoof, hostSim))
         stageGuestAdbFiles(files, adbPort, adbPublicKeyLine)
-        if (vm.xposed) stageGuestLsposedFiles(assets, libDir, files)
+        if (xposed) stageGuestLsposedFiles(assets, libDir, files)
         // Force TelephonyProvider.onCreate() to verify apns-conf.xml checksum against telephony.db on boot.
         File(guest, "rootless/data/user_de/0/com.android.providers.telephony/shared_prefs/build-id.xml").delete()
         val nbsu = File(libDir, "libnbsu.so")
@@ -231,6 +243,23 @@ object GuestProps {
         Os.chmod(rcFile.path, 0b110_100_100)
     }
 
+    /**
+     * The image's own drivers in the place of VOS's. Android refuses the whole list of drivers, and
+     * never starts, when two of them declare the same one.
+     */
+    internal fun replacedHals(sdk: Int): List<String> = when {
+        sdk < 34 -> emptyList()
+        sdk < 37 -> WIFI_HAL
+        else -> WIFI_HAL + SENSORS_HAL
+    }
+
+    private val WIFI_HAL = listOf(
+        "/vendor/etc/vintf/manifest/android.hardware.wifi.supplicant.xml",
+        "/vendor/etc/init/android.hardware.wifi.supplicant-service.rc",
+    )
+    private val SENSORS_HAL = listOf("/vendor/apex/com.android.hardware.sensors.apex", "/apex/com.android.hardware.sensors")
+    private val CAMERA_DRIVER = listOf("system/bin/vos-camera", "system/etc/init/vos-camera.rc")
+
     private const val SU = "/system/xbin/su"
     private const val NL = "\n"
 
@@ -251,6 +280,7 @@ object GuestProps {
         "/vendor/etc/vintf/manifest/nestbox-sensors.xml",
         "/vendor/etc/vintf/manifest/nestbox-wifi.xml",
         "/vendor/etc/init/init.nestbox-hals.rc",
+        "/vendor/bin/vos-camera", // in /system/bin now
         "/vendor/bin/nestbox-camera",
         "/vendor/bin/nestbox-gnss",
         "/vendor/bin/nestbox-hwd",

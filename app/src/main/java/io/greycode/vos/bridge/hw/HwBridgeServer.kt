@@ -46,7 +46,7 @@ class HwBridgeServer(
     private val host: HostInfo,
     private val scope: CoroutineScope,
     initialVm: VmConfig,
-    private val tawcrootDir: java.io.File? = null,
+    private val tawcrootDir: java.io.File,
     private val onHostWifiChanged: ((WifiBridge.WifiStateSnapshot) -> Unit)? = null,
     private val onGuestClipboardChanged: ((String) -> Unit)? = null,
     private val onGuestPackageRemoved: ((String) -> Unit)? = null,
@@ -54,7 +54,7 @@ class HwBridgeServer(
     @Volatile
     private var vm: VmConfig = initialVm
     private val sim = SimBridge(context, host)
-    private val camera = CameraBridge(context)
+    private val camera = GuestCamera(context, tawcrootDir.resolveSibling("data")) { vm.hardware }
     private val wifi = WifiBridge(context)
     private val gnss = GnssBridge(context)
     private val sensors = SensorBridge(context)
@@ -112,6 +112,7 @@ class HwBridgeServer(
         syncWifiNow()
         val srv = LocalServerSocket(socketName())
         serverSocket = srv
+        runCatching { camera.start() }.onFailure { android.util.Log.w("HwBridgeServer", "no camera: $it") }
         acceptJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 val sock = runCatching { srv.accept() }.getOrNull() ?: break
@@ -142,7 +143,6 @@ class HwBridgeServer(
 
     fun updateConfig(updated: VmConfig) {
         vm = updated
-        camera.updateProfile(updated.hardware)
         syncGnssHostPolling()
         val wifiSnap = wifi.writeNetemuState(tawcrootDir, updated.hardware, refreshScans = false)
         lastWifiKey = Triple(wifiSnap.mode, wifiSnap.connected, wifiSnap.activeSsid)
@@ -179,7 +179,7 @@ class HwBridgeServer(
             pendingRpc.remove(k)
             d.complete(Result.failure(IOException("Hardware bridge stopped")))
         }
-        camera.close()
+        camera.stop()
         wifi.stopMonitor()
         gnss.stop()
         sensors.stop()
@@ -259,39 +259,6 @@ class HwBridgeServer(
                 HwProtocol.OP_SIM_GET_STATE -> replyJson(session, f, sim.stateJson(cur.spoof, cur.hardware))
                 HwProtocol.OP_SIM_UICC_APDU -> replyJson(session, f, """{"sw1":144,"sw2":0,"data":""}""")
                 else -> replyJson(session, f, """{"ok":true}""")
-            }
-
-            HwProtocol.CH_CAMERA -> when (f.op) {
-                HwProtocol.OP_CAM_LIST -> replyJson(session, f, camera.listJson(cur.hardware))
-                HwProtocol.OP_CAM_OPEN -> {
-                    val camId = obj?.get("id")?.jsonPrimitive?.content ?: "0"
-                    val w = obj?.get("width")?.jsonPrimitive?.intOrNull ?: cur.hardware.cameraWidth
-                    val h = obj?.get("height")?.jsonPrimitive?.intOrNull ?: cur.hardware.cameraHeight
-                    val fps = obj?.get("fps")?.jsonPrimitive?.intOrNull ?: cur.hardware.cameraFps
-                    camera.open(camId, w, h, fps, cur.hardware)
-                    replyJson(session, f, """{"ok":true}""")
-                }
-                HwProtocol.OP_CAM_CLOSE -> {
-                    camera.close()
-                    replyJson(session, f, """{"ok":true}""")
-                }
-                HwProtocol.OP_CAM_REQ_FRAME -> {
-                    val camId = obj?.get("id")?.jsonPrimitive?.content?.toIntOrNull() ?: 0
-                    val fd = camera.nextFrame(camId, cur.hardware)
-                    val payload = HwProtocol.cameraFramePayload(
-                        cameraId = camId,
-                        width = fd.width,
-                        height = fd.height,
-                        stride = fd.width,
-                        format = HwProtocol.CAM_FMT_NV21,
-                        timestampNs = fd.timestampNs,
-                        pixels = fd.nv21,
-                    )
-                    synchronized(session.out) {
-                        HwProtocol.writeFrame(session.out, HwProtocol.CH_CAMERA, HwProtocol.OP_CAM_FRAME, HwProtocol.FLAG_REPLY, f.seq, payload)
-                    }
-                }
-                else -> replyJson(session, f, "{}")
             }
 
             HwProtocol.CH_WIFI -> {

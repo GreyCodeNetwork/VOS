@@ -42,13 +42,6 @@ object HwProtocol {
     const val OP_SIM_SET_DATA = 4
     const val OP_SIM_UICC_APDU = 5
 
-    const val OP_CAM_LIST = 1
-    const val OP_CAM_OPEN = 2
-    const val OP_CAM_CLOSE = 3
-    const val OP_CAM_REQ_FRAME = 4
-    const val OP_CAM_FRAME = 5
-    const val OP_CAM_EVENT = 6
-
     const val OP_WIFI_GET_STATE = 1
     const val OP_WIFI_SCAN = 2
     const val OP_WIFI_CONNECT = 3
@@ -65,10 +58,6 @@ object HwProtocol {
 
     const val OP_BT_GET_STATE = 1
     const val OP_BT_HCI_PACKET = 2
-
-    const val CAM_FMT_NV21 = 1
-    const val CAM_FMT_I420 = 2
-    const val CAM_FMT_RGBA8888 = 3
 
     data class Frame(
         val channel: Int,
@@ -109,28 +98,6 @@ object HwProtocol {
         bb.put(payload)
         output.write(bb.array())
         output.flush()
-    }
-
-    fun cameraFramePayload(
-        cameraId: Int,
-        width: Int,
-        height: Int,
-        stride: Int,
-        format: Int,
-        timestampNs: Long,
-        pixels: ByteArray,
-    ): ByteArray {
-        // Matches NbCamFrameHeader (6 * uint32 + int64 = 32 bytes)
-        val bb = ByteBuffer.allocate(32 + pixels.size).order(ByteOrder.LITTLE_ENDIAN)
-        bb.putInt(cameraId)
-        bb.putInt(width)
-        bb.putInt(height)
-        bb.putInt(stride)
-        bb.putInt(format)
-        bb.putInt(pixels.size)
-        bb.putLong(timestampNs)
-        bb.put(pixels)
-        return bb.array()
     }
 
     private fun readExact(input: InputStream, dst: ByteArray): Boolean {

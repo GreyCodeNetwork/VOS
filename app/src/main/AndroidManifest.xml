@@ -66,6 +66,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Asks for the phone's camera when an app in a machine opens it -->
+        <activity
+            android:name=".ui.CameraPermissionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- One service class per machine slot, because a manifest service has one process -->
         <service

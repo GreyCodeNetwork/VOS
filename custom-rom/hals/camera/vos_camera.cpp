@@ -1,7 +1,7 @@
 /* vos-camera: Android's camera provider interface (AIDL, Android 13 and later) in front of the phone's
  * cameras. From NestBox 0.8.9 (scripts/guest_camera/camera.cpp, GPL-3.0).
  *
- * What the phone has is in /vendor/etc/vos-cameras, written by VOS before the machine starts.
+ * What the phone has is in /system/etc/vos-cameras, written by VOS before the machine starts.
  * Pictures come over the socket /data/local/vos-cam from bridge/hw/GuestCamera.kt, one connection
  * per open camera:
  *   to VOS     "open <id>", "config <w> <h> <jpeg w> <jpeg h> <fps>", "set <flash> <zoom in 1/1000>",
@@ -160,7 +160,7 @@ static std::vector<Size> sizes(const std::string& s) {
 
 static std::vector<Phone> phones() {
     std::vector<Phone> r;
-    std::ifstream f("/vendor/etc/vos-cameras");
+    std::ifstream f("/system/etc/vos-cameras");
     std::string line;
     while (std::getline(f, line)) {
         std::istringstream in(line);

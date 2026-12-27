@@ -10,6 +10,7 @@ import io.greycode.vos.adb.VosAdb
 import io.greycode.vos.bridge.HostApps
 import io.greycode.vos.bridge.SharedFolder
 import io.greycode.vos.bridge.Spoof
+import io.greycode.vos.bridge.hw.GuestCamera
 import io.greycode.vos.bridge.hw.HwBridgeServer
 import io.greycode.vos.engine.BootLogs
 import io.greycode.vos.engine.ProcUtil
@@ -240,6 +241,7 @@ class ModernEngine(
         GuestProps.writeOverlay(
             guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir,
             context.assets, vkHwui, host.hostSim(), adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+            cameras = GuestCamera.describe(context, vm.hardware),
         )
         if (vm.root) line("[vos] root on (su)", 0.46f)
         if (vm.shared) line("[vos] shared folder: /sdcard/VOS ↔ /sdcard/Host", 0.46f)
@@ -529,6 +531,7 @@ class ModernEngine(
         GuestProps.writeOverlay(
             guestDir(vmId), rom, settings.lowMemory, vm!!, context.applicationInfo.nativeLibraryDir,
             context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+            cameras = GuestCamera.describe(context, vm!!.hardware),
         )
         hwBridge?.updateConfig(vm!!)
         if (state.value !is VmState.Running) return@runCatching
@@ -546,6 +549,7 @@ class ModernEngine(
         GuestProps.writeOverlay(
             guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir,
             context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
+            cameras = GuestCamera.describe(context, updated.hardware),
         )
         hwBridge?.updateConfig(updated)
         if (state.value is VmState.Running) {

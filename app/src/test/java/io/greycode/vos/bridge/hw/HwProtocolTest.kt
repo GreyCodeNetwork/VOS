@@ -7,8 +7,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 class HwProtocolTest {
 
@@ -31,29 +29,6 @@ class HwProtocolTest {
     }
 
     @Test
-    fun cameraFrameHeaderMatchesNativeLayout() {
-        val pixels = byteArrayOf(1, 2, 3, 4, 5, 6)
-        val payload = HwProtocol.cameraFramePayload(
-            cameraId = 1,
-            width = 4,
-            height = 2,
-            stride = 4,
-            format = HwProtocol.CAM_FMT_NV21,
-            timestampNs = 123456789L,
-            pixels = pixels,
-        )
-        assertEquals(32 + pixels.size, payload.size)
-        val bb = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
-        assertEquals(1, bb.int)
-        assertEquals(4, bb.int)
-        assertEquals(2, bb.int)
-        assertEquals(4, bb.int)
-        assertEquals(HwProtocol.CAM_FMT_NV21, bb.int)
-        assertEquals(pixels.size, bb.int)
-        assertEquals(123456789L, bb.long)
-    }
-
-    @Test
     fun gpggaChecksumIsValidNmea() {
         val nmea = GnssBridge.formatGpgga(35.6812, 139.7671, 35.0, 1_700_000_000_000L)
         assertTrue(nmea.startsWith("\$GPGGA,"))
@@ -66,7 +41,7 @@ class HwProtocolTest {
 
     @Test
     fun colorBarsNv21SizeMatchesResolution() {
-        val buf = CameraBridge.generateColorBarsNv21(320, 240, 3)
+        val buf = VirtualCamera.generateColorBarsNv21(320, 240, 3)
         assertEquals(320 * 240 * 3 / 2, buf.size)
     }
 }

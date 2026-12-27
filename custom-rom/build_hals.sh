@@ -47,12 +47,7 @@ CXX_FLAGS=(-std=c++17 -O2 -Wall -Wextra -fPIE -pie -static-libstdc++ -I"$HERE/pr
     -lbinder_ndk -ldl -llog -pthread
 "$BIN/llvm-strip" "$OUT/vos-sensors"
 
-"$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
-    -o "$OUT/vos-camera" \
-    "$HERE/hals/camera/vos_camera_ndk.cpp" \
-    "$HERE/hals/common/nb_hw_client.cpp" \
-    -lbinder_ndk -ldl -llog -pthread
-"$BIN/llvm-strip" "$OUT/vos-camera"
+bash "$HERE/build_camera.sh" "$SDK"
 
 "$BIN/aarch64-linux-android33-clang++" "${CXX_FLAGS[@]}" \
     -o "$OUT/vos-supplicant" \
@@ -121,12 +116,13 @@ STAGE="$ROOT/app/src/main/assets/guest/common"
 rm -f "$STAGE/system/product/overlay/VosConnectivityOverlay.apk"
 mkdir -p "$STAGE/vendor/bin" "$STAGE/vendor/etc/init" "$STAGE/vendor/etc/vintf/manifest" \
          "$STAGE/vendor/etc/permissions" "$STAGE/system/product/overlay" "$STAGE/system/framework" \
-         "$STAGE/system/app/VosBridge" "$STAGE/system/etc"
+         "$STAGE/system/app/VosBridge" "$STAGE/system/etc/init" "$STAGE/system/bin"
 cp "$OUT/vos-hwd" "$STAGE/vendor/bin/vos-hwd"
 cp "$OUT/vos-rild" "$STAGE/vendor/bin/vos-rild"
 cp "$OUT/vos-gnss" "$STAGE/vendor/bin/vos-gnss"
 cp "$OUT/vos-sensors" "$STAGE/vendor/bin/vos-sensors"
-cp "$OUT/vos-camera" "$STAGE/vendor/bin/vos-camera"
+cp "$OUT/vos-camera" "$STAGE/system/bin/vos-camera"
+cp "$HERE/overlay/system/etc/init/vos-camera.rc" "$STAGE/system/etc/init/vos-camera.rc"
 cp "$OUT/vos-supplicant" "$STAGE/vendor/bin/vos-supplicant"
 cp "$OUT/vos-clip.jar" "$STAGE/system/framework/vos-clip.jar"
 cp "$OUT/VosBridge.apk" "$STAGE/system/app/VosBridge/VosBridge.apk"
@@ -143,12 +139,13 @@ cp "$HERE/overlay/vendor/etc/vintf/manifest/vos-wifi.xml" "$STAGE/vendor/etc/vin
 cp "$HERE/overlay/vendor/etc/permissions/android.hardware.telephony.gsm.xml" "$STAGE/vendor/etc/permissions/android.hardware.telephony.gsm.xml"
 chmod 755 "$STAGE/vendor/bin/vos-hwd" "$STAGE/vendor/bin/vos-rild" \
           "$STAGE/vendor/bin/vos-gnss" "$STAGE/vendor/bin/vos-sensors" \
-          "$STAGE/vendor/bin/vos-camera" "$STAGE/vendor/bin/vos-supplicant"
+          "$STAGE/system/bin/vos-camera" "$STAGE/vendor/bin/vos-supplicant"
 chmod 644 "$STAGE/system/product/overlay/VosFrameworkOverlay.apk" \
           "$STAGE/system/framework/vos-clip.jar" \
           "$STAGE/system/app/VosBridge/VosBridge.apk" \
           "$STAGE/system/etc/apns-conf.xml" \
           "$STAGE/system/etc/media_profiles.xml" \
+          "$STAGE/system/etc/init/vos-camera.rc" \
           "$STAGE/vendor/etc/init/init.vos-hals.rc" \
           "$STAGE/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc" \
           "$STAGE/vendor/etc/vintf/manifest/vos-ril.xml" \

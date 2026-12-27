@@ -347,7 +347,6 @@ def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
     optional_ndk_hals = [
         ("vos-gnss", CUSTOM_ROM_DIR / "hals/gnss/vos_gnss_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
         ("vos-sensors", CUSTOM_ROM_DIR / "hals/sensors/vos_sensors_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
-        ("vos-camera", CUSTOM_ROM_DIR / "hals/camera/vos_camera_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
         ("vos-supplicant", CUSTOM_ROM_DIR / "hals/wifi/vos_supplicant_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
     ]
     built_optional: list[tuple[Path, Path, int]] = []
@@ -364,6 +363,9 @@ def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
             if strip.is_file():
                 run([str(strip), str(out_bin)])
             built_optional.append((out_bin, stage_dir / f"vendor/bin/{bin_name}", 0o755))
+
+    run(["bash", str(CUSTOM_ROM_DIR / "build_camera.sh"), str(sdk)])
+    camera_out = CUSTOM_ROM_DIR / "out/vos-camera"
 
     rro_out = out_dir / "rro"
     shutil.rmtree(rro_out, ignore_errors=True)
@@ -399,6 +401,9 @@ def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
         (hwd_out, stage_dir / "vendor/bin/vos-hwd", 0o755),
         (rild_out, stage_dir / "vendor/bin/vos-rild", 0o755),
         *built_optional,
+        (camera_out, stage_dir / "system/bin/vos-camera", 0o755),
+        (CUSTOM_ROM_DIR / "overlay/system/etc/init/vos-camera.rc",
+         stage_dir / "system/etc/init/vos-camera.rc", 0o644),
         (final_apk, stage_dir / "system/product/overlay/VosFrameworkOverlay.apk", 0o644),
         (CUSTOM_ROM_DIR / "overlay/vendor/etc/init/init.vos-hals.rc",
          stage_dir / "vendor/etc/init/init.vos-hals.rc", 0o644),
@@ -437,14 +442,13 @@ def overlay_ready(overlay_dir: Path) -> bool:
     required = [
         overlay_dir / "vendor/bin/vos-hwd",
         overlay_dir / "vendor/bin/vos-rild",
+        overlay_dir / "system/bin/vos-camera",
         overlay_dir / "system/product/overlay/VosFrameworkOverlay.apk",
     ]
     if (CUSTOM_ROM_DIR / "hals/gnss/vos_gnss_ndk.cpp").is_file():
         required.append(overlay_dir / "vendor/bin/vos-gnss")
     if (CUSTOM_ROM_DIR / "hals/sensors/vos_sensors_ndk.cpp").is_file():
         required.append(overlay_dir / "vendor/bin/vos-sensors")
-    if (CUSTOM_ROM_DIR / "hals/camera/vos_camera_ndk.cpp").is_file():
-        required.append(overlay_dir / "vendor/bin/vos-camera")
     if (CUSTOM_ROM_DIR / "hals/wifi/vos_supplicant_ndk.cpp").is_file():
         required.append(overlay_dir / "vendor/bin/vos-supplicant")
     return all(p.is_file() for p in required)
@@ -739,7 +743,7 @@ def inspect_rom(sys_img: Path, ven_img: Path | None, work: Path) -> None:
     print(f"vos-rild: {debugfs_path_exists(ven_img, 'bin/vos-rild')}")
     print(f"vos-gnss: {debugfs_path_exists(ven_img, 'bin/vos-gnss')}")
     print(f"vos-sensors: {debugfs_path_exists(ven_img, 'bin/vos-sensors')}")
-    print(f"vos-camera: {debugfs_path_exists(ven_img, 'bin/vos-camera')}")
+    print(f"vos-camera: {debugfs_path_exists(sys_img, 'system/bin/vos-camera')}")
     print(f"vos-supplicant: {debugfs_path_exists(ven_img, 'bin/vos-supplicant')}")
     print(f"init.vos-hals.rc: {debugfs_path_exists(ven_img, 'etc/init/init.vos-hals.rc')}")
     print(f"init files (/vendor/etc/init): {', '.join(debugfs_list_dir(ven_img, 'etc/init')) or '<none>'}")
