@@ -264,6 +264,18 @@ static long open_emulated_leaf(int dirfd, const char *path, int flags,
 			   flags & ~(O_CREAT | O_EXCL), mode);
 }
 
+/* The kernel's exe link names this loader. A call that follows the link
+ * has to land on the program the guest runs instead: bionic's realpath()
+ * opens the link, reads the fd's name back and stats that name, and gives
+ * up unless both are the same inode. From Android 14 on its linker picks
+ * its configuration section that way. */
+static void follow_self_exe(char *path)
+{
+	if (tawcroot_guest_exe_path_len > 0 && tawcroot_is_proc_self_exe(path))
+		(void)tawc_str_copy(path, TAWCROOT_PATH_SCRATCH_SIZE,
+				    tawcroot_guest_exe_path);
+}
+
 static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
@@ -276,6 +288,8 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	char *path = scratch->buf[0];
 	long fe = fetch_guest_path(scratch, 0, gpath);
 	if (fe) return fe;
+	if ((flags & O_ACCMODE) == O_RDONLY && !(flags & O_NOFOLLOW))
+		follow_self_exe(path);
 	/* nb_kmsg: a plain file here, that every program logs to */
 	if ((flags & 3) && tawc_streq(path, "/dev/kmsg")) flags |= 02000 /* O_APPEND */;
 	long gamepad = tawcroot_gamepad_open(dirfd, path, flags);
@@ -287,6 +301,8 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	long pf = tawcroot_namespace_proc_open(path, flags);
 	if (pf != TAWC_ENOSYS) return pf;
 	if (tawcroot_namespace.init_pid) {
+		pf = tawcroot_mounts_ns_open(path, flags);
+		if (pf != TAWC_ENOSYS) return pf;
 		pf = tawcroot_mounts_proc_open(path, flags);
 		if (pf != TAWC_ENOSYS) return pf;
 		pf = tawcroot_uts_proc_open(path, flags);
@@ -676,6 +692,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 	long fe = fetch_guest_path(scratch, 0, gpath);
 	if (fe) return fe;
+	if (!(flags & AT_SYMLINK_NOFOLLOW)) follow_self_exe(scratch->buf[0]);
 
 	{
 		const char *shm_name;
@@ -1012,6 +1029,13 @@ static long handle_readlinkat(const tawcroot_syscall_args *args,
 	    tawcroot_compose_fd_relative(dirfd, path, composed,
 					 TAWCROOT_PATH_SCRATCH_SIZE) > 0)
 		cls = composed;
+	if (tawcroot_namespace.init_pid) {
+		char ns[40];
+		long n = tawcroot_mounts_ns_link(cls, ns, sizeof ns);
+		if (n > size) n = size;
+		long ce = n > 0 ? tawc_copy_to_guest(buf, ns, (size_t)n) : 0;
+		if (n != TAWC_ENOSYS) return ce < 0 ? ce : n;
+	}
 	int link_cls = tawcroot_proc_link_classify(cls);
 	if (link_cls == TAWCROOT_PROC_LINK_EXE_SELF &&
 	    tawcroot_guest_exe_path_len > 0) {
@@ -1158,6 +1182,26 @@ static long handle_readlinkat(const tawcroot_syscall_args *args,
 	return n;
 }
 
+/* The host user owns every file of an init session, so the kernel finds all
+ * of them writable. Android 14's ART loads no code from a file the app may
+ * write: answer for the images and for installed apps as Android does. */
+static long image_write_access(const struct fs_path *t, char *guest)
+{
+	static const char *const read_only[] = { "/system/", "/vendor/", "/apex/" };
+	if (tawcroot_path_route_to_guest(t->fd, t->is_root ? "" : t->path, guest, TAWCROOT_PATH_SCRATCH_SIZE) < 0)
+		return 0;
+	for (size_t i = 0; i < sizeof read_only / sizeof read_only[0]; ++i)
+		if (tawc_starts_with(guest, read_only[i])) return TAWC_EROFS;
+	if (!tawc_starts_with(guest, "/data/app/")) return 0;
+	struct stat st;
+	if (TAWC_RAW(TAWC_SYS_fstatat, t->fd, (long)t->path, (long)&st, 0, 0, 0) < 0) return 0;
+	decorate_stat(&st);
+	tawc_identity id;
+	tawcroot_identity_get(&id);
+	if (!id.ruid || id.ruid == st.st_uid || (st.st_mode & 2)) return 0;
+	return TAWC_EACCES;
+}
+
 static long handle_faccessat(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
@@ -1222,6 +1266,11 @@ static long handle_faccessat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * xbps's `xbps_pkgdb_lock`, observed as
 	 * `[pkgdb] rootdir /: No such file or directory`. */
 	const char *p = t.is_root ? "." : t.path;
+	if ((mode & 2) && tawcroot_namespace.init_pid) {
+		e = TAWC_RAW(TAWC_SYS_faccessat, t.fd, (long)p, 0, 0, 0, 0);
+		if (!e) e = image_write_access(&t, scratch->buf[2]);
+		if (e) return e;
+	}
 	return TAWC_RAW(TAWC_SYS_faccessat, t.fd, (long)p,
 	                mode, 0, 0, 0);
 }
@@ -1963,6 +2012,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 	long fe = fetch_guest_path(scratch, 0, path);
 	if (fe) return fe;
+	if (!(flags & AT_SYMLINK_NOFOLLOW)) follow_self_exe(scratch->buf[0]);
 
 	{
 		const char *shm_name;

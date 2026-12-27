@@ -1,7 +1,9 @@
 #include "rootless_prep.h"
 #include "ext4_extract.h"
 #include "../utils/vine_utils.h"
+#include "bpf.h"
 
+#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +20,12 @@ namespace vine::rootless {
 namespace {
 
 const char* const kStampVersion = "vine-rootfs 1";
+// The guest's only ABI on a host without 32-bit support
+#if defined(__x86_64__)
+const char* const kAbi64 = "x86_64";
+#else
+const char* const kAbi64 = "arm64-v8a";
+#endif
 
 bool fail(std::string* error, const std::string& what) {
     if (error) *error = what;
@@ -409,7 +417,7 @@ std::string props_64bit_only(const std::string& build_prop) {
         size_t p = 3;
         while (key.rfind("ro.", 0) == 0 && p < key.size() && key[p] >= 'a' && key[p] <= 'z') ++p;
         const std::string rest = key.rfind("ro.", 0) == 0 ? key.substr(p) : "";
-        if (rest == ".product.cpu.abilist") line = key + "=arm64-v8a";
+        if (rest == ".product.cpu.abilist") line = key + "=" + kAbi64;
         else if (rest == ".product.cpu.abilist32") line = key + "=";
         else if (key == "ro.zygote") line = "ro.zygote=zygote64";
         out += line;
@@ -533,6 +541,365 @@ bool nb_apply_overlay(const Layout& l, std::string* error) {
                       0644, error);
 }
 
+// ---- Android 14 and later: modules (APEX) as sealed files ----
+// Android 13 images carry them unpacked. Later ones hold .apex files, each with an ext4 image that apexd
+// mounts through a loop device, which an app cannot. Here they are unpacked straight into the guest's
+// /apex before it starts. tawcroot leaves an /apex with kApexProvided in it alone when init mounts
+// tmpfs there, and libvine_apexd_shim lets apexd "mount" what is already in place.
+// Zip reading, service and manifest edits: NestBox 0.8.9 (scripts/patch_helper_apex.py, GPL-3.0).
+
+const char* const kApexProvided = ".tawcroot-provided"; // also in tawcroot/src/mounts.c
+const char* const kApexShim = "/system/lib64/libvine_apexd_shim.so";
+
+uint32_t nb_le(const unsigned char* p, int n) {
+    uint32_t v = 0;
+    for (int i = n - 1; i >= 0; --i) v = v << 8 | p[i];
+    return v;
+}
+
+bool nb_apex_payload(const std::string& apex, uint64_t* off, uint64_t* size, std::string* why) {
+    const int fd = open(apex.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return fail_errno(why, "open " + apex);
+    struct stat st{};
+    std::vector<unsigned char> buf;
+    bool ok = false;
+    *why = apex + ": no apex_payload.img";
+    if (fstat(fd, &st) == 0 && st.st_size > 22) {
+        const off_t tail = st.st_size < 65557 ? st.st_size : 65557;
+        buf.resize((size_t)tail);
+        if (pread(fd, buf.data(), buf.size(), st.st_size - tail) == (ssize_t)buf.size()) {
+            for (size_t i = buf.size() - 22 + 1; i-- > 0;) {
+                if (nb_le(&buf[i], 4) != 0x06054b50) continue;
+                const uint32_t cd_size = nb_le(&buf[i + 12], 4), cd_off = nb_le(&buf[i + 16], 4);
+                if ((uint64_t)cd_off + cd_size > (uint64_t)st.st_size) break;
+                std::vector<unsigned char> cd(cd_size);
+                if (pread(fd, cd.data(), cd.size(), cd_off) != (ssize_t)cd.size()) break;
+                for (size_t p = 0; p + 46 <= cd.size();) {
+                    if (nb_le(&cd[p], 4) != 0x02014b50) break;
+                    const uint32_t method = nb_le(&cd[p + 10], 2), usize = nb_le(&cd[p + 24], 4);
+                    const uint32_t nl = nb_le(&cd[p + 28], 2), xl = nb_le(&cd[p + 30], 2), cl = nb_le(&cd[p + 32], 2);
+                    const uint32_t loc = nb_le(&cd[p + 42], 4);
+                    if (p + 46 + nl > cd.size()) break;
+                    const std::string name((const char*)&cd[p + 46], nl);
+                    if (name == "original_apex") *why = apex + " is a compressed APEX (not supported yet)";
+                    if (name == "apex_payload.img") {
+                        unsigned char lh[30];
+                        if (method != 0) {
+                            *why = apex + ": apex_payload.img is compressed";
+                        } else if (pread(fd, lh, sizeof lh, loc) == (ssize_t)sizeof lh && nb_le(lh, 4) == 0x04034b50) {
+                            *off = (uint64_t)loc + 30 + nb_le(lh + 26, 2) + nb_le(lh + 28, 2);
+                            *size = usize;
+                            ok = *off + *size <= (uint64_t)st.st_size;
+                        }
+                        break;
+                    }
+                    p += 46 + nl + xl + cl;
+                }
+                break;
+            }
+        }
+    }
+    close(fd);
+    return ok;
+}
+
+// Every sealed module of the image, as guest paths
+std::vector<std::string> sealed_apexes(const std::string& R) {
+    std::vector<std::string> out;
+    for (const char* dir : {"/system/apex", "/system/system_ext/apex", "/system/product/apex", "/vendor/apex"}) {
+        DIR* d = opendir((R + dir).c_str());
+        if (!d) continue;
+        while (dirent* e = readdir(d)) {
+            const std::string n = e->d_name, p = std::string(dir) + "/" + n;
+            const size_t dot = n.rfind('.');
+            struct stat st{};
+            if (dot != std::string::npos && (n.substr(dot) == ".apex" || n.substr(dot) == ".capex") &&
+                stat((R + p).c_str(), &st) == 0 && S_ISREG(st.st_mode))
+                out.push_back(p);
+        }
+        closedir(d);
+    }
+    return out;
+}
+
+// The module's name: field 1 of apex_manifest.pb
+std::string apex_name(const std::string& dir) {
+    const std::string pb = read_file(dir + "/apex_manifest.pb").value_or("");
+    if (pb.size() < 2 || pb[0] != 0x0a) return {};
+    const size_t n = (unsigned char)pb[1];
+    if (n == 0 || n > 127 || pb.size() < 2 + n) return {};
+    const std::string name = pb.substr(2, n);
+    for (char c : name)
+        if (!isalnum((unsigned char)c) && c != '.' && c != '_' && c != '-') return {};
+    return name[0] == '.' ? std::string() : name;
+}
+
+bool unpack_apexes(const Layout& l, const std::vector<std::string>& apexes, std::string* error) {
+    const std::string root = l.rootfs + "/apex", mark = root + "/" + kApexProvided;
+    if (is_regular_file(mark)) return true;
+    if (!remove_if_exists(root, error) || !mkdirs_or_fail(root, error)) return false;
+    chmod(root.c_str(), 0755);
+    const std::string tmp = root + "/.unpacking";
+    for (const std::string& a : apexes) {
+        uint64_t off = 0, size = 0;
+        std::string why;
+        if (!nb_apex_payload(l.rootfs + a, &off, &size, &why)) return fail(error, why);
+        if (!remove_if_exists(tmp, error)) return false;
+        char err[512];
+        if (vine_ext4_extract_at((l.rootfs + a).c_str(), off, size, tmp.c_str(), (l.store + "/owners").c_str(), err, sizeof err) != 0)
+            return fail(error, a + ": " + err);
+        const std::string name = apex_name(tmp);
+        if (name.empty()) return fail(error, a + ": no module name");
+        const std::string dest = root + "/" + name;
+        if (!remove_if_exists(dest, error)) return false;
+        if (rename(tmp.c_str(), dest.c_str()) != 0) return fail_errno(error, "rename " + dest);
+    }
+    return write_file(mark, "") || fail(error, "could not write " + mark);
+}
+
+template <typename Edit>
+bool nb_edit_rcs(const std::string& dir, const std::string& suffix, const Edit& edit, std::string* error) {
+    std::vector<std::string> names;
+    if (DIR* d = opendir(dir.c_str())) {
+        while (dirent* e = readdir(d)) {
+            const std::string n = e->d_name;
+            if (n.size() > suffix.size() && n.compare(n.size() - suffix.size(), suffix.size(), suffix) == 0) names.push_back(n);
+        }
+        closedir(d);
+    }
+    for (const auto& n : names) {
+        const auto rc = read_file(dir + "/" + n);
+        if (!rc) continue;
+        const std::string edited = edit(*rc);
+        if (edited != *rc && !write_mode(dir + "/" + n, edited, 0644, error)) return false;
+    }
+    return true;
+}
+
+std::string nb_audio_hals(const std::string& R, std::string rc) {
+    for (const char* hal : {"android.hardware.audio", "android.hardware.audio.effect"}) {
+        const std::string head = std::string(hal) + "@";
+        std::string version;
+        if (DIR* d = opendir((R + "/vendor/lib64/hw").c_str())) {
+            while (dirent* e = readdir(d)) {
+                const std::string n = e->d_name;
+                const size_t end = n.find("-impl.so");
+                if (n.compare(0, head.size(), head) != 0 || end == std::string::npos) continue;
+                const std::string v = n.substr(head.size(), end - head.size());
+                if (v == "4.0") { version = v; break; }
+                if (v > version) version = v;
+            }
+            closedir(d);
+        }
+        const size_t at = rc.find(head + "4.0::");
+        if (!version.empty() && at != std::string::npos) rc.replace(at + head.size(), 3, version);
+    }
+    return rc;
+}
+
+// The libui of some Android 17 builds skips the graphics mappers before 4.0 when android_get_device_api_level() is
+// above 35, and ours is a 2.1. Nothing else in libui asks for the level: bind that import to
+// isdigit() instead, which takes any int as well and answers 0 or 1.
+bool nb_old_mappers(const std::string& path, std::string* error) {
+    static const char kOld[] = "android_get_device_api_level", kNew[] = "isdigit";
+    const auto elf = read_file(path);
+    if (!elf || elf->size() < 64 || elf->compare(0, 4, "\x7f" "ELF") != 0) return true;
+    std::string out = *elf;
+    const auto* b = reinterpret_cast<const unsigned char*>(elf->data());
+    const bool wide = b[4] == 2;
+    const auto num = [&](uint64_t at, int n) -> uint64_t {
+        if (at > elf->size() || elf->size() - at < (uint64_t)n) return 0;
+        return n == 8 ? (uint64_t)nb_le(b + at, 4) | (uint64_t)nb_le(b + at + 4, 4) << 32 : nb_le(b + at, n);
+    };
+    struct Section { uint64_t type, off, size, link; };
+    const uint64_t table = wide ? num(0x28, 8) : num(0x20, 4), entry = wide ? 64 : 40;
+    const uint64_t count = num(wide ? 0x3c : 0x30, 2);
+    const auto section = [&](uint64_t i) {
+        const uint64_t at = table + i * entry;
+        return wide ? Section{num(at + 4, 4), num(at + 24, 8), num(at + 32, 8), num(at + 40, 4)}
+                    : Section{num(at + 4, 4), num(at + 16, 4), num(at + 20, 4), num(at + 24, 4)};
+    };
+    Section symbols{}, versions{};
+    for (uint64_t i = 0; i < count; ++i) {
+        const Section s = section(i);
+        if (s.type == 11) symbols = s;           // SHT_DYNSYM
+        if (s.type == 0x6fffffff) versions = s;  // SHT_GNU_versym
+    }
+    if (!symbols.size || !versions.size) return true;
+    const uint64_t strings = section(symbols.link).off, symbol = wide ? 24 : 16;
+    for (uint64_t i = 0; i < symbols.size / symbol; ++i) {
+        const uint64_t at = symbols.off + i * symbol, name = strings + num(at, 4), version = versions.off + 2 * i;
+        if (num(at + (wide ? 6 : 14), 2) != 0 || name + sizeof kOld > elf->size() || version + 2 > elf->size() ||
+            memcmp(b + name, kOld, sizeof kOld) != 0) continue;
+        out.replace(name, sizeof kNew, kNew, sizeof kNew);
+        out.replace(version, 2, "\x01\x00", 2); // any version
+        return write_mode(path, out, 0644, error);
+    }
+    return true;
+}
+
+bool nb_adapt_services(const std::string& R, const PrepOptions& o, std::string* error) {
+    const auto no_keychords = [](const std::string& rc) {
+        std::string out;
+        size_t at = 0;
+        while (at < rc.size()) {
+            size_t end = rc.find('\n', at);
+            end = end == std::string::npos ? rc.size() : end + 1;
+            const size_t word = rc.find_first_not_of(" \t", at);
+            if (word == std::string::npos || rc.compare(word, 9, "keycodes ") != 0) out += rc.substr(at, end - at);
+            at = end;
+        }
+        return out;
+    };
+    for (const char* dir : {"/system/etc/init", "/system/system_ext/etc/init", "/system/product/etc/init", "/vendor/etc/init"})
+        if (!nb_edit_rcs(R + dir, ".rc", no_keychords, error)) return false;
+    // No app may load BPF programs. The loader aborts then, and init reboots; report them as loaded
+    // like Android 13's own loader does.
+    const auto no_bpf = [](std::string rc) {
+        const std::string loader = "service bpfloader /apex/com.android.tethering/bin/netbpfload";
+        const size_t at = rc.find(loader);
+        if (at != std::string::npos) rc.replace(at, loader.size(), "service bpfloader /system/bin/setprop bpf.progs_loaded 1");
+        return rc;
+    };
+    if (!nb_edit_rcs(R + "/apex/com.android.tethering/etc", "rc", no_bpf, error)) return false;
+    // The resolver aborts when this helper cannot open its BPF maps, and does without one in modules
+    // too old to have it.
+    for (const char* lib : {"lib", "lib64"})
+        if (!remove_if_exists(R + "/apex/com.android.tethering/" + lib + "/libcom.android.tethering.dns_helper.so", error)) return false;
+    for (const char* dir : {"/system", "/vendor", "/apex/com.android.media.swcodec"})
+        for (const char* lib : {"/lib/libui.so", "/lib64/libui.so"})
+            if (!nb_old_mappers(R + dir + lib, error)) return false;
+    // Nor set firewall rules: netd quits when a restore fails. Verbose restores echo comments,
+    // and it waits for this one after each batch.
+    for (const char* tool : {"/system/bin/iptables-restore", "/system/bin/ip6tables-restore"}) {
+        if (!remove_if_exists(R + tool, error) ||
+            !write_mode(R + tool, "#!/system/bin/sh\nwhile read -r l; do [ \"$l\" = \"#PING\" ] && echo \"$l\"; done\n", 0755, error))
+            return false;
+    }
+    if (!mkdirs_or_fail(R + "/vendor/lib64", error) ||
+        !copy_mode(o.lib_dir + "/libvine_hwc_shim.so", R + "/vendor/lib64/libvine_hwc_shim.so", 0644, error)) return false;
+    const auto one_pool = [](const std::string& rc) {
+        std::string out = rc;
+        for (const char* v : {"2-1", "2-2", "2-3", "2-4"}) {
+            const std::string svc = std::string("vendor.hwcomposer-") + v;
+            if (rc.find("libvine_hwc_shim") == std::string::npos)
+                out = with_service_option(out, svc, "setenv LD_PRELOAD /vendor/lib64/libvine_hwc_shim.so");
+        }
+        return out;
+    };
+    // init.waydroid.rc overrides the service of the vendor image
+    for (const char* dir : {"/vendor/etc/init", "/system/etc/init"})
+        if (!nb_edit_rcs(R + dir, ".rc", one_pool, error)) return false;
+    const auto no_bluetooth = [](const std::string& xml) {
+        std::string out;
+        size_t at = 0;
+        while (at < xml.size()) {
+            size_t end = xml.find('\n', at);
+            end = end == std::string::npos ? xml.size() : end + 1;
+            const std::string line = xml.substr(at, end - at);
+            at = end;
+            if (line.find("<feature name=\"android.hardware.bluetooth") == std::string::npos) out += line;
+        }
+        return out;
+    };
+    for (const char* dir : {"/vendor/etc/permissions", "/system/etc/permissions"})
+        if (!nb_edit_rcs(R + dir, ".xml", no_bluetooth, error)) return false;
+    return true;
+}
+
+// The maps of the network BPF objects, as files that tawcroot's bpf(2) reads and writes (its bpf.h).
+// An object's .android_maps section has one record per map: type, key size, value size, entries,
+// flags, and further on the path it is pinned at. The record's length differs between versions.
+bool nb_bpf_maps(const Layout& l, std::string* error) {
+    const std::string out = l.work + "/bpf", pin = "/sys/fs/bpf/";
+    if (!remove_if_exists(out, error) || !mkdirs_or_fail(out + "/netd_shared", error)) return false;
+    // Memory per process on the GPU, which system_server asks for: the loader of other BPF objects
+    // makes it. Unsigned 64-bit pid and size.
+    const tawc_bpf_map gpu = {TAWC_BPF_MAGIC, 1, 8, 8, 1024, 0, 0, 0};
+    const std::string gpu_file = out + "/map_gpuMem_gpu_mem_total_map";
+    if (!write_file(gpu_file, std::string(reinterpret_cast<const char*>(&gpu), sizeof gpu)) ||
+        truncate(gpu_file.c_str(), sizeof gpu + 1024 * 24) != 0) return fail(error, "could not write " + gpu_file);
+    chmod(gpu_file.c_str(), 0660);
+    const auto obj = read_file(l.rootfs + "/apex/com.android.tethering/etc/bpf/mainline/netd.o");
+    if (!obj || obj->size() < 64) return true;
+    const auto* b = reinterpret_cast<const unsigned char*>(obj->data());
+    const auto word = [&](uint64_t at) { return at + 4 <= obj->size() ? nb_le(b + at, 4) : 0u; };
+    const auto wide = [&](uint64_t at) { return (uint64_t)word(at) | (uint64_t)word(at + 4) << 32; };
+    const uint64_t sections = wide(0x28);
+    const uint32_t count = word(0x3c) & 0xffff, names = word(0x3c) >> 16;
+    const uint64_t strings = wide(sections + 64ull * names + 24);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint64_t at = sections + 64ull * i, name = strings + word(at);
+        if (name + 14 > obj->size() || memcmp(b + name, ".android_maps", 14) != 0) continue;
+        const uint64_t off = wide(at + 24), size = wide(at + 32);
+        if (off > obj->size() || size > obj->size() - off) break;
+        const std::string records = obj->substr(off, size);
+        std::vector<std::pair<size_t, std::string>> maps; // where the path is, the path
+        for (size_t p = records.find(pin); p != std::string::npos; p = records.find(pin, p + 1)) {
+            const std::string path = records.c_str() + p;
+            if (path.find("/map_") != std::string::npos && path.find("..") == std::string::npos) maps.emplace_back(p, path);
+        }
+        if (maps.empty() || size % maps.size() != 0) return fail(error, "netd.o: unknown map records");
+        const size_t record = size / maps.size();
+        for (const auto& [p, path] : maps) {
+            const uint64_t r = off + p / record * record;
+            tawc_bpf_map m = {TAWC_BPF_MAGIC, word(r), word(r + 4), word(r + 8), word(r + 12), word(r + 16), 0, 0};
+            const bool array = m.type == 2, hash = m.type == 1 || m.type == 9 || m.type == 11; // plain, LRU, LPM trie
+            const bool ring = m.type == 27;
+            if ((!array && !hash && !ring) || path.compare(0, pin.size() + 12, pin + "netd_shared/") != 0) continue;
+            const uint64_t key = (m.key_size + 7) & ~7u, value = (m.value_size + 7) & ~7u;
+            const std::string file = out + path.substr(pin.size() - 1);
+            const uint64_t bytes = ring ? 2 * ((uint64_t)sysconf(_SC_PAGESIZE) + m.max_entries)
+                                        : sizeof m + (uint64_t)m.max_entries * (array ? value : 8 + key + value);
+            if (!write_file(file, std::string(reinterpret_cast<const char*>(&m), sizeof m)) ||
+                truncate(file.c_str(), (off_t)bytes) != 0)
+                return fail(error, "could not write " + file);
+            chmod(file.c_str(), 0660);
+        }
+    }
+    return write_file(out + "/netd_shared/mainline_done", "") || fail(error, "could not write " + out);
+}
+
+bool prepare_sealed_apexes(const Layout& l, const PrepOptions& o, std::string* error) {
+    const std::string& R = l.rootfs;
+    const std::vector<std::string> apexes = sealed_apexes(R);
+    if (apexes.empty()) return remove_if_exists(l.work + "/bpf", error);
+    if (!unpack_apexes(l, apexes, error)) return false;
+    // What apexd made there last time
+    if (DIR* d = opendir((R + "/apex").c_str())) {
+        std::vector<std::string> old;
+        while (dirent* e = readdir(d)) {
+            const std::string n = e->d_name;
+            if (n.find('@') != std::string::npos || n == "apex-info-list.xml" || n == "sharedlibs") old.push_back(n);
+        }
+        closedir(d);
+        for (const auto& n : old)
+            if (!remove_if_exists(R + "/apex/" + n, error)) return false;
+    }
+    if (!remove_if_exists(R + "/dev/.vine_apexd", error)) return false; // apexd_shim.c's notes
+    // init binds the early modules' directory over /apex for the first services: the same one here
+    if (!remove_if_exists(R + "/bootstrap-apex", error) || !symlink_over("apex", R + "/bootstrap-apex", error)) return false;
+    if (!mkdirs_or_fail(R + "/dev/block", error)) return false;
+    std::vector<std::string> nodes = {"/dev/loop-control"};
+    for (int i = 0; i < 256; ++i) nodes.push_back("/dev/block/loop" + std::to_string(i));
+    for (const auto& n : nodes) {
+        if (!is_regular_file(R + n) && !write_file(R + n, "")) return fail(error, "could not create " + n);
+        chmod((R + n).c_str(), 0660);
+    }
+    if (!mkdirs_or_fail(R + "/system/lib64", error) ||
+        !copy_mode(o.lib_dir + "/libvine_apexd_shim.so", R + kApexShim, 0644, error)) return false;
+    const std::string rc_path = R + "/system/etc/init/apexd.rc";
+    const auto rc = read_file(rc_path);
+    if (!rc) return fail(error, "the image has no /system/etc/init/apexd.rc");
+    if (rc->find("libvine_apexd_shim") == std::string::npos) {
+        std::string edited = *rc;
+        for (const char* svc : {"apexd", "apexd-bootstrap", "apexd-snapshotde"})
+            edited = with_service_option(edited, svc, std::string("setenv LD_PRELOAD ") + kApexShim);
+        if (!write_mode(rc_path, edited, 0644, error)) return false;
+    }
+    return nb_bpf_maps(l, error) && nb_adapt_services(R, o, error);
+}
+
 } // namespace
 
 bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
@@ -545,6 +912,7 @@ bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
             const std::string n = e->d_name;
             if (n == "." || n == "..") continue;
             struct stat st{};
+            if (stat((R + "/system/apex/" + n).c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) continue; // sealed, see below
             const std::string link = R + "/apex/" + n;
             if (lstat(link.c_str(), &st) != 0 && symlink(("/system/apex/" + n).c_str(), link.c_str()) != 0) {
                 closedir(d);
@@ -553,6 +921,8 @@ bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
         }
         closedir(d);
     }
+
+    if (!prepare_sealed_apexes(l, o, error)) return false;
 
     if (!remove_if_exists(l.binderfs, error)) return false;
     for (const auto& dir : {l.binderfs, l.data, l.run, l.logs, l.instance + "/shared"}) {
@@ -628,7 +998,7 @@ bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
         return false;
     // $R/product is an absolute symlink, its files are in system/product
     const std::string product_init = R + "/system/product/etc/init";
-    if (!mkdirs_or_fail(product_init, error) || !write_mode(product_init + "/vine-rootless.rc", rootless_rc(own_audio_hal, o.gpu, o.ram_mb), 0644, error)) return false;
+    if (!mkdirs_or_fail(product_init, error) || !write_mode(product_init + "/vine-rootless.rc", nb_audio_hals(R, rootless_rc(own_audio_hal, o.gpu, o.ram_mb)), 0644, error)) return false;
     if (!write_mode(R + "/vendor/waydroid.prop", waydroid_prop(o.dpi, o.gpu), 0644, error)) return false;
     if (o.gpu && (!copy_mode(o.lib_dir + "/libvine_vk_gfxstream.so", hw + "/vulkan.gfxstream.so", 0644, error) ||
                   !copy_mode(o.lib_dir + "/libvine_gralloc.so", hw + "/gralloc.vine.so", 0644, error)))

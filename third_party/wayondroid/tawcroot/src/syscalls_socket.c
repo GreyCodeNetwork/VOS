@@ -1132,4 +1132,5 @@ void tawcroot_socket_register(void)
 	tawcroot_dispatch_install(TAWC_SYS_getsockopt,  handle_getsockopt);
 	tawcroot_dispatch_install_lazy(TAWC_SYS_setsockopt, tawcroot_netemu_setsockopt);
 	tawcroot_dispatch_install_lazy(TAWC_SYS_read,       tawcroot_netemu_read);
+	tawcroot_dispatch_install_lazy(__NR_writev,         tawcroot_netemu_writev);
 }

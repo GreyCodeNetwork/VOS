@@ -50,7 +50,8 @@ struct entry {
     char source[64];
 };
 struct table {
-    uint32_t magic, gen, next_id, pad;
+    uint32_t magic, gen, next_id;
+    uint32_t peer;      /* seq of the namespace this one shares its mounts with, see propagate() */
     struct entry e[MAX_MOUNTS];
 };
 
@@ -93,17 +94,90 @@ static long table_path(char *out, const uint32_t ns[2])
 
 /* A fresh descriptor per lock: flock is per open file description, and
  * forked processes share ours. Returns the fd (locked) or -errno. */
-static long lock(int op)
+static long lock_ns(const uint32_t ns[2], int op)
 {
     TAWCROOT_PATH_SCRATCH_AUTO(scratch);
     char *path = scratch->buf[0];
-    long e = table_path(path, tawcroot_namespace.mnt_ns);
+    long e = table_path(path, ns);
     if (e < 0) return e;
     long fd = tawc_openat(AT_FDCWD, path, O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0);
     if (fd < 0) return fd;
     e = TAWC_RAW(__NR_flock, fd, op, 0, 0, 0, 0);
     if (e < 0) { tawc_close((int)fd); return e; }
     return fd;
+}
+
+static long lock(int op) { return lock_ns(tawcroot_namespace.mnt_ns, op); }
+
+/* --- shared mounts ------------------------------------------------------ */
+
+/* Android 14's init makes one more namespace for the services it starts
+ * later. "/" is shared, so what either mounts shows up in both, apart from
+ * the directories init made private. The session's own table and the one
+ * init (pid init_pid) unshares are such peers; an app's is not. */
+struct peers { int fd[2]; struct table *other; };
+
+static void peers_close(struct peers *p)
+{
+    if (p->other) tawc_munmap(p->other, sizeof *p->other);
+    for (int k = 0; k < 2; ++k)
+        if (p->fd[k] >= 0) tawc_close(p->fd[k]);
+}
+
+/* Locks this namespace's table for writing, and its peer's. The session's
+ * comes first, so two writers cannot wait for each other. */
+static long peers_open(struct peers *p)
+{
+    static const uint32_t base[2] = { 0, 0 };
+    const uint32_t *own = tawcroot_namespace.mnt_ns;
+    p->fd[0] = p->fd[1] = -1;
+    p->other = 0;
+    /* set once, before a second process exists */
+    if (!g_tab->peer) {
+        long fd = lock(2 /*LOCK_EX*/);
+        p->fd[0] = (int)fd;
+        return fd < 0 ? fd : 0;
+    }
+    const uint32_t init[2] = { (uint32_t)tawcroot_namespace.init_pid, g_tab->peer };
+    for (int k = 0; k < 2; ++k) {
+        long fd = lock_ns(k ? init : base, 2 /*LOCK_EX*/);
+        if (fd < 0) { peers_close(p); return fd; }
+        p->fd[k] = (int)fd;
+    }
+    long m = tawc_mmap(0, sizeof(struct table), PROT_READ | PROT_WRITE, MAP_SHARED, p->fd[own[0] ? 0 : 1], 0);
+    if (m < 0 && m >= -4095) { peers_close(p); return m; }
+    p->other = (struct table *)m;
+    /* An id means the same mount in both, and the latest is on top */
+    if (p->other->next_id > g_tab->next_id) g_tab->next_id = p->other->next_id;
+    return 0;
+}
+
+static int private_mount(const struct entry *e)
+{
+    static const char *const dirs[] = { "apex", "bootstrap-apex", "linkerconfig" };
+    for (int k = 0; k < 3; ++k) {
+        const size_t n = tawc_strlen(dirs[k]);
+        if (tawc_starts_with(e->dst, dirs[k]) && (!e->dst[n] || e->dst[n] == '/')) return 1;
+    }
+    return 0;
+}
+
+/* The peer keeps its private mounts and takes the rest of this table. */
+static void propagate(const struct peers *p)
+{
+    struct table *o = p->other;
+    if (!o) return;
+    int free = 0;
+    for (int i = 0; i < MAX_MOUNTS; ++i)
+        if (o->e[i].id && !private_mount(&o->e[i])) memset(&o->e[i], 0, sizeof o->e[i]);
+    for (int i = 0; i < MAX_MOUNTS; ++i) {
+        if (!g_tab->e[i].id || private_mount(&g_tab->e[i])) continue;
+        while (free < MAX_MOUNTS && o->e[free].id) ++free;
+        if (free == MAX_MOUNTS) break;
+        o->e[free] = g_tab->e[i];
+    }
+    o->next_id = g_tab->next_id;
+    __atomic_add_fetch(&o->gen, 1, __ATOMIC_RELEASE);
 }
 
 static void notify(void);
@@ -216,12 +290,18 @@ long tawcroot_mounts_unshare(void)
         return p;
     }
     struct table *t = (struct table *)p;
-    long lk = lock(2 /*LOCK_EX*/);
+    struct peers peers;
+    long lk = peers_open(&peers);
     if (lk < 0) return lk;
     for (int i = 0; i < MAX_MOUNTS; ++i)
         if (g_tab->e[i].id) g_tab->e[i].shared = 1;
+    propagate(&peers);
+    const int second = !tawcroot_namespace.mnt_ns[0] && !g_tab->peer &&
+        tawcroot_namespace.init_pid == (long)ns[0];
+    if (second) g_tab->peer = ns[1];
     memcpy(t, g_tab, sizeof *t);
-    tawc_close((int)lk);
+    if (!second) t->peer = 0;
+    peers_close(&peers);
     g_tab = t;
     g_seen = t->gen;
     tawcroot_namespace.mnt_ns[0] = ns[0];
@@ -293,6 +373,87 @@ void tawcroot_mounts_sync(void)
         tawc_close((int)fd);
     }
     __atomic_store_n(&g_syncing, 0, __ATOMIC_RELEASE);
+}
+
+/* --- namespaces as descriptors ------------------------------------------ */
+
+static int own_ns_path(const char *path)
+{
+    if (!g_tab || !tawc_starts_with(path, "/proc/")) return 0;
+    const char *p = path + 6;
+    if (tawc_starts_with(p, "self/")) p += 5;
+    else if (tawc_starts_with(p, "thread-self/")) p += 12;
+    else {
+        long pid = 0;
+        while (*p >= '0' && *p <= '9' && pid < 0x7fffffff) pid = pid * 10 + (*p++ - '0');
+        if (*p++ != '/' || pid != tawc_getpid()) return 0;
+    }
+    return tawc_streq(p, "ns/mnt");
+}
+
+long tawcroot_mounts_ns_open(const char *path, int flags)
+{
+    if (!own_ns_path(path) || (flags & O_ACCMODE) != O_RDONLY || (flags & (O_PATH | O_DIRECTORY)))
+        return TAWC_ENOSYS;
+    TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+    long e = table_path(scratch->buf[0], tawcroot_namespace.mnt_ns);
+    return e ? e : tawc_openat(AT_FDCWD, scratch->buf[0], O_RDONLY | O_NOFOLLOW | (flags & O_CLOEXEC), 0);
+}
+
+long tawcroot_mounts_ns_link(const char *path, char *out, size_t cap)
+{
+    if (!own_ns_path(path)) return TAWC_ENOSYS;
+    TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+    struct stat st;
+    long e = table_path(scratch->buf[0], tawcroot_namespace.mnt_ns);
+    if (!e) e = TAWC_RAW(TAWC_SYS_fstatat, AT_FDCWD, (long)scratch->buf[0], (long)&st, 0, 0, 0);
+    if (e < 0) return e;
+    size_t n = 0;
+    if (tawc_str_append(out, cap, &n, "mnt:[") ||
+        tawc_str_append_dec(out, cap, &n, (unsigned long)st.st_ino) ||
+        tawc_str_append(out, cap, &n, "]")) return TAWC_ENAMETOOLONG;
+    return (long)n;
+}
+
+long tawcroot_mounts_setns(int fd)
+{
+    if (!g_tab || tawcroot_fd_is_reserved(fd)) return TAWC_EPERM;
+    TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+    char *path = scratch->buf[0], *want = scratch->buf[1];
+    long n = tawcroot_proc_fd_to_host_path(fd, path, TAWCROOT_PATH_SCRATCH_SIZE);
+    if (n < 0) return n;
+    uint32_t ns[2] = { 0, 0 };
+    long e = store_path(want, "/mntns/");
+    if (e) return e;
+    if (tawc_starts_with(path, want)) {
+        const char *p = path + tawc_strlen(want);
+        for (int k = 0; k < 2; ++k, ++p)
+            while (*p >= '0' && *p <= '9') ns[k] = ns[k] * 10 + (uint32_t)(*p++ - '0');
+        if (!ns[0]) return TAWC_EPERM;
+    }
+    e = table_path(want, ns);
+    if (e) return e;
+    if (!tawc_streq(path, want)) return TAWC_EPERM;
+    if (ns[0] == tawcroot_namespace.mnt_ns[0] && ns[1] == tawcroot_namespace.mnt_ns[1]) return 0;
+    if (!own_view()) return TAWC_EINVAL;   /* a CLONE_VM child shares our table */
+
+    uint32_t old[2] = { tawcroot_namespace.mnt_ns[0], tawcroot_namespace.mnt_ns[1] };
+    while (__atomic_exchange_n(&g_syncing, 1, __ATOMIC_ACQUIRE)) TAWC_RAW(__NR_sched_yield, 0, 0, 0, 0, 0, 0);
+    tawcroot_namespace.mnt_ns[0] = ns[0];
+    tawcroot_namespace.mnt_ns[1] = ns[1];
+    e = map_table(0);   /* the old mapping stays, as in unshare */
+    if (e) {
+        tawcroot_namespace.mnt_ns[0] = old[0];
+        tawcroot_namespace.mnt_ns[1] = old[1];
+    } else {
+        /* Tables number their mounts alike: the ids say nothing here */
+        for (size_t i = 0; i < tawcroot_n_binds; ++i)
+            if (tawcroot_binds[i].mount_id && tawcroot_binds[i].active) drop(&tawcroot_binds[i]);
+        g_seen = 0;
+    }
+    __atomic_store_n(&g_syncing, 0, __ATOMIC_RELEASE);
+    if (!e) tawcroot_mounts_sync();
+    return e;
 }
 
 /* --- mount(2) ----------------------------------------------------------- */
@@ -442,6 +603,17 @@ static long bind_submounts(const char *gsource, const char *abs, uint32_t first,
     return 0;
 }
 
+/* The host unpacks Android's modules into the guest's /apex and marks it
+ * (rootless_prep.cpp): init's tmpfs would hide them. */
+static int provided(const char *abs)
+{
+    if (!tawc_streq(abs, "/apex") && !tawc_streq(abs, "/bootstrap-apex")) return 0;
+    long fd = tawc_openat(tawcroot_rootfs_fd, "apex/.tawcroot-provided", O_PATH | O_CLOEXEC | O_NOFOLLOW, 0);
+    if (fd < 0) return 0;
+    tawc_close((int)fd);
+    return 1;
+}
+
 static long do_mount(const char *gsource, const char *gtarget, const char *gtype,
                      unsigned long flags, const char *gdata, char *abs, char *buf)
 {
@@ -489,6 +661,7 @@ static long do_mount(const char *gsource, const char *gtarget, const char *gtype
      * gets the existing view. */
     for (size_t k = 0; k < sizeof api / sizeof api[0]; ++k)
         if (tawc_streq(abs, api[k])) return 0;
+    if (provided(abs)) return 0;
     char type[32], source[64];
     if (!gtype || tawc_copy_string_from_guest(type, sizeof type, gtype) < 0) return TAWC_EFAULT;
     /* An empty directory is a faithful tmpfs/ramfs, and enough of an
@@ -510,17 +683,20 @@ long tawcroot_mounts_mount(const char *gsource, const char *gtarget, const char 
                            unsigned long flags, const char *gdata)
 {
     if (!g_tab) return TAWC_EPERM;
-    /* Propagation types: every emulated mount is private to its table. */
+    /* Propagation types are fixed, see propagate() */
     if ((flags & (MS_SHARED | MS_PRIVATE | MS_SLAVE | MS_UNBINDABLE)) &&
         !(flags & (MS_BIND | MS_MOVE | MS_REMOUNT)))
         return 0;
     TAWCROOT_PATH_SCRATCH_AUTO(scratch);
     tawcroot_mounts_sync();
     __atomic_add_fetch(&g_mounting, 1, __ATOMIC_ACQUIRE);
-    long fd = lock(2 /*LOCK_EX*/);
-    long e = fd < 0 ? fd :
-        do_mount(gsource, gtarget, gtype, flags, gdata, scratch->buf[2], scratch->buf[3]);
-    if (fd >= 0) tawc_close((int)fd);
+    struct peers peers;
+    long e = peers_open(&peers);
+    if (!e) {
+        e = do_mount(gsource, gtarget, gtype, flags, gdata, scratch->buf[2], scratch->buf[3]);
+        propagate(&peers);
+        peers_close(&peers);
+    }
     __atomic_sub_fetch(&g_mounting, 1, __ATOMIC_RELEASE);
     if (!e) notify();
     return e;
@@ -535,8 +711,9 @@ long tawcroot_mounts_umount(const char *gtarget, int flags)
     tawcroot_mounts_sync();
     long e = guest_target(gtarget, abs, 1);
     if (e) return e == TAWC_ENOENT ? e : TAWC_ENOSYS;
-    long fd = lock(2 /*LOCK_EX*/);
-    if (fd < 0) return fd;
+    struct peers peers;
+    e = peers_open(&peers);
+    if (e < 0) return e;
     int i = at(abs);
     if (i >= 0) {
         struct entry *m = &g_tab->e[i];
@@ -550,8 +727,9 @@ long tawcroot_mounts_umount(const char *gtarget, int flags)
         }
         memset(m, 0, sizeof *m);
         bump();
+        propagate(&peers);
     }
-    tawc_close((int)fd);
+    peers_close(&peers);
     if (i >= 0) notify();
     return i >= 0 ? 0 : TAWC_ENOSYS;
 }

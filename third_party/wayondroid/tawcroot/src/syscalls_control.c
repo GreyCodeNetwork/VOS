@@ -24,6 +24,7 @@
 #include <sys/mount.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include "io.h"
 #include "path.h"
 #include "mounts.h"
@@ -37,6 +38,7 @@
 #include "signal_shadow.h"
 #include "syscalls_control.h"
 #include "sysnr.h"
+#include "tawc_string.h"
 #include "usercopy.h"
 
 #ifndef PR_GET_SECCOMP
@@ -383,6 +385,38 @@ static long handle_mount(const tawcroot_syscall_args *args, ucontext_t *uc)
 		(const char *)args->c, flags, (const char *)args->e);
 }
 
+/* Android 16's ueventd reads devices through a private sysfs mount: fsopen,
+ * fsmount, fspick to change its flags, then openat below it. In an init
+ * session each of those is a descriptor of the /sys the guest has. Other
+ * file systems and sessions get ENOSYS, see new_mount_api. */
+static long handle_fscontext(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	if (!(tawcroot_namespace.session & TAWC_NS_INIT_SESSION)) return TAWC_ENOSYS;
+	if (args->nr == 430 /* fsopen */) {
+		char type[8];
+		if (tawc_copy_string_from_guest(type, sizeof type, (const char *)args->a) < 0 ||
+		    !tawc_streq(type, "sysfs")) return TAWC_ENOSYS;
+		return tawc_openat(AT_FDCWD, "/sys", O_PATH | O_DIRECTORY | (args->b & 1 ? O_CLOEXEC : 0), 0);
+	}
+	struct statfs fs;
+	if (TAWC_RAW(TAWC_SYS_fstatfs, args->a, (long)&fs, 0, 0, 0, 0) < 0 ||
+	    fs.f_type != 0x62656572 /* sysfs */) return TAWC_ENOSYS;
+	if (args->nr == 431 /* fsconfig */) return 0;
+	const long cloexec = args->nr == 432 ? args->b & 1 : args->c & 1; /* fsmount, fspick */
+	return tawc_fcntl((int)args->a, cloexec ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
+}
+
+/* Android 14's init keeps two mount namespaces and moves itself and its
+ * services between them. */
+static long handle_setns(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	if (!(tawcroot_namespace.session & TAWC_NS_INIT_SESSION) ||
+	    (args->b && args->b != 0x20000 /* CLONE_NEWNS */)) return TAWC_EPERM;
+	return tawcroot_mounts_setns((int)args->a);
+}
+
 static long handle_umount(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
 	(void)uc;
@@ -414,7 +448,8 @@ void tawcroot_control_register(void)
 	 * to mount(2) and /proc/self/mountinfo, which we emulate. */
 	static const int new_mount_api[] = { 428, 429, 430, 431, 432, 433, 442, 457, 458 };
 	for (size_t i = 0; i < sizeof new_mount_api / sizeof new_mount_api[0]; i++)
-		tawcroot_dispatch_install(new_mount_api[i], tawcroot_deny_enosys);
+		tawcroot_dispatch_install(new_mount_api[i], new_mount_api[i] >= 430 && new_mount_api[i] <= 433 ?
+			handle_fscontext : tawcroot_deny_enosys);
 	tawcroot_dispatch_install(TAWC_SYS_seccomp,         handle_seccomp);
 	tawcroot_dispatch_install(TAWC_SYS_prctl,           handle_prctl);
 	tawcroot_dispatch_install(TAWC_SYS_rt_sigaction,    handle_rt_sigaction);
@@ -477,5 +512,5 @@ void tawcroot_control_register(void)
 	tawcroot_dispatch_install(TAWC_SYS_pivot_root,      tawcroot_deny_eperm);
 	tawcroot_dispatch_install(TAWC_SYS_mount,           handle_mount);
 	tawcroot_dispatch_install(TAWC_SYS_umount2,         handle_umount);
-	tawcroot_dispatch_install(TAWC_SYS_setns,           tawcroot_deny_eperm);
+	tawcroot_dispatch_install(TAWC_SYS_setns,           handle_setns);
 }

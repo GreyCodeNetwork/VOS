@@ -18,6 +18,7 @@
 #include "io.h"
 #include "raw_sys.h"
 #include "syscalls_control.h"
+#include "bpf.h"
 #include "syscalls_exec.h"
 #include "syscalls_fs.h"
 #include "syscalls_socket.h"
@@ -84,6 +85,7 @@ void tawcroot_dispatch_init(void)
 	tawcroot_fs_register();
 	tawcroot_fd_register();
 	tawcroot_control_register();
+	tawcroot_bpf_register();
 	tawcroot_exec_register();
 	tawcroot_socket_register();
 	tawcroot_chroot_register();

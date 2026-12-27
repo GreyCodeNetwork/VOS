@@ -14,6 +14,15 @@ void tawcroot_mounts_sync(void);
  * to a private copy of its mount table. 0 or -errno. */
 long tawcroot_mounts_unshare(void);
 
+/* A mount namespace is its table file. The caller's own /proc/<pid>/ns/mnt
+ * opens as that file and reads as "mnt:[<inode>]"; setns() on such an fd
+ * moves this process (and later forks and execs) to its table. The first
+ * two answer TAWC_ENOSYS for any other path, setns TAWC_EPERM for any
+ * other fd. */
+long tawcroot_mounts_ns_open(const char *path, int flags);
+long tawcroot_mounts_ns_link(const char *path, char *out, size_t cap);
+long tawcroot_mounts_setns(int fd);
+
 /* mount(2)/umount2(2) in an init session. Guest pointers. */
 long tawcroot_mounts_mount(const char *source, const char *target,
 			   const char *type, unsigned long flags,

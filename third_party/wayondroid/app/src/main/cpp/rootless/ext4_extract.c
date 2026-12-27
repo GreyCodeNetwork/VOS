@@ -45,6 +45,7 @@
 struct fs {
     int fd;
     uint64_t image_size;
+    uint64_t base;  // where the filesystem starts in the file
     uint32_t block_size;
     uint32_t inodes_per_group;
     uint32_t inode_size;
@@ -89,7 +90,7 @@ static int read_at(struct fs *fs, void *out, size_t len, uint64_t off)
     if (off > fs->image_size || fs->image_size - off < len) return fail(fs, "read past the end of the image");
     size_t done = 0;
     while (done < len) {
-        ssize_t n = pread(fs->fd, (uint8_t *)out + done, len - done, (off_t)(off + done));
+        ssize_t n = pread(fs->fd, (uint8_t *)out + done, len - done, (off_t)(fs->base + off + done));
         if (n <= 0) return fail(fs, "read image: %s", n ? strerror(errno) : "short read");
         done += (size_t)n;
     }
@@ -410,7 +411,8 @@ static int extract_dir(struct fs *fs, uint32_t ino, int dirfd, const char *rel, 
     return rv;
 }
 
-int vine_ext4_extract(const char *image, const char *dest, const char *owners_path, char *err, unsigned long err_len)
+int vine_ext4_extract_at(const char *image, unsigned long long offset, unsigned long long size,
+                         const char *dest, const char *owners_path, char *err, unsigned long err_len)
 {
     struct fs fs = { .fd = -1, .root_fd = -1, .err = err, .err_len = err_len };
     if (err_len) err[0] = 0;
@@ -423,7 +425,12 @@ int vine_ext4_extract(const char *image, const char *dest, const char *owners_pa
         fail(&fs, "stat %s: %s", image, strerror(errno));
         goto out;
     }
-    fs.image_size = (uint64_t)ist.st_size;
+    if (offset > (uint64_t)ist.st_size || size > (uint64_t)ist.st_size - offset) {
+        fail(&fs, "%s: the filesystem lies outside the file", image);
+        goto out;
+    }
+    fs.base = offset;
+    fs.image_size = size ? size : (uint64_t)ist.st_size - offset;
     if (read_at(&fs, sb, sizeof sb, 1024)) goto out;
     if (le16(sb + 56) != 0xef53) {
         fail(&fs, "%s is not an ext2/3/4 image", image);
@@ -482,6 +489,11 @@ out:
     if (fs.root_fd >= 0) close(fs.root_fd);
     close(fs.fd);
     return rv;
+}
+
+int vine_ext4_extract(const char *image, const char *dest, const char *owners_path, char *err, unsigned long err_len)
+{
+    return vine_ext4_extract_at(image, 0, 0, dest, owners_path, err, err_len);
 }
 
 #ifdef VINE_EXT4_EXTRACT_MAIN

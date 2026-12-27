@@ -130,6 +130,18 @@ target_compile_options(vine_vold_shim PRIVATE -fvisibility=hidden)
 target_link_libraries(vine_vold_shim PRIVATE dl)
 target_link_options(vine_vold_shim PRIVATE -Wl,-z,max-page-size=16384)
 
+# Preloaded into the apexd of Android 14 and later: its modules are already unpacked
+add_library(vine_apexd_shim SHARED rootless/apexd_shim.c)
+target_compile_options(vine_apexd_shim PRIVATE -fvisibility=hidden)
+target_link_libraries(vine_apexd_shim PRIVATE dl)
+target_link_options(vine_apexd_shim PRIVATE -Wl,-z,max-page-size=16384)
+
+# The same way into the composer of those images
+add_library(vine_hwc_shim SHARED rootless/hwc_shim.c)
+target_compile_options(vine_hwc_shim PRIVATE -fvisibility=hidden)
+target_link_libraries(vine_hwc_shim PRIVATE dl)
+target_link_options(vine_hwc_shim PRIVATE -Wl,-z,max-page-size=16384)
+
 foreach(tool vine_wl vine_lmkd vine_mediascan vine_pulse vine_hal_service)
     set_target_properties(${tool} PROPERTIES PREFIX "lib" SUFFIX ".so" OUTPUT_NAME "${tool}")
     if(CMAKE_LIBRARY_OUTPUT_DIRECTORY)

@@ -361,6 +361,10 @@ static std::vector<std::string> binds(const Layout& l) {
         out.push_back("-b");
         out.push_back(b);
     }
+    if (is_directory(l.work + "/bpf")) {
+        out.push_back("-b");
+        out.push_back(l.work + "/bpf:/sys/fs/bpf");
+    }
     // VOS: the phone folder shared with the guest (see patch_helper.py)
     if (const auto shared = read_file(l.instance + "/vos.shared")) {
         std::string host = *shared;

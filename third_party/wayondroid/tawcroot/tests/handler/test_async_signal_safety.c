@@ -83,6 +83,7 @@ static const char *const handler_objs[] = {
 	"syscalls_fs.c.o",
 	"syscalls_fd.c.o",
 	"syscalls_control.c.o",
+	"bpf.c.o",
 	"syscalls_socket.c.o",
 	"syscalls_exec.c.o",
 	"exec_handler.c.o",

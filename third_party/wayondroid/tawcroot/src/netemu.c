@@ -26,6 +26,7 @@
 #include <linux/rtnetlink.h>
 #include <linux/genetlink.h>
 #include <linux/nl80211.h>
+#include <linux/xfrm.h>
 #include "cgroup.h"
 #include "errno_neg.h"
 #include "fdtab.h"
@@ -78,7 +79,7 @@
 #define NE_LINKS 4
 #define NE_ADDRS 32
 #define NE_SUBS 64
-#define NE_MAX_IOV 16
+#define NE_MAX_IOV 40   /* a routing rule of netd is one piece per attribute */
 #define NE_OUT_CAP TAWCROOT_PATH_SCRATCH_SIZE
 #define NE_NL80211_ID 26
 #define NE_NL80211_GRP_SCAN 21
@@ -88,6 +89,7 @@
 
 struct ne_link { int32_t index; uint32_t flags, mtu; uint16_t type; uint8_t mac[6]; char name[16]; };
 struct ne_addr { int32_t index; uint8_t family, prefix, scope, used; uint32_t flags; uint8_t addr[16]; };
+#define NE_XFRM 3   /* is_genl of a NETLINK_XFRM stub */
 struct ne_sub { uint32_t port, groups; uint8_t is_genl, pad[3]; };
 struct ne_state {
 	uint32_t magic, next_port;
@@ -207,7 +209,7 @@ static void state_close(struct ne_map *m)
 static size_t stub_prefix(char *out, size_t cap, int kind)
 {
 	size_t n = 0;
-	const char *tag = kind == 2 ? "tawcrtpk." : kind == 1 ? "tawcrtgn." : "tawcrtnl.";
+	const char *tag = kind == NE_XFRM ? "tawcrtxf." : kind == 2 ? "tawcrtpk." : kind == 1 ? "tawcrtgn." : "tawcrtnl.";
 	(void)tawc_str_append(out, cap, &n, tag);
 	(void)tawc_str_append_dec(out, cap, &n, tawcroot_namespace.init_pid);
 	(void)tawc_str_append(out, cap, &n, ".");
@@ -233,7 +235,7 @@ static uint32_t stub_port_kind(long fd, int *out_genl)
 	    un.family != NE_UNIX || len <= sizeof(uint16_t) + 1 || un.path[0])
 		return 0;
 	size_t end = len - sizeof(uint16_t);
-	for (int k = 0; k < 3; ++k) {
+	for (int k = 0; k <= NE_XFRM; ++k) {
 		char pre[48];
 		size_t n = stub_prefix(pre, sizeof pre, k);
 		if (end <= 1 + n || memcmp(un.path + 1, pre, n)) continue;
@@ -681,6 +683,16 @@ static void rt_request(struct ne_state *s, const struct nlmsghdr *h, struct ne_o
 	if (err || (h->nlmsg_flags & NLM_F_ACK)) out_ack(o, h, err);
 }
 
+/* IPsec. Nothing is ever installed, so clearing it succeeds: Android 16's
+ * netd quits otherwise. Adding or reading an association is refused, or a
+ * VPN app would believe its traffic is encrypted. */
+static void xfrm_request(const struct nlmsghdr *h, struct ne_out *o)
+{
+	if (h->nlmsg_type < XFRM_MSG_BASE) return;
+	int clear = h->nlmsg_type == XFRM_MSG_FLUSHSA || h->nlmsg_type == XFRM_MSG_FLUSHPOLICY;
+	if (!clear || (h->nlmsg_flags & NLM_F_ACK)) out_ack(o, h, clear ? 0 : TAWC_EPERM);
+}
+
 /* ---- genetlink (nlctrl + nl80211) requests ---- */
 
 static void genl_start(struct ne_msg *m, uint16_t type, uint16_t flags, uint32_t seq,
@@ -1073,7 +1085,8 @@ static long nl_write(long fd, uint32_t port, int is_genl, const struct ne_iov *i
 	for (off = 0; off + NLMSG_HDRLEN <= total;) {
 		const struct nlmsghdr *h = (const struct nlmsghdr *)(in + off);
 		if (h->nlmsg_len < NLMSG_HDRLEN || off + h->nlmsg_len > total) break;
-		if (is_genl) genl_request(map.s, h, &o);
+		if (is_genl == NE_XFRM) xfrm_request(h, &o);
+		else if (is_genl) genl_request(map.s, h, &o);
 		else rt_request(map.s, h, &o);
 		off += NLMSG_ALIGN(h->nlmsg_len);
 	}
@@ -1177,6 +1190,8 @@ long tawcroot_netemu_socket(long domain, long type, long proto)
 	int is_genl = -1;
 	if (domain == NE_NETLINK && (proto == NETLINK_ROUTE || proto == NETLINK_GENERIC))
 		is_genl = (proto == NETLINK_GENERIC) ? 1 : 0;
+	else if (domain == NE_NETLINK && proto == NETLINK_XFRM)
+		is_genl = NE_XFRM;
 	else if (domain == NE_PACKET)
 		is_genl = 2;
 	else
@@ -1462,6 +1477,9 @@ long tawcroot_netemu_call(const tawcroot_syscall_args *a, ucontext_t *uc)
 			iov[0].base = (uint64_t)a->b;
 			iov[0].len = (uint64_t)a->c;
 			return pkt_write(a->a, port, iov, 1);
+		case __NR_writev:
+			n = gather(iov, (uint64_t)a->b, (uint64_t)a->c);
+			return n < 0 ? n : pkt_write(a->a, port, iov, (int)n);
 		case TAWC_SYS_sendmsg:
 			if (!a->b || tawc_copy_from_guest(&mh, sizeof mh, (const void *)(uintptr_t)a->b) < 0)
 				return TAWC_EFAULT;
@@ -1523,6 +1541,9 @@ long tawcroot_netemu_call(const tawcroot_syscall_args *a, ucontext_t *uc)
 		iov[0].base = (uint64_t)a->b;
 		iov[0].len = (uint64_t)a->c;
 		return nl_write(a->a, port, is_genl, iov, 1);
+	case __NR_writev:
+		n = gather(iov, (uint64_t)a->b, (uint64_t)a->c);
+		return n < 0 ? n : nl_write(a->a, port, is_genl, iov, (int)n);
 	case TAWC_SYS_sendmsg:
 		if (!a->b || tawc_copy_from_guest(&mh, sizeof mh, (const void *)(uintptr_t)a->b) < 0)
 			return TAWC_EFAULT;
@@ -1557,6 +1578,13 @@ long tawcroot_netemu_read(const tawcroot_syscall_args *a, ucontext_t *uc)
 	if (r != TAWC_ENOSYS) return r;
 	if ((r = tawcroot_wait_fd((int)a->a, 1 /*POLLIN*/, uc))) return r;
 	return TAWC_RAW(TAWC_SYS_read, a->a, a->b, a->c, 0, 0, 0);
+}
+
+/* netd's requests, from Android 14 on */
+long tawcroot_netemu_writev(const tawcroot_syscall_args *a, ucontext_t *uc)
+{
+	long r = tawcroot_netemu_call(a, uc);
+	return r != TAWC_ENOSYS ? r : TAWC_RAW(__NR_writev, a->a, a->b, a->c, 0, 0, 0);
 }
 
 long tawcroot_netemu_setsockopt(const tawcroot_syscall_args *a, ucontext_t *uc)
@@ -1935,7 +1963,8 @@ long tawcroot_netemu_setup(void)
 
 	/* Stub reads and writes go by fd, above the floor; setsockopt
 	 * everywhere (SO_MARK). */
-	if ((e = tawcroot_install_fd_floor_filter(TAWC_SYS_read, 0)) < 0) return e;
+	if ((e = tawcroot_install_fd_floor_filter(TAWC_SYS_read, 0)) < 0 ||
+	    (e = tawcroot_install_fd_floor_filter(__NR_writev, 0)) < 0) return e;
 	if (!(ns->session & TAWC_NS_CG_WRITE_TRAP)) {
 		if ((e = tawcroot_install_fd_floor_filter(TAWC_SYS_write, 0)) < 0) return e;
 		ns->session |= TAWC_NS_CG_WRITE_TRAP;

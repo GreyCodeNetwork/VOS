@@ -51,3 +51,4 @@ long tawcroot_netemu_ioctl(int fd, unsigned cmd, long arg);
 /* Lazy handlers (trapped from setup on). */
 long tawcroot_netemu_setsockopt(const tawcroot_syscall_args *a, ucontext_t *uc);
 long tawcroot_netemu_read(const tawcroot_syscall_args *a, ucontext_t *uc);
+long tawcroot_netemu_writev(const tawcroot_syscall_args *a, ucontext_t *uc);

@@ -16,6 +16,9 @@ extern "C" {
 int vine_ext4_extract(const char *image, const char *dest, const char *owners_path,
                       char *err, unsigned long err_len);
 
+int vine_ext4_extract_at(const char *image, unsigned long long offset, unsigned long long size,
+                         const char *dest, const char *owners_path, char *err, unsigned long err_len);
+
 #ifdef __cplusplus
 }
 #endif
