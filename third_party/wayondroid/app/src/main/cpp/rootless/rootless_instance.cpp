@@ -2,9 +2,12 @@
 #include "../utils/vine_utils.h"
 #include "../display/vinefb.h"
 
+#include <memory>
+#include <map>
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <ctime>
 #include <cstdio>
 #include <cstring>
 #include <climits>
@@ -394,7 +397,12 @@ bool Instance::launch_init(std::string* error) {
     std::vector<std::string> argv = {cfg_.lib_dir + "/libtawcroot.so", "-r", layout_.rootfs, "--init", "--all-caps", "--fake-net", "--cgroup", "--owners"};
     for (const auto& b : binds(layout_)) argv.push_back(b);
     for (const char* a : {"--", "/system/bin/init", "second_stage"}) argv.push_back(a);
-    const auto env = guest_env();
+    auto env = guest_env();
+    // Android 10's init stops without these from the first stage
+    timespec ts{};
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    env.push_back("INIT_STARTED_AT=" + std::to_string((int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec));
+    env.push_back("INIT_SELINUX_TOOK=0");
 
     int report[2];
     if (pipe2(report, O_CLOEXEC) != 0) {
@@ -533,9 +541,59 @@ bool Instance::resume() {
     return true;
 }
 
+// VOS: what the session has mounted by now, as binds. A command run from outside is not part of the
+// session, and Android 10, 16 and 17 have little to run before /apex and /linkerconfig are there.
+// The tables are tawcroot's (struct table in tawcroot/src/mounts.c).
+static void add_session_mounts(const Layout& l, pid_t init, std::vector<std::string>* out) {
+    struct Entry {
+        uint32_t id, ro, shared, pad;
+        char dst[256], src[256], type[32], source[64];
+    };
+    struct Table {
+        uint32_t magic, gen, next_id, peer;
+        Entry e[64];
+    };
+    constexpr uint32_t kMagic = 0x4d4e5431;
+    const std::string store = l.rootfs.substr(0, l.rootfs.rfind('/')) + "/tawcroot";
+    const auto load = [](const std::string& path, Table* t) {
+        const auto raw = read_file(path);
+        if (!raw || raw->size() != sizeof *t) return false;
+        memcpy(t, raw->data(), sizeof *t);
+        return t->magic == kMagic;
+    };
+    auto table = std::make_unique<Table>();
+    if (!load(store + "/mounts", table.get())) return;
+    // The namespace init starts the services in, if it made one
+    if (table->peer && init > 0) {
+        auto services = std::make_unique<Table>();
+        if (load(store + "/mntns/" + std::to_string(init) + "." + std::to_string(table->peer), services.get()))
+            table = std::move(services);
+    }
+    std::map<std::string, const Entry*> top;   // the latest mount on a directory is the one seen
+    for (const Entry& e : table->e) {
+        if (!e.id || !memchr(e.dst, 0, sizeof e.dst) || !memchr(e.src, 0, sizeof e.src)) continue;
+        if (!e.dst[0] || strchr(e.dst, ':') || strchr(e.src, ':') || access(e.src, F_OK) != 0) continue;
+        const Entry*& t = top[std::string("/") + e.dst];
+        if (!t || t->id < e.id) t = &e;
+    }
+    // Not the binds they cover
+    for (size_t i = 0; i + 1 < out->size();) {
+        const std::string& spec = (*out)[i + 1];
+        if ((*out)[i] == "-b" && top.count(spec.substr(spec.find(':') + 1)))
+            out->erase(out->begin() + (long)i, out->begin() + (long)i + 2);
+        else
+            i += (*out)[i] == "-b" ? 2 : 1;
+    }
+    for (const auto& [dst, e] : top) {
+        out->push_back("-b");
+        out->push_back(std::string(e->src) + ":" + dst + (e->ro ? ":ro" : ""));
+    }
+}
+
 std::vector<std::string> Instance::exec_argv(const std::vector<std::string>& argv) const {
     std::vector<std::string> out = {cfg_.lib_dir + "/libtawcroot.so", "-r", layout_.rootfs, "--owners"};
     for (const auto& b : binds(layout_)) out.push_back(b);
+    add_session_mounts(layout_, init_pid_, &out);
     for (const char* a : {"--", "/system/bin/sh", "-c", "exec \"$@\"", "sh"}) out.push_back(a);
     out.insert(out.end(), argv.begin(), argv.end());
     return out;

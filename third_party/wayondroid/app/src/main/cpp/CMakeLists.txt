@@ -116,7 +116,8 @@ target_link_options(vine_pulse PRIVATE -pie -static-libstdc++ -Wl,-z,max-page-si
 # Copied into the guest as its audio HAL service on hosts without AArch32 (the image's is 32-bit only)
 add_executable(vine_hal_service rootless/hal_service.cpp)
 target_link_libraries(vine_hal_service PRIVATE dl)
-target_link_options(vine_hal_service PRIVATE -pie -static-libstdc++ -Wl,-z,max-page-size=16384)
+# snd_pcm_htimestamp stands before libasound's own on Android 10
+target_link_options(vine_hal_service PRIVATE -pie -Wl,--export-dynamic-symbol=snd_pcm_htimestamp -static-libstdc++ -Wl,-z,max-page-size=16384)
 
 # Copied into the guest as gralloc.vine: gralloc.default with padded buffer heights
 add_library(vine_gralloc SHARED rootless/gralloc_shim.c rootless/gralloc_gpu.c)
@@ -129,6 +130,12 @@ add_library(vine_vold_shim SHARED rootless/vold_fuse_shim.c)
 target_compile_options(vine_vold_shim PRIVATE -fvisibility=hidden)
 target_link_libraries(vine_vold_shim PRIVATE dl)
 target_link_options(vine_vold_shim PRIVATE -Wl,-z,max-page-size=16384)
+
+# As well, into Android 10's: without sdcardfs
+add_library(vine_vold_q_shim SHARED rootless/vold_q_shim.c)
+target_compile_options(vine_vold_q_shim PRIVATE -fvisibility=hidden)
+target_link_libraries(vine_vold_q_shim PRIVATE dl)
+target_link_options(vine_vold_q_shim PRIVATE -Wl,-z,max-page-size=16384)
 
 # Preloaded into the apexd of Android 14 and later: its modules are already unpacked
 add_library(vine_apexd_shim SHARED rootless/apexd_shim.c)

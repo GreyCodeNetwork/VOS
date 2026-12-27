@@ -214,9 +214,10 @@ bool nb_llvm_cpu(const std::string& R, std::string* error) {
 // android_wlegl, so frames stay on the GPU. zygote must not preload the
 // driver, or its kumquat socket leaks into every fork and zygote's fd
 // check aborts.
-std::string waydroid_prop(int dpi, bool gpu) {
+// `angle` is false on Android 10 without a GPU, whose vendor image has SwiftShader for GLES
+std::string waydroid_prop(int dpi, bool gpu, bool angle) {
     return std::string(gpu ? "ro.hardware.gralloc=vine\n" : "ro.hardware.gralloc=default\n") +
-           "ro.hardware.egl=angle\n" +
+           (angle ? "ro.hardware.egl=angle\n" : "ro.hardware.egl=swiftshader\ndebug.hwui.renderer=skiagl\n") +
            (gpu ? "ro.hardware.vulkan=gfxstream\nro.vendor.vine.gpu=1\nro.zygote.disable_gl_preload=true\n" : "ro.hardware.vulkan=lvp\n") +
            "sys.use_memfd=true\n"
            // Codec2 takes linear buffers from DMA-BUF heaps, which apps
@@ -232,7 +233,7 @@ std::string waydroid_prop(int dpi, bool gpu) {
            "ro.surface_flinger.max_frame_buffer_acquired_buffers=4\n"
            // Give SurfaceFlinger 9.1ms instead of 5.1ms within an 11.1ms 90Hz vsync window.
            "ro.surface_flinger.vsync_sf_event_phase_offset_ns=2000000\n"
-           "ro.opengles.version=196610\n"
+           + (angle ? "ro.opengles.version=196610\n" : "ro.opengles.version=196608\n") +
            "ro.sf.lcd_density=" + std::to_string(dpi) + "\n"
            "waydroid.background_start=false\n"
            "waydroid.stub_sensors_hal=1\n";
@@ -902,6 +903,168 @@ bool prepare_sealed_apexes(const Layout& l, const PrepOptions& o, std::string* e
 
 } // namespace
 
+// ---- Android 10 images. From NestBox (scripts/patch_helper_q.py), with VOS's own libvine_vold_q_shim ----
+namespace {
+
+// Its init.rc is in the root directory
+
+bool nb_q_image(const std::string& R) {
+    return is_regular_file(R + "/init.rc") && !is_regular_file(R + "/system/etc/init/hw/init.rc");
+}
+
+uint32_t nb_q_num(const std::string& s, size_t at, int bytes) {
+    uint32_t v = 0;
+    for (int i = 0; i < bytes; ++i) v |= static_cast<uint32_t>(static_cast<unsigned char>(s[at + static_cast<size_t>(i)])) << (8 * i);
+    return v;
+}
+
+void nb_q_put(std::string& s, uint32_t v, int bytes) {
+    for (int i = 0; i < bytes; ++i) s += static_cast<char>((v >> (8 * i)) & 0xff);
+}
+
+bool nb_q_add_lib64(const std::string& apk, std::string* error) {
+    std::string z = read_file(apk).value_or("");
+    const std::string name = "lib/arm64-v8a/libempty_arm64.so";
+    const size_t end = z.rfind(std::string("PK\x05\x06", 4));
+    if (end == std::string::npos || z.size() - end < 22 || z.find("lib/arm64-v8a/") != std::string::npos) return true;
+    const uint32_t count = nb_q_num(z, end + 10, 2), size = nb_q_num(z, end + 12, 4), dir = nb_q_num(z, end + 16, 4);
+    if (dir < 16 || static_cast<size_t>(dir) + size != end || count >= 0xffff || z.compare(dir - 16, 16, "APK Sig Block 42") == 0) return true;
+    std::string same;
+    nb_q_put(same, 10, 2); nb_q_put(same, 0, 2); nb_q_put(same, 0, 2); nb_q_put(same, 0, 2); nb_q_put(same, 0x3a21, 2);
+    nb_q_put(same, 0, 4); nb_q_put(same, 0, 4); nb_q_put(same, 0, 4);
+    nb_q_put(same, static_cast<uint32_t>(name.size()), 2); nb_q_put(same, 0, 2);
+    const std::string local = std::string("PK\x03\x04", 4) + same + name;
+    std::string entry("PK\x01\x02\x0a\x00", 6);
+    entry += same;
+    nb_q_put(entry, 0, 2); nb_q_put(entry, 0, 2); nb_q_put(entry, 0, 2); nb_q_put(entry, 0, 4); nb_q_put(entry, dir, 4);
+    entry += name;
+    std::string tail("PK\x05\x06\x00\x00\x00\x00", 8);
+    nb_q_put(tail, count + 1, 2); nb_q_put(tail, count + 1, 2);
+    nb_q_put(tail, size + static_cast<uint32_t>(entry.size()), 4); nb_q_put(tail, dir + static_cast<uint32_t>(local.size()), 4);
+    nb_q_put(tail, 0, 2);
+    const std::string list = z.substr(dir, size);
+    z.resize(dir);
+    return write_mode(apk, z + local + list + entry + tail, 0644, error);
+}
+
+bool nb_q_prepare(const Layout& l, const PrepOptions& o, std::string* error) {
+    const std::string& R = l.rootfs;
+    if (!nb_q_image(R)) return true;
+    if (!remove_if_exists(R + "/apex", error) || !mkdirs_or_fail(R + "/apex", error)) return false;
+    chmod((R + "/apex").c_str(), 0755);
+    for (const char* kind : {"conf", "ctl", "pcm"}) {
+        const std::string file = std::string("/hw/libasound_module_") + kind + "_pulse.so";
+        const std::string from = R + "/vendor/lib64" + file, to = R + "/vendor/lib" + file;
+        if (is_regular_file(from) && is_regular_file(to) && !copy_mode(from, to, 0644, error)) return false;
+    }
+    if (o.host_has_32bit) return true;
+    if (!is_regular_file(R + "/init.zygote64.rc")) {
+        const auto z = read_file(R + "/init.zygote64_32.rc");
+        if (!z) return fail(error, "the image has neither init.zygote64.rc nor init.zygote64_32.rc");
+        if (!write_mode(R + "/init.zygote64.rc", zygote64_rc(*z), 0644, error)) return false;
+    }
+    const std::string hw = R + "/system/etc/init/hw";
+    if (!mkdirs_or_fail(hw, error) || !copy_mode(R + "/init.zygote64.rc", hw + "/init.zygote64.rc", 0644, error)) return false;
+    const std::string defaults = R + "/system/etc/prop.default";
+    for (const std::string& f : {defaults, R + "/vendor/default.prop"}) {
+        const auto text = read_file(f);
+        if (!text) continue;
+        const std::string edited = props_64bit_only(*text);
+        if (edited != *text && !write_mode(f, edited, 0644, error)) return false;
+    }
+    const std::string build = R + "/system/build.prop";
+    const std::string before = read_file(build).value_or("");
+    std::string after;
+    for (const std::string& line : split_lines(before)) {
+        if (line.compare(0, 23, "ro.product.cpu.abilist=") == 0) after += "ro.product.cpu.abilist=" + std::string(kAbi64) + "\n";
+        else if (line.compare(0, 25, "ro.product.cpu.abilist32=") == 0) after += "ro.product.cpu.abilist32=\n";
+        else after += line + "\n";
+    }
+    if (!nb_q_add_lib64(R + "/system/product/priv-app/Phonesky/Phonesky.apk", error)) return false;
+    return before.empty() || after == before || write_mode(build, after, 0644, error);
+}
+
+bool nb_q_finish(const Layout& l, const PrepOptions& o, bool audio, std::string* error) {
+    const std::string& R = l.rootfs;
+    if (!nb_q_image(R)) return true;
+    const std::string init_dir = R + "/system/product/etc/init";
+    std::string rc;
+    for (std::string line : split_lines(read_file(init_dir + "/vine-rootless.rc").value_or(""))) {
+        if (line.find("task_profiles") != std::string::npos) continue;
+        const std::string bind = "mount none /mnt/user/0 /storage ";
+        const size_t user = line.find(bind);
+        if (user != std::string::npos) line.replace(user, bind.size(), "mount none /mnt/runtime/default /storage ");
+        const size_t hub = line.find(" context_hub");
+        if (hub != std::string::npos) line.erase(hub, 12);
+        const std::string own = "service vendor.audio-hal ";
+        if (line.compare(0, own.size(), own) == 0) line = "service vendor.audio-hal-2-0 " + line.substr(own.size());
+        rc += line + "\n";
+    }
+    rc += "\nservice vendor.camera-provider-2-4 /system/bin/true\n"
+              "    class hal\n    disabled\n    oneshot\n    override\n";
+    if (!write_mode(init_dir + "/vine-rootless.rc", rc, 0644, error)) return false;
+    if (audio && !remove_if_exists(R + "/vendor/etc/init/android.hardware.audio@2.0-service.rc", error)) return false;
+
+    const std::string vk = R + "/vendor/lib64/hw/vulkan.gfxstream.so";
+    if (o.gpu) {
+        std::string so = read_file(vk).value_or("");
+        const std::string sync("\0libsync.so", 12), q("\0libnbq.so\0", 12);
+        const size_t at = so.find(sync);
+        if (at == std::string::npos) return fail(error, "Android 10's GPU driver could not be set up");
+        so.replace(at, sync.size(), q);
+        if (!write_mode(vk, so, 0644, error) ||
+            !copy_mode(o.lib_dir + "/libvine_q_gpu.so", R + "/vendor/lib64/libnbq.so", 0644, error) ||
+            !symlink_over("egl/libGLESv2_angle.so", R + "/vendor/lib64/libGLESv2_angle.so", error)) return false;
+        const std::string prop = R + "/vendor/waydroid.prop";
+        if (!write_mode(prop, read_file(prop).value_or("") + "service.sf.present_timestamp=0\n"
+                "debug.angle.feature_overrides_enabled=disableProgramBinary\n", 0644, error)) return false;
+    }
+
+    const std::string stagefright = R + "/system/lib64/libstagefright.so";
+    std::string code = read_file(stagefright).value_or("");
+    const std::string no_init("\x53\x02\x80\x12\xe8\x43\x40\xf9\x88\x04\x00\xb5\x35\x00\x00\x14", 16);
+    const size_t place = code.find(no_init);
+    if (place != std::string::npos && code.find(no_init, place + 4) == std::string::npos) {
+        code.replace(place, 4, std::string("\x13\x00\x80\x52", 4));
+        if (!write_mode(stagefright, code, 0644, error)) return false;
+    }
+
+    const std::string prop = R + "/system/product/build.prop";
+    const std::string props = read_file(l.instance + "/vos.prop").value_or("");
+    std::string text = read_file(prop).value_or("");
+    const size_t b = text.find("\n# vos-begin");
+    if (b != std::string::npos) text.erase(b);
+    while (!text.empty() && text.back() == '\n') text.pop_back();
+    text += std::string("\n# vos-begin\nro.apex.updatable=false\n") + "config.disable_cameraservice=true\n"
+            "waydroid.active_apps=Waydroid\n" + props + "\n# vos-end\n";
+    if (!write_mode(prop, text, 0644, error)) return false;
+
+    std::string q = "# emulated storage without sdcardfs or FUSE\n"
+                    "on post-fs-data\n"
+                    "    mkdir /data/media/0 0770 media_rw media_rw\n"
+                    "    mkdir /mnt/user/0 0755 root root\n"
+                    "    symlink /storage/emulated/0 /mnt/user/0/primary\n";
+    for (const char* view : {"default", "read", "write", "full"}) {
+        const std::string dir = std::string("/mnt/runtime/") + view;
+        q += "    mkdir " + dir + "/emulated 0755 root root\n"
+             "    mount none /data/media " + dir + "/emulated bind rec\n";
+    }
+    if (!write_mode(init_dir + "/vine-storage-q.rc", q, 0644, error)) return false;
+    const std::string shim = o.lib_dir + "/libvine_vold_q_shim.so", vold = R + "/system/etc/init/vold.rc";
+    const std::string first = "LD_PRELOAD /system/lib64/libvine_vold_shim.so";
+    std::string v = read_file(vold).value_or("");
+    const size_t at = v.find(first);
+    if (at == std::string::npos || !is_regular_file(shim)) return fail(error, "Android 10's vold could not be set up");
+    if (!copy_mode(shim, R + "/system/lib64/libvine_vold_q_shim.so", 0644, error)) return false;
+    if (v.find("libvine_vold_q_shim") == std::string::npos) {
+        v.insert(at + first.size(), ":/system/lib64/libvine_vold_q_shim.so");
+        if (!write_mode(vold, v, 0644, error)) return false;
+    }
+    return true;
+}
+
+} // namespace
+
 bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
     const std::string& R = l.rootfs;
     if (!o.gpu && !nb_llvm_cpu(R, error)) return false;
@@ -922,7 +1085,7 @@ bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
         closedir(d);
     }
 
-    if (!prepare_sealed_apexes(l, o, error)) return false;
+    if (!prepare_sealed_apexes(l, o, error) || !nb_q_prepare(l, o, error)) return false;
 
     if (!remove_if_exists(l.binderfs, error)) return false;
     for (const auto& dir : {l.binderfs, l.data, l.run, l.logs, l.instance + "/shared"}) {
@@ -950,7 +1113,8 @@ bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
     // Only for images whose audio HAL service is 32-bit (64_32 builds;
     // waydroid_arm64_only ships a 64-bit one)
     const bool own_audio_hal = !o.host_has_32bit && is_regular_file(hal_service) &&
-                               is_elf32(R + "/vendor/bin/hw/android.hardware.audio.service");
+                               (is_elf32(R + "/vendor/bin/hw/android.hardware.audio.service") ||
+                                is_elf32(R + "/vendor/bin/hw/android.hardware.audio@2.0-service"));
     if (!o.host_has_32bit) {
         for (const char* f : {"/system/build.prop", "/vendor/build.prop", "/vendor/odm/etc/build.prop"}) {
             const auto text = read_file(R + f);
@@ -965,7 +1129,7 @@ bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
             if (!write_mode(z + "/init.zygote64.rc", zygote64_rc(*z6432), 0644, error)) return false;
         }
         if (own_audio_hal && !copy_mode(hal_service, R + "/vendor/bin/hw/vine_hal_service", 0755, error)) return false;
-        if (!drop_32bit_services(R, own_audio_hal ? "android.hardware.audio.service" : "", error)) return false;
+        if (!drop_32bit_services(R, !own_audio_hal ? "" : nb_q_image(R) ? "android.hardware.audio" : "android.hardware.audio.service", error)) return false;
     }
     // waydroid_arm64_only declares the omx HAL but has no service for it:
     // mediaserver then waits for IOmx forever, and with it everything that
@@ -999,7 +1163,7 @@ bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
     // $R/product is an absolute symlink, its files are in system/product
     const std::string product_init = R + "/system/product/etc/init";
     if (!mkdirs_or_fail(product_init, error) || !write_mode(product_init + "/vine-rootless.rc", nb_audio_hals(R, rootless_rc(own_audio_hal, o.gpu, o.ram_mb)), 0644, error)) return false;
-    if (!write_mode(R + "/vendor/waydroid.prop", waydroid_prop(o.dpi, o.gpu), 0644, error)) return false;
+    if (!write_mode(R + "/vendor/waydroid.prop", waydroid_prop(o.dpi, o.gpu, o.gpu || !is_regular_file(R + "/vendor/lib64/egl/libEGL_swiftshader.so")), 0644, error)) return false;
     if (o.gpu && (!copy_mode(o.lib_dir + "/libvine_vk_gfxstream.so", hw + "/vulkan.gfxstream.so", 0644, error) ||
                   !copy_mode(o.lib_dir + "/libvine_gralloc.so", hw + "/gralloc.vine.so", 0644, error)))
         return false;
@@ -1033,7 +1197,7 @@ bool prepare_rootfs(const Layout& l, const PrepOptions& o, std::string* error) {
         if (!mkdirs_or_fail(R + d, error)) return false;
     }
     if (!mkdirs_or_fail(l.run + "/pulse", error)) return false;
-    return nb_apply_overlay(l, error);
+    return nb_apply_overlay(l, error) && nb_q_finish(l, o, own_audio_hal, error);
 }
 
 } // namespace vine::rootless

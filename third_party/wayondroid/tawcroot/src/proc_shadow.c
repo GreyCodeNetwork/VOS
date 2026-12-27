@@ -367,6 +367,11 @@ int tawcroot_proc_shadow_classify(const char *path)
 			return TAWCROOT_PROC_SHADOW_SELINUX_STATUS;
 		if (tawc_streq(path + 16, "enforce"))
 			return TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE;
+		/* Android 10 looks up the classes of its property
+		 * permissions here, and refuses every property without this. */
+		if (tawc_streq(path + 16, "deny_unknown") &&
+		    (tawcroot_namespace.session & TAWC_NS_INIT_SESSION))
+			return TAWCROOT_PROC_SHADOW_SELINUX_DENY_UNKNOWN;
 		return TAWCROOT_PROC_SHADOW_NONE;
 	}
 	if (!tawc_starts_with(path, "/proc/"))
@@ -741,6 +746,8 @@ long tawcroot_proc_shadow_open(int kind)
 		return open_selinux_status_shadow();
 	case TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE:
 		return memfd_from_bytes("tawcroot-selinux-enforce", "0", 1);
+	case TAWCROOT_PROC_SHADOW_SELINUX_DENY_UNKNOWN:
+		return memfd_from_bytes("tawcroot-selinux-deny-unknown", "0", 1);
 	default:
 		return TAWC_EINVAL;
 	}

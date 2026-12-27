@@ -24,7 +24,7 @@ grep -q nb_fast_direct "$SRC/src/fastpath.c" || "$PY" -I "$HERE/patch_tawcroot.p
 SOURCES=(sysv_sem sysv_shm proc_tcp namespace cgroup mounts uts netemu blocking ports main io strings
   filter filter_build handler dispatch rescue path path_scratch path_fold path_orchestrate path_resolve
   pathcache fdpath linkobjs fastpath stats proc_rewrite proc_shadow identity syscalls_fs syscalls_fd
-  gamepad binder owners linkstore dirent_filter syscalls_control chroot shm signal_shadow syscalls_socket
+  gamepad binder owners linkstore dirent_filter syscalls_control bpf chroot shm signal_shadow syscalls_socket
   usercopy loader_elf loader_map loader_stack loader_io_prod loader_exec proctitle exec_state
   exec_handler syscalls_exec supervisor)
 ASM=(aarch64_stub aarch64_loader_jump aarch64_fastpath)

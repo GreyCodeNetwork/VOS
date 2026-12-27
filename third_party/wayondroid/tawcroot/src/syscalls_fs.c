@@ -357,6 +357,25 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * "self/maps", ...) or openat(proc_dir_fd, "sys/kernel/overflowuid",
 	 * ...). One extra readlinkat per non-AT_FDCWD relative O_RDONLY-ish
 	 * open; only fires when the absolute classify didn't match. */
+	/* SELinux label requests (setexeccon, setfscreatecon...) written to
+	 * /proc/<task>/attr/<name>. The host refuses an app's writes and
+	 * nothing enforces the guest's policy, so they go to a throwaway memfd
+	 * (Android 10's init stops when setexeccon fails). From NestBox. */
+	if ((flags & O_ACCMODE) != O_RDONLY && (flags & O_PATH) == 0 && path &&
+	    (tawcroot_namespace.session & TAWC_NS_INIT_SESSION) &&
+	    tawc_starts_with(path, "/proc/")) {
+		static const char *const attr_tails[] = {
+			"/attr/exec", "/attr/fscreate", "/attr/keycreate", "/attr/sockcreate",
+		};
+		const size_t plen = tawc_strlen(path);
+		for (size_t ai = 0; ai < sizeof attr_tails / sizeof attr_tails[0]; ++ai) {
+			const size_t tl = tawc_strlen(attr_tails[ai]);
+			if (plen > tl && tawc_streq(path + plen - tl, attr_tails[ai]))
+				return tawc_memfd_create("tawcroot-selinux-attr",
+							 (flags & O_CLOEXEC) ? 1U : 0U);
+		}
+	}
+
 	if ((flags & O_ACCMODE) == O_RDONLY &&
 	    (flags & O_DIRECTORY) == 0 &&
 	    (flags & O_PATH) == 0) {
