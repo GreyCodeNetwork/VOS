@@ -81,6 +81,23 @@ else
     cp "$RRO_OUT/aligned.apk" "$OUT/VosFrameworkOverlay.apk"
 fi
 
+# Build static Settings RRO overlay APK (sets config_show_sim_info=true on Wi-Fi-tablet ROMs like A17 tangorpro)
+RRO_SET_OUT="$OUT/rro-settings"
+rm -rf "$RRO_SET_OUT"
+mkdir -p "$RRO_SET_OUT"
+"$BT/aapt2" compile --dir "$HERE/overlay/rro-settings/res" -o "$RRO_SET_OUT/res.zip"
+"$BT/aapt2" link \
+    -o "$RRO_SET_OUT/unsigned.apk" \
+    --manifest "$HERE/overlay/rro-settings/AndroidManifest.xml" \
+    -I "$ANDROID_JAR" \
+    "$RRO_SET_OUT/res.zip"
+"$BT/zipalign" -f 4 "$RRO_SET_OUT/unsigned.apk" "$RRO_SET_OUT/aligned.apk"
+if [ -f "$KS" ]; then
+    "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --out "$OUT/VosSettingsOverlay.apk" "$RRO_SET_OUT/aligned.apk"
+else
+    cp "$RRO_SET_OUT/aligned.apk" "$OUT/VosSettingsOverlay.apk"
+fi
+
 # Build guest clipboard daemon JAR (vos-clip.jar)
 JAVAC="$(command -v javac || true)"
 if [ -z "$JAVAC" ] && [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
@@ -137,6 +154,7 @@ cp "$OUT/vos-supplicant" "$STAGE/vendor/bin/vos-supplicant"
 cp "$OUT/vos-clip.jar" "$STAGE/system/framework/vos-clip.jar"
 cp "$OUT/VosBridge.apk" "$STAGE/system/app/VosBridge/VosBridge.apk"
 cp "$OUT/VosFrameworkOverlay.apk" "$STAGE/system/product/overlay/VosFrameworkOverlay.apk"
+cp "$OUT/VosSettingsOverlay.apk" "$STAGE/system/product/overlay/VosSettingsOverlay.apk"
 cp "$HERE/overlay/system/etc/apns-conf.xml" "$STAGE/system/etc/apns-conf.xml"
 cp "$HERE/overlay/system/etc/media_profiles.xml" "$STAGE/system/etc/media_profiles.xml"
 cp "$HERE/overlay/vendor/etc/init/init.vos-hals.rc" "$STAGE/vendor/etc/init/init.vos-hals.rc"
@@ -152,6 +170,7 @@ chmod 755 "$STAGE/vendor/bin/vos-hwd" "$STAGE/vendor/bin/vos-rild" "$STAGE/vendo
           "$STAGE/vendor/bin/vos-gnss" "$STAGE/vendor/bin/vos-sensors" \
           "$STAGE/system/bin/vos-camera" "$STAGE/vendor/bin/vos-supplicant"
 chmod 644 "$STAGE/system/product/overlay/VosFrameworkOverlay.apk" \
+          "$STAGE/system/product/overlay/VosSettingsOverlay.apk" \
           "$STAGE/system/framework/vos-clip.jar" \
           "$STAGE/system/app/VosBridge/VosBridge.apk" \
           "$STAGE/system/etc/apns-conf.xml" \
