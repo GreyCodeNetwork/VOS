@@ -130,11 +130,12 @@ object GuestProps {
         guest: File, rom: io.greycode.vos.vm.Catalog.Rom, lowMemory: Boolean, vm: VmConfig, libDir: String,
         assets: android.content.res.AssetManager, skiaVulkan: Boolean = false, hostSim: Spoof.SimInfo? = null,
         adbPort: Int = 5556, adbPublicKeyLine: String? = null, cameras: String = "",
+        vectorDir: File? = null,
     ) {
         guest.mkdirs()
         val xposed = vm.xposed
         val xposedLegacy = xposed && rom.sdk == 33 // LSPosed v1.9.2 (API 33)
-        val xposedVector = xposed && rom.sdk != 33 // Vector v2.2 (API 29, 36, 37)
+        val xposedVector = xposed && rom.sdk != 33 && vectorDir != null // Vector v2.2 (API 29, 36, 37)
         val extra = if (skiaVulkan) {
             listOf("debug.hwui.renderer=skiavk")
         } else {
@@ -221,7 +222,7 @@ object GuestProps {
         ensureSimApn(File(files, "system/etc/apns-conf.xml"), Spoof.resolvedSim(vm.spoof, hostSim))
         stageGuestAdbFiles(files, adbPort, adbPublicKeyLine)
         if (xposedLegacy) stageGuestLsposedFiles(assets, libDir, files)
-        if (xposedVector) stageGuestVectorFiles(assets, libDir, files, rom.sdk)
+        if (xposed && rom.sdk != 33 && vectorDir != null) stageGuestVectorFiles(vectorDir, libDir, files, rom.sdk)
         // Force TelephonyProvider.onCreate() to verify apns-conf.xml checksum against telephony.db on boot.
         File(guest, "rootless/data/user_de/0/com.android.providers.telephony/shared_prefs/build-id.xml").delete()
         if (!vm.root) File(files, ROOT_APP.removePrefix("/")).deleteRecursively()
@@ -334,14 +335,17 @@ object GuestProps {
         Os.chmod(rcFile.path, 0b110_100_100)
     }
 
-    /** Stages Vector v2.2 (LSPosed fork supporting Android 8.1-17) in parasitic mode. */
-    private fun stageGuestVectorFiles(assets: AssetManager, libDir: String, files: File, sdk: Int) {
-        if (assets.list("guest/vector").orEmpty().isEmpty()) return
+    /** Stages Vector v2.2 (downloaded on demand into [vectorDir]) in parasitic mode. */
+    private fun stageGuestVectorFiles(vectorDir: File, libDir: String, files: File, sdk: Int) {
         val modDir = File(files, "system/etc/vos-lsposed/vector").apply { mkdirs() }
-        copyAssetTree(assets, "guest/vector", modDir)
+        for (rel in listOf("daemon.apk", "manager.apk", "module.prop", "framework/vector.dex")) {
+            val src = File(vectorDir, rel)
+            if (!src.isFile) return
+            install(src, File(modDir, rel), 0b110_100_100)
+        }
         val zygisk = File(libDir, "libvos_zygisk.so")
-        val vector = File(libDir, "libvos_vector.so")
-        val daemonLib = File(libDir, "libvos_vector_daemon.so")
+        val vector = File(vectorDir, "libvos_vector.so")
+        val daemonLib = File(vectorDir, "libvos_vector_daemon.so")
         if (zygisk.isFile) install(zygisk, File(files, "system/lib64/libvos_zygisk.so"), 0b111_101_101)
         if (vector.isFile) install(vector, File(files, "system/lib64/libvos_vector.so"), 0b111_101_101)
         if (daemonLib.isFile) install(daemonLib, File(files, "system/lib64/libdaemon.so"), 0b111_101_101)
@@ -355,7 +359,9 @@ object GuestProps {
                     "echo \"[vos-vectord] starting pid=\$\$\"\n" +
                     "# Android 14+ linker namespace clns-1 permits dlopen from /data but not /system/etc.\n" +
                     "cp -f /system/etc/vos-lsposed/vector/daemon.apk /data/adb/lspd/daemon.apk\n" +
-                    "chmod 0644 /data/adb/lspd/daemon.apk\n" +
+                    "# Vector resolves parasitic manager.apk relative to daemon.apk's directory.\n" +
+                    "cp -f /system/etc/vos-lsposed/vector/manager.apk /data/adb/lspd/manager.apk\n" +
+                    "chmod 0644 /data/adb/lspd/daemon.apk /data/adb/lspd/manager.apk\n" +
                     "i=0\n" +
                     "while [ ! -S /dev/socket/zygote ] && [ \"\$i\" -lt 100 ]; do sleep 0.1; i=\$((i+1)); done\n" +
                     "cd /system/etc/vos-lsposed/vector || exit 1\n" +

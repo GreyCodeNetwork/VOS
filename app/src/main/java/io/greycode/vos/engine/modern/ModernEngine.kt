@@ -283,10 +283,16 @@ class ModernEngine(
         ).also { it.start() }
         // Android ID changed: drop settings_ssaid.xml before boot so apps receive fresh per-app IDs.
         forgetAppIds(vm)
+        val vectorDir = if (vm.xposed && rom.sdk != 33) {
+            VectorStore.ensureReady(context) { msg -> line("[vos] $msg", 0.45f) }
+        } else null
+        if (vm.xposed && rom.sdk != 33 && vectorDir == null) {
+            line("[vos] Vector v2.2 unavailable (offline or checksum mismatch); starting without LSPosed", 0.45f)
+        }
         GuestProps.writeOverlay(
             guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir,
             context.assets, vkHwui, host.hostSim(), adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
-            cameras = GuestCamera.describe(context, vm.hardware),
+            cameras = GuestCamera.describe(context, vm.hardware), vectorDir = vectorDir,
         )
         if (vm.root) line("[vos] root on (su)", 0.46f)
         if (vm.shared) line("[vos] shared folder: /sdcard/VOS ↔ /sdcard/Host", 0.46f)
@@ -625,6 +631,7 @@ class ModernEngine(
                 guestDir(vmId), rom, settings.lowMemory, vm!!, context.applicationInfo.nativeLibraryDir,
                 context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
                 cameras = GuestCamera.describe(context, vm!!.hardware),
+                vectorDir = if (vm!!.xposed && rom.sdk != 33) VectorStore.cachedDir(context) else null,
             )
             hwBridge?.updateConfig(vm!!)
             if (state.value !is VmState.Running) return@runCatching
@@ -682,6 +689,7 @@ class ModernEngine(
                 guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir,
                 context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
                 cameras = GuestCamera.describe(context, updated.hardware),
+                vectorDir = if (updated.xposed && rom.sdk != 33) VectorStore.cachedDir(context) else null,
             )
             hwBridge?.updateConfig(updated)
             if (state.value is VmState.Running) {
