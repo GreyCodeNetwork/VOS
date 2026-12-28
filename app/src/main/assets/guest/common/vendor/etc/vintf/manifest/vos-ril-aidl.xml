@@ -29,4 +29,9 @@
         <version>4</version>
         <fqname>IRadioMessaging/slot1</fqname>
     </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.config</name>
+        <version>4</version>
+        <fqname>IRadioConfig/default</fqname>
+    </hal>
 </manifest>

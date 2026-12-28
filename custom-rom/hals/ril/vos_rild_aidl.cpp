@@ -75,6 +75,11 @@ constexpr const char* kMsgRespDesc = "android.hardware.radio.messaging.IRadioMes
 constexpr const char* kMsgIndDesc = "android.hardware.radio.messaging.IRadioMessagingIndication";
 constexpr const char* kMsgHash = "b28416394e6595c08e97c0473855eb05eed1baed";
 
+constexpr const char* kConfigDesc = "android.hardware.radio.config.IRadioConfig";
+constexpr const char* kConfigRespDesc = "android.hardware.radio.config.IRadioConfigResponse";
+constexpr const char* kConfigIndDesc = "android.hardware.radio.config.IRadioConfigIndication";
+constexpr const char* kConfigHash = "fc7eeb47f5238e538dead4af7575507920c359f7";
+
 // Constants matching AOSP android.hardware.radio.*
 constexpr int32_t RADIO_RESPONSE_SOLICITED = 0;
 constexpr int32_t RADIO_INDICATION_UNSOLICITED = 0;
@@ -242,6 +247,30 @@ constexpr transaction_code_t MSG_ACK = 10;
 constexpr transaction_code_t MSG_SET_RESP = 20;
 // IRadioMessagingResponse
 constexpr transaction_code_t MSG_R_GET_SMSC = 9;
+
+// IRadioConfig
+constexpr transaction_code_t CONFIG_GET_HAL_CAPS = 1;
+constexpr transaction_code_t CONFIG_GET_NUM_MODEMS = 2;
+constexpr transaction_code_t CONFIG_GET_PHONE_CAP = 3;
+constexpr transaction_code_t CONFIG_GET_SLOTS_STATUS = 4;
+constexpr transaction_code_t CONFIG_SET_NUM_MODEMS = 5;
+constexpr transaction_code_t CONFIG_SET_PREF_DATA = 6;
+constexpr transaction_code_t CONFIG_SET_RESP = 7;
+constexpr transaction_code_t CONFIG_SET_SLOTS_MAP = 8;
+constexpr transaction_code_t CONFIG_GET_SIMUL_CALLING = 9;
+constexpr transaction_code_t CONFIG_GET_SIM_TYPE = 10;
+constexpr transaction_code_t CONFIG_SET_SIM_TYPE = 11;
+// IRadioConfigResponse
+constexpr transaction_code_t CONFIG_R_HAL_CAPS = 1;
+constexpr transaction_code_t CONFIG_R_NUM_MODEMS = 2;
+constexpr transaction_code_t CONFIG_R_PHONE_CAP = 3;
+constexpr transaction_code_t CONFIG_R_SLOTS_STATUS = 4;
+constexpr transaction_code_t CONFIG_R_SET_NUM_MODEMS = 5;
+constexpr transaction_code_t CONFIG_R_SET_PREF_DATA = 6;
+constexpr transaction_code_t CONFIG_R_SET_SLOTS_MAP = 7;
+constexpr transaction_code_t CONFIG_R_SIMUL_CALLING = 8;
+constexpr transaction_code_t CONFIG_R_SIM_TYPE = 9;
+constexpr transaction_code_t CONFIG_R_SET_SIM_TYPE = 10;
 } // namespace tx
 
 struct SimState {
@@ -308,7 +337,7 @@ SimState g_sim;
 std::atomic<bool> g_alive{true};
 std::atomic<bool> g_data_active{false};
 
-CbSlot g_modem_cb, g_sim_cb, g_net_cb, g_data_cb, g_voice_cb, g_msg_cb;
+CbSlot g_modem_cb, g_sim_cb, g_net_cb, g_data_cb, g_voice_cb, g_msg_cb, g_config_cb;
 
 void* noop_on_create(void* a) { return a; }
 void noop_on_destroy(void*) {}
@@ -1351,6 +1380,120 @@ binder_status_t msg_on_transact(AIBinder*, transaction_code_t code, const AParce
     }
 }
 
+binder_status_t config_on_transact(AIBinder*, transaction_code_t code, const AParcel* in, AParcel* out) {
+    binder_status_t mst = STATUS_OK;
+    if (vos::aidl::handle_meta_tx(code, out, kRadioVersion, kConfigHash, mst)) return mst;
+
+    int32_t serial = 0;
+    switch (code) {
+        case tx::CONFIG_SET_RESP:
+            ALOGI("IRadioConfig::setResponseFunctions");
+            read_resp_ind(in, g_config_cb);
+            return STATUS_OK;
+        case tx::CONFIG_GET_HAL_CAPS:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_HAL_CAPS, [serial](AParcel* p) {
+                binder_status_t r = write_resp_info(p, serial);
+                if (r == STATUS_OK) r = AParcel_writeBool(p, false); // modemReducedCapSupported
+                return r;
+            });
+            return STATUS_OK;
+        case tx::CONFIG_GET_NUM_MODEMS:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_NUM_MODEMS, [serial](AParcel* p) {
+                binder_status_t r = write_resp_info(p, serial);
+                if (r == STATUS_OK) r = AParcel_writeByte(p, 1);
+                return r;
+            });
+            return STATUS_OK;
+        case tx::CONFIG_GET_PHONE_CAP:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_PHONE_CAP, [serial](AParcel* p) {
+                binder_status_t r = write_resp_info(p, serial);
+                if (r == STATUS_OK) r = AParcel_writeInt32(p, 1);
+                if (r == STATUS_OK) r = vos::aidl::write_parcelable(p, [](AParcel* pc) {
+                    static const int8_t modem_ids[1] = {0};
+                    binder_status_t x = AParcel_writeByte(pc, 1);    // maxActiveData
+                    if (x == STATUS_OK) x = AParcel_writeByte(pc, 1); // maxActiveInternetData
+                    if (x == STATUS_OK) x = AParcel_writeBool(pc, false); // isInternetLingeringSupported
+                    if (x == STATUS_OK) x = AParcel_writeByteArray(pc, modem_ids, 1); // logicalModemIds
+                    if (x == STATUS_OK) x = AParcel_writeByte(pc, 1); // maxActiveVoice
+                    return x;
+                });
+                return r;
+            });
+            return STATUS_OK;
+        case tx::CONFIG_GET_SLOTS_STATUS: {
+            AParcel_readInt32(in, &serial);
+            const SimState s = snap();
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_SLOTS_STATUS, [serial, s](AParcel* p) {
+                binder_status_t r = write_resp_info(p, serial);
+                if (r == STATUS_OK) r = AParcel_writeInt32(p, 1); // SimSlotStatus[1]
+                if (r == STATUS_OK) r = AParcel_writeInt32(p, 1); // nonNull
+                if (r == STATUS_OK) r = vos::aidl::write_parcelable(p, [&](AParcel* ss) {
+                    binder_status_t x = AParcel_writeInt32(ss, s.ready ? CARD_STATE_PRESENT : CARD_STATE_ABSENT);
+                    if (x == STATUS_OK) x = vos::aidl::write_str(ss, ""); // atr
+                    if (x == STATUS_OK) x = vos::aidl::write_str(ss, ""); // eid
+                    if (x == STATUS_OK) x = AParcel_writeInt32(ss, 1);    // portInfo[1]
+                    if (x == STATUS_OK) x = AParcel_writeInt32(ss, 1);    // nonNull
+                    if (x == STATUS_OK) x = vos::aidl::write_parcelable(ss, [&](AParcel* pi) {
+                        binder_status_t y = vos::aidl::write_str(pi, s.iccid);
+                        if (y == STATUS_OK) y = AParcel_writeInt32(pi, 0);    // logicalSlotId
+                        if (y == STATUS_OK) y = AParcel_writeBool(pi, true);  // portActive
+                        return y;
+                    });
+                    if (x == STATUS_OK) x = AParcel_writeInt32(ss, 0);    // supportedMepMode = NONE
+                    return x;
+                });
+                return r;
+            });
+            return STATUS_OK;
+        }
+        case tx::CONFIG_SET_NUM_MODEMS:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_SET_NUM_MODEMS, [serial](AParcel* p) {
+                return write_resp_info(p, serial);
+            });
+            return STATUS_OK;
+        case tx::CONFIG_SET_PREF_DATA:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_SET_PREF_DATA, [serial](AParcel* p) {
+                return write_resp_info(p, serial);
+            });
+            return STATUS_OK;
+        case tx::CONFIG_SET_SLOTS_MAP:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_SET_SLOTS_MAP, [serial](AParcel* p) {
+                return write_resp_info(p, serial);
+            });
+            return STATUS_OK;
+        case tx::CONFIG_GET_SIMUL_CALLING:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_SIMUL_CALLING, [serial](AParcel* p) {
+                binder_status_t r = write_resp_info(p, serial);
+                if (r == STATUS_OK) r = AParcel_writeInt32(p, 0); // empty int[]
+                return r;
+            });
+            return STATUS_OK;
+        case tx::CONFIG_GET_SIM_TYPE:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_SIM_TYPE, [serial](AParcel* p) {
+                binder_status_t r = write_resp_info(p, serial, RADIO_ERR_REQUEST_NOT_SUPPORTED);
+                if (r == STATUS_OK) r = AParcel_writeInt32(p, 0); // empty SimTypeInfo[]
+                return r;
+            });
+            return STATUS_OK;
+        case tx::CONFIG_SET_SIM_TYPE:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_config_cb.get_resp(), tx::CONFIG_R_SET_SIM_TYPE, [serial](AParcel* p) {
+                return write_resp_info(p, serial, RADIO_ERR_REQUEST_NOT_SUPPORTED);
+            });
+            return STATUS_OK;
+        default:
+            return STATUS_OK;
+    }
+}
+
 void update_sim_from_json(const std::string& json, bool& changed, bool& sim_changed) {
     std::lock_guard<std::mutex> lock(g_sim_mu);
     const SimState prev = g_sim;
@@ -1438,6 +1581,8 @@ int main() {
     g_voice_cb.ind_cls = AIBinder_Class_define(kVoiceIndDesc, noop_on_create, noop_on_destroy, noop_on_transact);
     g_msg_cb.resp_cls = AIBinder_Class_define(kMsgRespDesc, noop_on_create, noop_on_destroy, noop_on_transact);
     g_msg_cb.ind_cls = AIBinder_Class_define(kMsgIndDesc, noop_on_create, noop_on_destroy, noop_on_transact);
+    g_config_cb.resp_cls = AIBinder_Class_define(kConfigRespDesc, noop_on_create, noop_on_destroy, noop_on_transact);
+    g_config_cb.ind_cls = AIBinder_Class_define(kConfigIndDesc, noop_on_create, noop_on_destroy, noop_on_transact);
 
     register_iface(kModemDesc, "slot1", modem_on_transact);
     register_iface(kSimDesc, "slot1", sim_on_transact);
@@ -1445,6 +1590,7 @@ int main() {
     register_iface(kDataDesc, "slot1", data_on_transact);
     register_iface(kVoiceDesc, "slot1", voice_on_transact);
     register_iface(kMsgDesc, "slot1", msg_on_transact);
+    register_iface(kConfigDesc, "default", config_on_transact);
 
     std::thread poller(sim_poll_loop);
     vos::aidl::join_thread_pool();
