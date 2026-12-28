@@ -22,6 +22,7 @@
 #include "../common/nb_hw_client.h"
 #include "../common/nb_json.h"
 
+#include <algorithm>
 #include <android/log.h>
 #include <atomic>
 #include <cctype>
@@ -79,6 +80,7 @@ constexpr int32_t RADIO_RESPONSE_SOLICITED = 0;
 constexpr int32_t RADIO_INDICATION_UNSOLICITED = 0;
 constexpr int32_t RADIO_ERR_NONE = 0;
 constexpr int32_t RADIO_ERR_REQUEST_NOT_SUPPORTED = 6;
+constexpr int32_t RADIO_ERR_NO_SUCH_ELEMENT = 17;
 constexpr int32_t RADIO_STATE_OFF = 0;
 constexpr int32_t RADIO_STATE_ON = 10;
 
@@ -138,11 +140,16 @@ constexpr transaction_code_t SIM_GET_FACILITY_LOCK = 8;
 constexpr transaction_code_t SIM_GET_CARD_STATUS = 9;
 constexpr transaction_code_t SIM_GET_IMSI = 10;
 constexpr transaction_code_t SIM_GET_PB_CAP = 11;
+constexpr transaction_code_t SIM_CLOSE_CHANNEL = 13;
 constexpr transaction_code_t SIM_ICC_IO = 14;
+constexpr transaction_code_t SIM_OPEN_CHANNEL = 15;
+constexpr transaction_code_t SIM_TRANSMIT_BASIC = 16;
+constexpr transaction_code_t SIM_TRANSMIT_LOGICAL = 17;
 constexpr transaction_code_t SIM_ACK = 20;
 constexpr transaction_code_t SIM_SET_RESP = 28;
 constexpr transaction_code_t SIM_SET_CARD_POWER = 29;
 constexpr transaction_code_t SIM_SET_UICC_SUB = 30;
+constexpr transaction_code_t SIM_CLOSE_CHANNEL_SESSION = 37;
 // IRadioSimResponse
 constexpr transaction_code_t SIM_R_ARE_UICC_ENABLED = 2;
 constexpr transaction_code_t SIM_R_ALLOWED_CARRIERS = 6;
@@ -150,9 +157,14 @@ constexpr transaction_code_t SIM_R_FACILITY_LOCK = 9;
 constexpr transaction_code_t SIM_R_CARD_STATUS = 10;
 constexpr transaction_code_t SIM_R_IMSI = 11;
 constexpr transaction_code_t SIM_R_PB_CAP = 12;
+constexpr transaction_code_t SIM_R_CLOSE_CHANNEL = 14;
 constexpr transaction_code_t SIM_R_ICC_IO = 15;
+constexpr transaction_code_t SIM_R_OPEN_CHANNEL = 16;
+constexpr transaction_code_t SIM_R_TRANSMIT_BASIC = 17;
+constexpr transaction_code_t SIM_R_TRANSMIT_LOGICAL = 18;
 constexpr transaction_code_t SIM_R_SET_CARD_POWER = 28;
 constexpr transaction_code_t SIM_R_SET_UICC_SUB = 29;
+constexpr transaction_code_t SIM_R_CLOSE_CHANNEL_SESSION = 36;
 // IRadioSimIndication
 constexpr transaction_code_t SIM_I_STATUS_CHANGED = 6;
 
@@ -197,6 +209,8 @@ constexpr transaction_code_t DATA_SET_PROFILE = 9;
 constexpr transaction_code_t DATA_SET_INITIAL_APN = 11;
 constexpr transaction_code_t DATA_SET_RESP = 12;
 constexpr transaction_code_t DATA_SETUP_CALL = 13;
+constexpr transaction_code_t DATA_SET_USER_DATA_ENABLED = 17;
+constexpr transaction_code_t DATA_SET_USER_DATA_ROAMING = 18;
 // IRadioDataResponse
 constexpr transaction_code_t DATA_R_DEACTIVATE = 4;
 constexpr transaction_code_t DATA_R_GET_CALL_LIST = 5;
@@ -204,6 +218,10 @@ constexpr transaction_code_t DATA_R_SET_ALLOWED = 8;
 constexpr transaction_code_t DATA_R_SET_PROFILE = 9;
 constexpr transaction_code_t DATA_R_SET_INITIAL_APN = 11;
 constexpr transaction_code_t DATA_R_SETUP_CALL = 12;
+constexpr transaction_code_t DATA_R_SET_USER_DATA_ENABLED = 16;
+constexpr transaction_code_t DATA_R_SET_USER_DATA_ROAMING = 17;
+// IRadioDataIndication
+constexpr transaction_code_t DATA_I_CALL_LIST = 1;
 
 // IRadioVoice
 constexpr transaction_code_t VOICE_GET_CALLS = 12;
@@ -288,6 +306,7 @@ struct CbSlot {
 std::mutex g_sim_mu;
 SimState g_sim;
 std::atomic<bool> g_alive{true};
+std::atomic<bool> g_data_active{false};
 
 CbSlot g_modem_cb, g_sim_cb, g_net_cb, g_data_cb, g_voice_cb, g_msg_cb;
 
@@ -610,10 +629,15 @@ void build_icc_io_reply(const SimState& s, int32_t cmd, int32_t file_id, int32_t
     if (cmd == 0xC0) { // GET_RESPONSE (SIM file size header)
         uint8_t f[15]{};
         int len = 0;
+        uint8_t structure = 0x00; // transparent
+        uint8_t rec_len = 0x00;
         if (file_id == 0x2FE2) len = 10;
+        else if (file_id == 0x6F07) len = 9;
+        else if (file_id == 0x6F38) len = 4;
         else if (file_id == 0x6F46) len = 17;
         else if (file_id == 0x6FAD) len = 4;
         else if (file_id == 0x6F3E) len = 16;
+        else if (file_id == 0x6F40) { len = 28; structure = 0x01; rec_len = 28; }
         else return;
         f[2] = static_cast<uint8_t>((len >> 8) & 0xFF);
         f[3] = static_cast<uint8_t>(len & 0xFF);
@@ -621,7 +645,8 @@ void build_icc_io_reply(const SimState& s, int32_t cmd, int32_t file_id, int32_t
         f[5] = static_cast<uint8_t>(file_id & 0xFF);
         f[6] = 0x04; // EF
         f[12] = 0x01;
-        f[13] = 0x00; // transparent
+        f[13] = structure;
+        f[14] = rec_len;
         sw1 = 0x90;
         sw2 = 0x00;
         hex = to_hex(f, sizeof(f));
@@ -637,6 +662,29 @@ void build_icc_io_reply(const SimState& s, int32_t cmd, int32_t file_id, int32_t
                 if ((i & 1) == 0) b[i / 2] = static_cast<uint8_t>((b[i / 2] & 0xF0) | d);
                 else b[i / 2] = static_cast<uint8_t>((b[i / 2] & 0x0F) | (d << 4));
             }
+            sw1 = 0x90; sw2 = 0x00;
+            hex = to_hex(b, sizeof(b));
+        } else if (file_id == 0x6F07) { // EF_IMSI
+            std::string digits;
+            for (char c : s.imsi) if (isdigit(static_cast<unsigned char>(c))) digits.push_back(c);
+            uint8_t b[9];
+            memset(b, 0xFF, sizeof(b));
+            const size_t n = std::min<size_t>(15, digits.size());
+            if (n > 0) {
+                b[0] = static_cast<uint8_t>((n + 1 + 1) / 2);
+                const uint8_t d0 = static_cast<uint8_t>(digits[0] - '0');
+                b[1] = static_cast<uint8_t>((d0 << 4) | ((n & 1) ? 0x08 : 0x00) | 0x01);
+                for (size_t i = 1; i < n; ++i) {
+                    const uint8_t d = static_cast<uint8_t>(digits[i] - '0');
+                    const size_t k = i - 1;
+                    if ((k & 1) == 0) b[2 + k / 2] = static_cast<uint8_t>((b[2 + k / 2] & 0xF0) | d);
+                    else b[2 + k / 2] = static_cast<uint8_t>((b[2 + k / 2] & 0x0F) | (d << 4));
+                }
+            }
+            sw1 = 0x90; sw2 = 0x00;
+            hex = to_hex(b, sizeof(b));
+        } else if (file_id == 0x6F38) { // EF_UST / EF_SST
+            const uint8_t b[4] = {0xFF, 0xFF, 0xFF, 0xFF};
             sw1 = 0x90; sw2 = 0x00;
             hex = to_hex(b, sizeof(b));
         } else if (file_id == 0x6F46) { // EF_SPN
@@ -658,6 +706,24 @@ void build_icc_io_reply(const SimState& s, int32_t cmd, int32_t file_id, int32_t
             sw1 = 0x90; sw2 = 0x00;
             hex = to_hex(b, sizeof(b));
         }
+    } else if (cmd == 0xB2 && file_id == 0x6F40) { // READ_RECORD EF_MSISDN (28 bytes)
+        uint8_t b[28];
+        memset(b, 0xFF, sizeof(b));
+        std::string digits;
+        for (char c : s.phone) if (isdigit(static_cast<unsigned char>(c))) digits.push_back(c);
+        if (!digits.empty()) {
+            const size_t n = std::min<size_t>(20, digits.size());
+            const uint8_t bcd_bytes = static_cast<uint8_t>((n + 1) / 2);
+            b[14] = static_cast<uint8_t>(1 + bcd_bytes);
+            b[15] = (!s.phone.empty() && s.phone[0] == '+') ? 0x91 : 0x81;
+            for (size_t i = 0; i < n; ++i) {
+                const uint8_t d = static_cast<uint8_t>(digits[i] - '0');
+                if ((i & 1) == 0) b[16 + i / 2] = static_cast<uint8_t>((b[16 + i / 2] & 0xF0) | d);
+                else b[16 + i / 2] = static_cast<uint8_t>((b[16 + i / 2] & 0x0F) | (d << 4));
+            }
+        }
+        sw1 = 0x90; sw2 = 0x00;
+        hex = to_hex(b, sizeof(b));
     }
 }
 
@@ -834,8 +900,9 @@ binder_status_t sim_on_transact(AIBinder*, transaction_code_t code, const AParce
         }
         case tx::SIM_ICC_IO: {
             AParcel_readInt32(in, &serial);
-            int32_t sz = 0, cmd = 0, file_id = 0;
-            if (AParcel_readInt32(in, &sz) == STATUS_OK && sz > 0) {
+            int32_t non_null = 0, sz = 0, cmd = 0, file_id = 0;
+            if (AParcel_readInt32(in, &non_null) == STATUS_OK && non_null != 0 &&
+                AParcel_readInt32(in, &sz) == STATUS_OK && sz > 0) {
                 AParcel_readInt32(in, &cmd);
                 AParcel_readInt32(in, &file_id);
             }
@@ -843,6 +910,7 @@ binder_status_t sim_on_transact(AIBinder*, transaction_code_t code, const AParce
             int32_t sw1 = 0x6A, sw2 = 0x82;
             std::string hex;
             build_icc_io_reply(s, cmd, file_id, sw1, sw2, hex);
+            ALOGI("iccIoForApp cmd=0x%x file=0x%x -> sw=%02x%02x len=%zu", cmd, file_id, sw1, sw2, hex.size());
             send_oneway(g_sim_cb.get_resp(), tx::SIM_R_ICC_IO, [serial, sw1, sw2, hex](AParcel* p) {
                 binder_status_t r = write_resp_info(p, serial);
                 if (r == STATUS_OK) r = AParcel_writeInt32(p, 1);
@@ -898,6 +966,46 @@ binder_status_t sim_on_transact(AIBinder*, transaction_code_t code, const AParce
             send_oneway(g_sim_cb.get_resp(), tx::SIM_R_PB_CAP, [serial](AParcel* p) {
                 binder_status_t r = write_resp_info(p, serial, RADIO_ERR_REQUEST_NOT_SUPPORTED);
                 if (r == STATUS_OK) r = AParcel_writeInt32(p, 0); // null PhonebookCapacity
+                return r;
+            });
+            return STATUS_OK;
+        case tx::SIM_OPEN_CHANNEL:
+            // Return NO_SUCH_ELEMENT so UiccCarrierPrivilegeRules finishes loading immediately
+            // (empty access rules) and UiccProfile transitions READY -> LOADED.
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_sim_cb.get_resp(), tx::SIM_R_OPEN_CHANNEL, [serial](AParcel* p) {
+                binder_status_t r = write_resp_info(p, serial, RADIO_ERR_NO_SUCH_ELEMENT);
+                if (r == STATUS_OK) r = AParcel_writeInt32(p, 0); // channelId
+                static const int8_t empty[1] = {0};
+                if (r == STATUS_OK) r = AParcel_writeByteArray(p, empty, 0); // non-null byte[0]
+                return r;
+            });
+            return STATUS_OK;
+        case tx::SIM_CLOSE_CHANNEL:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_sim_cb.get_resp(), tx::SIM_R_CLOSE_CHANNEL, [serial](AParcel* p) {
+                return write_resp_info(p, serial);
+            });
+            return STATUS_OK;
+        case tx::SIM_CLOSE_CHANNEL_SESSION:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_sim_cb.get_resp(), tx::SIM_R_CLOSE_CHANNEL_SESSION, [serial](AParcel* p) {
+                return write_resp_info(p, serial);
+            });
+            return STATUS_OK;
+        case tx::SIM_TRANSMIT_BASIC:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_sim_cb.get_resp(), tx::SIM_R_TRANSMIT_BASIC, [serial](AParcel* p) {
+                binder_status_t r = write_resp_info(p, serial, RADIO_ERR_REQUEST_NOT_SUPPORTED);
+                if (r == STATUS_OK) r = AParcel_writeInt32(p, 0); // null IccIoResult
+                return r;
+            });
+            return STATUS_OK;
+        case tx::SIM_TRANSMIT_LOGICAL:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_sim_cb.get_resp(), tx::SIM_R_TRANSMIT_LOGICAL, [serial](AParcel* p) {
+                binder_status_t r = write_resp_info(p, serial, RADIO_ERR_REQUEST_NOT_SUPPORTED);
+                if (r == STATUS_OK) r = AParcel_writeInt32(p, 0); // null IccIoResult
                 return r;
             });
             return STATUS_OK;
@@ -1041,6 +1149,58 @@ binder_status_t net_on_transact(AIBinder*, transaction_code_t code, const AParce
     }
 }
 
+binder_status_t write_data_call_result(AParcel* p, bool active) {
+    binder_status_t st = AParcel_writeInt32(p, 1);
+    if (st != STATUS_OK) return st;
+    return vos::aidl::write_parcelable(p, [active](AParcel* d) {
+        binder_status_t r = AParcel_writeInt32(d, 0);          // cause = DataCallFailCause::NONE
+        if (r == STATUS_OK) r = AParcel_writeInt64(d, -1);     // suggestedRetryTime
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 1);      // cid = 1
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, active ? 2 : 0); // active = ACTIVE(2)
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 0);      // type = PdpProtocolType::IP
+        if (r == STATUS_OK) r = vos::aidl::write_str(d, "radio0");
+        // addresses: LinkAddress[1] ("10.0.2.17/24") — distinct from eth0(.15) and wlan0(.16)
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, active ? 1 : 0);
+        if (active && r == STATUS_OK) {
+            r = AParcel_writeInt32(d, 1);
+            if (r == STATUS_OK) r = vos::aidl::write_parcelable(d, [](AParcel* la) {
+                binder_status_t x = vos::aidl::write_str(la, "10.0.2.17/24");
+                if (x == STATUS_OK) x = AParcel_writeInt32(la, 0);   // addressProperties
+                if (x == STATUS_OK) x = AParcel_writeInt64(la, -1);  // deprecationTime
+                if (x == STATUS_OK) x = AParcel_writeInt64(la, -1);  // expirationTime
+                return x;
+            });
+        }
+        // dnses: String[]
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, active ? 2 : 0);
+        if (active && r == STATUS_OK) r = vos::aidl::write_str(d, "8.8.8.8");
+        if (active && r == STATUS_OK) r = vos::aidl::write_str(d, "1.1.1.1");
+        // gateways: String[]
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, active ? 1 : 0);
+        if (active && r == STATUS_OK) r = vos::aidl::write_str(d, "10.0.2.2");
+        // pcscf: String[]
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 0);
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 1500);   // mtuV4
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 1500);   // mtuV6
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 0);      // defaultQos = null
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 0);      // qosSessions = []
+        if (r == STATUS_OK) r = AParcel_writeByte(d, 0);       // handoverFailureMode = LEGACY
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 0);      // pduSessionId
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 0);      // sliceInfo = null
+        if (r == STATUS_OK) r = AParcel_writeInt32(d, 0);      // trafficDescriptors = []
+        return r;
+    });
+}
+
+void push_data_call_list(bool active) {
+    send_oneway(g_data_cb.get_ind(), tx::DATA_I_CALL_LIST, [active](AParcel* p) {
+        binder_status_t r = AParcel_writeInt32(p, RADIO_INDICATION_UNSOLICITED);
+        if (r == STATUS_OK) r = AParcel_writeInt32(p, active ? 1 : 0);
+        if (active && r == STATUS_OK) r = write_data_call_result(p, true);
+        return r;
+    });
+}
+
 binder_status_t data_on_transact(AIBinder*, transaction_code_t code, const AParcel* in, AParcel* out) {
     binder_status_t mst = STATUS_OK;
     if (vos::aidl::handle_meta_tx(code, out, kRadioVersion, kDataHash, mst)) return mst;
@@ -1053,14 +1213,17 @@ binder_status_t data_on_transact(AIBinder*, transaction_code_t code, const AParc
             return STATUS_OK;
         case tx::DATA_ACK:
             return STATUS_OK;
-        case tx::DATA_GET_CALL_LIST:
+        case tx::DATA_GET_CALL_LIST: {
             AParcel_readInt32(in, &serial);
-            send_oneway(g_data_cb.get_resp(), tx::DATA_R_GET_CALL_LIST, [serial](AParcel* p) {
+            const bool active = g_data_active.load();
+            send_oneway(g_data_cb.get_resp(), tx::DATA_R_GET_CALL_LIST, [serial, active](AParcel* p) {
                 binder_status_t r = write_resp_info(p, serial);
-                if (r == STATUS_OK) r = AParcel_writeInt32(p, 0); // empty SetupDataCallResult[]
+                if (r == STATUS_OK) r = AParcel_writeInt32(p, active ? 1 : 0);
+                if (active && r == STATUS_OK) r = write_data_call_result(p, true);
                 return r;
             });
             return STATUS_OK;
+        }
         case tx::DATA_SET_ALLOWED:
             AParcel_readInt32(in, &serial);
             send_oneway(g_data_cb.get_resp(), tx::DATA_R_SET_ALLOWED, [serial](AParcel* p) {
@@ -1081,15 +1244,33 @@ binder_status_t data_on_transact(AIBinder*, transaction_code_t code, const AParc
             return STATUS_OK;
         case tx::DATA_SETUP_CALL:
             AParcel_readInt32(in, &serial);
+            ALOGI("IRadioData::setupDataCall serial=%d", serial);
+            g_data_active = true;
             send_oneway(g_data_cb.get_resp(), tx::DATA_R_SETUP_CALL, [serial](AParcel* p) {
-                binder_status_t r = write_resp_info(p, serial, RADIO_ERR_REQUEST_NOT_SUPPORTED);
-                if (r == STATUS_OK) r = AParcel_writeInt32(p, 0); // null SetupDataCallResult
+                binder_status_t r = write_resp_info(p, serial);
+                if (r == STATUS_OK) r = write_data_call_result(p, true);
                 return r;
             });
+            std::thread([] { push_data_call_list(true); }).detach();
             return STATUS_OK;
         case tx::DATA_DEACTIVATE:
             AParcel_readInt32(in, &serial);
+            ALOGI("IRadioData::deactivateDataCall serial=%d", serial);
+            g_data_active = false;
             send_oneway(g_data_cb.get_resp(), tx::DATA_R_DEACTIVATE, [serial](AParcel* p) {
+                return write_resp_info(p, serial);
+            });
+            std::thread([] { push_data_call_list(false); }).detach();
+            return STATUS_OK;
+        case tx::DATA_SET_USER_DATA_ENABLED:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_data_cb.get_resp(), tx::DATA_R_SET_USER_DATA_ENABLED, [serial](AParcel* p) {
+                return write_resp_info(p, serial);
+            });
+            return STATUS_OK;
+        case tx::DATA_SET_USER_DATA_ROAMING:
+            AParcel_readInt32(in, &serial);
+            send_oneway(g_data_cb.get_resp(), tx::DATA_R_SET_USER_DATA_ROAMING, [serial](AParcel* p) {
                 return write_resp_info(p, serial);
             });
             return STATUS_OK;
