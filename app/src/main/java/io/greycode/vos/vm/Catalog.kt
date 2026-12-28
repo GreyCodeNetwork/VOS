@@ -1,5 +1,14 @@
 package io.greycode.vos.vm
 
+import android.content.Context
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+
 /** Fixed lists from the design (design/README.md §2.3, §2.5), with the systems the engine boots. */
 object Catalog {
     /** The engine: Wayondroid's rootless container (tawcroot + userspace binder + gfxstream). */
@@ -28,6 +37,8 @@ object Catalog {
         val remove: List<String> = emptyList(),
         /** Commands run in the guest after it boots (exec). */
         val afterBoot: List<List<String>> = emptyList(),
+        /** Fallback source used automatically if the primary download fails (e.g. original upstream zips). */
+        val backup: Source? = null,
     )
     data class Preset(val id: String, val name: String, val cores: Int, val ramGb: Int, val fps: Int, val sub: String)
     data class Place(val name: String, val coords: String, val lat: Double?, val lng: Double?)
@@ -97,8 +108,9 @@ object Catalog {
     private const val WAYDROID = "https://sourceforge.net/projects/waydroid/files/images"
     private const val A16 = "https://sourceforge.net/projects/waydroid-atv/files/images"
     private const val A17 = "https://github.com/webOS-ports/waydroid-images/releases/download/lineage-24.2-20261226"
+    private const val VOS_ROMS = "https://github.com/GreyCodeNetwork/VOS/releases/download/roms-a16-a17"
 
-    val roms = listOf(
+    private val defaultRoms = listOf(
         Rom(
             "a13gapps", MODERN, "Android 13 + Google", "BETA", "13 GApps",
             "LineageOS 20 · Play Store · 1.2 GB download", "1.2 GB",
@@ -114,57 +126,81 @@ object Catalog {
             "LineageOS 20 · no Google apps, uses less memory · 746 MB download", "746 MB",
             Source.File("https://github.com/GreyCodeNetwork/VOS/releases/download/rom-vanilla/waydroid-lineage20-vanilla.vrom", "c3472800dad8a91eb57bf001e89b362c3a1854042c9cbe10a40866bf497d1dfa", 745_868_272),
         ),
-        // Not yet started by VOS on a phone: tagged TEST until they are. The list and the sums are
-        // NestBox's (roms/catalog.json there); the files come from the people who built them.
+        // Pre-repacked VOS custom .vrom builds from roms/catalog.json (embedded as assets/catalog.json),
+        // keeping the original upstream Waydroid zips as automatic backup sources.
         Rom(
             "a17gapps", MODERN, "Android 17 + Google", "TEST", "17 GApps",
-            "LineageOS 24.2 · Play Store · 64-bit apps only · 1.4 GB download", "1.4 GB",
-            Source.Waydroid(
+            "LineageOS 24.2 · Play Store · 64-bit apps only · 1.3 GB download", "1.3 GB",
+            Source.File(
+                "$VOS_ROMS/VOS-Custom-a17gapps.vrom",
+                "451ff329178c0eaee444667b135155eb21d5d034057d466bd5ab84e8dfffbcf7", 1_302_201_177,
+            ),
+            gms = true, sdk = 37, remove = A16_SLIM + A16_GOOGLE_SLIM, afterBoot = A16_AFTER_BOOT,
+            backup = Source.Waydroid(
                 Source.File("$A17-gapps-r2/lineage-24.2-20261226-r2-GAPPS-waydroid_arm64_only-system.zip", "e4317af98b3706830fd6a1bab253bb561046bfe3c473a001d30624b298ab856f", 1_311_485_888),
                 Source.File("$A17/lineage-24.2-20261226-waydroid_arm64_only-vendor.zip", "6cc4eefa77edf787a444075f611e09e9bbb740285ef79840e65db94f27e72210", 96_216_059),
             ),
-            gms = true, sdk = 37, remove = A16_SLIM + A16_GOOGLE_SLIM, afterBoot = A16_AFTER_BOOT,
         ),
         Rom(
             "a17lite", MODERN, "Android 17 Lite", "TEST", "17 Lite",
-            "LineageOS 24.2 · no Google apps · 64-bit apps only · 1.1 GB download", "1.1 GB",
-            Source.Waydroid(
+            "LineageOS 24.2 · no Google apps · 64-bit apps only · 994 MB download", "994 MB",
+            Source.File(
+                "$VOS_ROMS/VOS-Custom-a17lite.vrom",
+                "cd23033ddc443b67abecb66ef8b29de8031f3da5072fea35ee273182abcc7117", 993_997_786,
+            ),
+            sdk = 37, remove = A16_SLIM, afterBoot = A16_AFTER_BOOT,
+            backup = Source.Waydroid(
                 Source.File("$A17/lineage-24.2-20261226-VANILLA-waydroid_arm64_only-system.zip", "de6f74b8cab8413b741f878a3536f6c7a85d08d61894f8eaccb35b79668ae4c5", 979_363_914),
                 Source.File("$A17/lineage-24.2-20261226-waydroid_arm64_only-vendor.zip", "6cc4eefa77edf787a444075f611e09e9bbb740285ef79840e65db94f27e72210", 96_216_059),
             ),
-            sdk = 37, remove = A16_SLIM, afterBoot = A16_AFTER_BOOT,
         ),
         Rom(
             "a16gapps", MODERN, "Android 16 + Google", "TEST", "16 GApps",
             "LineageOS 23.2 · Play Store · 1.4 GB download", "1.4 GB",
-            Source.Waydroid(
+            Source.File(
+                "$VOS_ROMS/VOS-Custom-a16gapps.vrom",
+                "4891eb769cdd6c78fcbcf57fb48dbb9974549b45fb0b2fbb0885a68c575edc9c", 1_394_632_630,
+            ),
+            gms = true, sdk = 36, remove = A16_SLIM + A16_GOOGLE_SLIM, afterBoot = A16_AFTER_BOOT,
+            backup = Source.Waydroid(
                 Source.File("$A16/system/waydroid_arm64/lineage-23.2-20260313-GAPPS-waydroid_arm64-system.zip/download", "d1a408e13f90b4d7c1ca952c542144ee89180c8e2e3ad0fad4a5dc6e2fd19b17", 1_236_307_076),
                 Source.File("$A16/vendor/waydroid_arm64/lineage-23.2-20260313-MAINLINE-waydroid_arm64-vendor.zip/download", "8b942dffd8531ccdeccedd64b5dafa6e11074ac44b428b5afcf0aa02d9d11822", 154_046_093),
             ),
-            gms = true, sdk = 36, remove = A16_SLIM + A16_GOOGLE_SLIM, afterBoot = A16_AFTER_BOOT,
         ),
         Rom(
             "a16lite", MODERN, "Android 16 Lite", "TEST", "16 Lite",
             "LineageOS 23.2 · no Google apps · 1.1 GB download", "1.1 GB",
-            Source.Waydroid(
+            Source.File(
+                "$VOS_ROMS/VOS-Custom-a16lite.vrom",
+                "27a7636d1a2c1390df6e4c75f1321e08fadeeb56ff48b0a759277ce4c83663a5", 1_085_707_056,
+            ),
+            sdk = 36, remove = A16_SLIM, afterBoot = A16_AFTER_BOOT,
+            backup = Source.Waydroid(
                 Source.File("$A16/system/waydroid_arm64/lineage-23.2-20260313-VANILLA-waydroid_arm64-system.zip/download", "7f6e0c1143f5360251992bf97521b0fdb7381f7cc2d1b326bd93f30ae7f3ddd5", 927_771_924),
                 Source.File("$A16/vendor/waydroid_arm64/lineage-23.2-20260313-MAINLINE-waydroid_arm64-vendor.zip/download", "8b942dffd8531ccdeccedd64b5dafa6e11074ac44b428b5afcf0aa02d9d11822", 154_046_093),
             ),
-            sdk = 36, remove = A16_SLIM, afterBoot = A16_AFTER_BOOT,
         ),
         Rom(
             "a13gapps64", MODERN, "Android 13 + Google, 64-bit", "TEST", "13 GApps 64",
-            "LineageOS 20, September 2026 · Play Store · 64-bit apps only · 1.3 GB download", "1.3 GB",
-            Source.Waydroid(
+            "LineageOS 20, September 2026 · Play Store · 64-bit apps only · 1.2 GB download", "1.2 GB",
+            Source.File(
+                "$VOS_ROMS/VOS-Custom-a13gapps64.vrom",
+                "dc2c33740a037838bd0544576d35f14105e501ef7dd2d80c9c538120e4edef73", 1_157_705_364,
+            ),
+            gms = true, remove = A13_GOOGLE_SLIM,
+            backup = Source.Waydroid(
                 Source.File("$WAYDROID/system/lineage/waydroid_arm64_only/lineage-20.0-20260927-GAPPS-waydroid_arm64_only-system.zip/download", "29bf7d8b0a795f2b6972acc6bebb3607afc357b8d91a5e95310335bda87a728d", 1_176_311_793),
                 Source.File("$WAYDROID/vendor/waydroid_arm64_only/lineage-20.0-20260927-MAINLINE-waydroid_arm64_only-vendor.zip/download", "bd502c53ada5019e0fad3beb6feb248ce45c9ea500870f4725e0d12624baef0a", 77_357_342),
             ),
-            gms = true, remove = A13_GOOGLE_SLIM,
         ),
         Rom(
             "a13lite64", MODERN, "Android 13 Lite, 64-bit", "TEST", "13 Lite 64",
-            "LineageOS 20, September 2026 · no Google apps · 64-bit apps only · 0.8 GB download", "0.8 GB",
-            Source.Waydroid(
+            "LineageOS 20, September 2026 · no Google apps · 64-bit apps only · 747 MB download", "747 MB",
+            Source.File(
+                "$VOS_ROMS/VOS-Custom-a13lite64.vrom",
+                "c6201fb3d5378062d69a6b6fa902a2d069caf04aa9e6afa9ffc8652b9b48fff8", 746_794_185,
+            ),
+            backup = Source.Waydroid(
                 Source.File("$WAYDROID/system/lineage/waydroid_arm64_only/lineage-20.0-20260927-VANILLA-waydroid_arm64_only-system.zip/download", "a7806741ea8ca5be917d0c66b031d97a60abb7a95031ca5b35c40620b6273ccd", 733_009_660),
                 Source.File("$WAYDROID/vendor/waydroid_arm64_only/lineage-20.0-20260927-MAINLINE-waydroid_arm64_only-vendor.zip/download", "bd502c53ada5019e0fad3beb6feb248ce45c9ea500870f4725e0d12624baef0a", 77_357_342),
             ),
@@ -243,11 +279,77 @@ object Catalog {
      * scripts/rom/mirror_roms.sh). Used when the original host fails; same SHA-256 checks.
      */
     private const val MIRROR = "https://github.com/GreyCodeNetwork/VOS/releases/download/roms/"
-    private val MIRRORS = mapOf(
+    private val defaultMirrors = mapOf(
         "https://github.com/yoro1836/wayondroid/releases/download/rom-GAPPS/waydroid-lineage20-gapps.vrom" to "a13gapps-system.vrom",
     )
 
-    fun mirrorOf(url: String): String? = MIRRORS[url]?.let { MIRROR + it }
+    @Volatile
+    private var loadedRoms: List<Rom>? = null
+
+    @Volatile
+    private var loadedMirrors: Map<String, String>? = null
+
+    /** ROM list, preferring download URLs, sizes, and checksums loaded from embedded `assets/catalog.json`. */
+    val roms: List<Rom> get() = loadedRoms ?: defaultRoms
+
+    /** Loads the bundled `catalog.json` (copied from `roms/catalog.json` at build time). */
+    fun init(context: Context) {
+        val raw = runCatching {
+            context.assets.open("catalog.json").bufferedReader().use { it.readText() }
+        }.getOrNull() ?: return
+        runCatching { loadFromJson(raw) }
+    }
+
+    /** Applies download URLs, SHA-256 sums, sizes, and mirrors from a `roms/catalog.json` document. */
+    fun loadFromJson(raw: String) {
+        val root = Json.parseToJsonElement(raw).jsonObject
+        val entries = root["roms"]?.jsonArray?.map { it.jsonObject }?.associateBy {
+            it.getValue("id").jsonPrimitive.content
+        } ?: return
+        val mirrors = LinkedHashMap<String, String>(defaultMirrors)
+        loadedRoms = defaultRoms.map { rom ->
+            val obj = entries[rom.id] ?: return@map rom
+            val newSource = parseSource(obj, mirrors) ?: return@map rom
+            val newBackup = obj["backup"]?.jsonObject?.let { parseSource(it, mirrors) } ?: rom.backup
+            val sdk = obj["sdk"]?.jsonPrimitive?.intOrNull ?: rom.sdk
+            val totalBytes = when (newSource) {
+                is Source.File -> newSource.bytes
+                is Source.Waydroid -> newSource.bytes
+                Source.Import -> 0L
+            }
+            val sizeLabel = if (totalBytes > 0) formatDownloadSize(totalBytes) else rom.size
+            rom.copy(source = newSource, sdk = sdk, size = sizeLabel, backup = newBackup)
+        }
+        loadedMirrors = mirrors
+    }
+
+    private fun parseSource(obj: JsonObject, mirrors: MutableMap<String, String>): Source? {
+        val kind = obj["kind"]?.jsonPrimitive?.content ?: "vrom"
+        val sysObj = obj["system"]?.jsonObject ?: return null
+        val sysFile = parseSourceFile(sysObj, mirrors)
+        return if (kind == "waydroid") {
+            val venObj = obj["vendor"]?.jsonObject ?: return null
+            Source.Waydroid(sysFile, parseSourceFile(venObj, mirrors))
+        } else {
+            sysFile
+        }
+    }
+
+    private fun parseSourceFile(obj: JsonObject, mirrors: MutableMap<String, String>): Source.File {
+        val url = obj.getValue("url").jsonPrimitive.content
+        val sha = obj.getValue("sha256").jsonPrimitive.content
+        val bytes = obj.getValue("bytes").jsonPrimitive.long
+        obj["mirror"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { mirrors[url] = it }
+        return Source.File(url, sha, bytes)
+    }
+
+    private fun formatDownloadSize(bytes: Long): String {
+        val gb = bytes / 1_000_000_000.0
+        return if (gb >= 1.0) String.format(java.util.Locale.US, "%.1f GB", gb)
+        else "${(bytes + 500_000L) / 1_000_000L} MB"
+    }
+
+    fun mirrorOf(url: String): String? = (loadedMirrors ?: defaultMirrors)[url]?.let { MIRROR + it }
 
     /** Old ROM ids from phase 1–2 builds map onto what exists now. */
     /** Systems that no longer exist (Classic 8.1, the Pixel Experience port) map onto Android 13. */

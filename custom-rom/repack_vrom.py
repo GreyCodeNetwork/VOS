@@ -306,144 +306,24 @@ def find_build_tools(sdk: Path) -> tuple[Path, Path]:
 
 
 def build_hals_and_overlay(sdk_dir: Path | None, stage_dir: Path) -> None:
-    """Compiles vos-hwd, vos-rild, and VosFrameworkOverlay.apk and stages them."""
+    """Delegates to custom-rom/build_hals.sh so all A10-A17 HALs, RROs, VosBridge, and vos-clip are built."""
     sdk = find_android_sdk(sdk_dir)
-    clang, strip = find_ndk_clang(sdk)
-    bt, android_jar = find_build_tools(sdk)
-    log(f"Building VOS guest binaries with NDK {clang.parents[5].name} & build-tools {bt.name}")
-
-    out_dir = CUSTOM_ROM_DIR / "out"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    cxx_flags = [
-        "-std=c++17", "-O2", "-Wall", "-Wextra",
-        "-fPIE", "-pie", "-static-libstdc++",
-        f"-I{CUSTOM_ROM_DIR / 'protocol'}",
-        f"-I{CUSTOM_ROM_DIR / 'hals/common'}",
-        "-Wl,-z,max-page-size=16384",
-    ]
-
-    hwd_out = out_dir / "vos-hwd"
-    run([
-        str(clang), *cxx_flags,
-        "-o", str(hwd_out),
-        str(CUSTOM_ROM_DIR / "hals/nb_hw_agent.cpp"),
-        str(CUSTOM_ROM_DIR / "hals/common/nb_hw_client.cpp"),
-    ])
-    if strip.is_file():
-        run([str(strip), str(hwd_out)])
-
-    rild_out = out_dir / "vos-rild"
-    run([
-        str(clang), *cxx_flags,
-        "-o", str(rild_out),
-        str(CUSTOM_ROM_DIR / "hals/ril/vos_rild_legacy.cpp"),
-        str(CUSTOM_ROM_DIR / "hals/common/nb_hw_client.cpp"),
-        "-ldl", "-pthread",
-    ])
-    if strip.is_file():
-        run([str(strip), str(rild_out)])
-
-    optional_ndk_hals = [
-        ("vos-gnss", CUSTOM_ROM_DIR / "hals/gnss/vos_gnss_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
-        ("vos-sensors", CUSTOM_ROM_DIR / "hals/sensors/vos_sensors_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
-        ("vos-supplicant", CUSTOM_ROM_DIR / "hals/wifi/vos_supplicant_ndk.cpp", ["-lbinder_ndk", "-ldl", "-llog", "-pthread"]),
-    ]
-    built_optional: list[tuple[Path, Path, int]] = []
-    for bin_name, src_cpp, extra_libs in optional_ndk_hals:
-        if src_cpp.is_file():
-            out_bin = out_dir / bin_name
-            run([
-                str(clang), *cxx_flags,
-                "-o", str(out_bin),
-                str(src_cpp),
-                str(CUSTOM_ROM_DIR / "hals/common/nb_hw_client.cpp"),
-                *extra_libs,
-            ])
-            if strip.is_file():
-                run([str(strip), str(out_bin)])
-            built_optional.append((out_bin, stage_dir / f"vendor/bin/{bin_name}", 0o755))
-
-    run(["bash", str(CUSTOM_ROM_DIR / "build_camera.sh"), str(sdk)])
-    camera_out = CUSTOM_ROM_DIR / "out/vos-camera"
-
-    rro_out = out_dir / "rro"
-    shutil.rmtree(rro_out, ignore_errors=True)
-    rro_out.mkdir(parents=True, exist_ok=True)
-
-    res_zip = rro_out / "res.zip"
-    unsigned_apk = rro_out / "unsigned.apk"
-    aligned_apk = rro_out / "aligned.apk"
-    final_apk = out_dir / "VosFrameworkOverlay.apk"
-
-    run([str(bt / "aapt2"), "compile", "--dir", str(CUSTOM_ROM_DIR / "overlay/rro/res"), "-o", str(res_zip)])
-    run([
-        str(bt / "aapt2"), "link",
-        "-o", str(unsigned_apk),
-        "--manifest", str(CUSTOM_ROM_DIR / "overlay/rro/AndroidManifest.xml"),
-        "-I", str(android_jar),
-        str(res_zip),
-    ])
-    run([str(bt / "zipalign"), "-f", "4", str(unsigned_apk), str(aligned_apk)])
-    if DEFAULT_KEYSTORE.is_file():
-        run([
-            str(bt / "apksigner"), "sign",
-            "--ks", str(DEFAULT_KEYSTORE),
-            "--ks-pass", "pass:android",
-            "--out", str(final_apk),
-            str(aligned_apk),
-        ])
-    else:
-        shutil.copy2(aligned_apk, final_apk)
-
-    # Stage binaries, APK, and vendor config files into stage_dir
-    targets: list[tuple[Path, Path, int]] = [
-        (hwd_out, stage_dir / "vendor/bin/vos-hwd", 0o755),
-        (rild_out, stage_dir / "vendor/bin/vos-rild", 0o755),
-        *built_optional,
-        (camera_out, stage_dir / "system/bin/vos-camera", 0o755),
-        (CUSTOM_ROM_DIR / "overlay/system/etc/init/vos-camera.rc",
-         stage_dir / "system/etc/init/vos-camera.rc", 0o644),
-        (final_apk, stage_dir / "system/product/overlay/VosFrameworkOverlay.apk", 0o644),
-        (CUSTOM_ROM_DIR / "overlay/vendor/etc/init/init.vos-hals.rc",
-         stage_dir / "vendor/etc/init/init.vos-hals.rc", 0o644),
-        (CUSTOM_ROM_DIR / "overlay/vendor/etc/vintf/manifest/vos-ril.xml",
-         stage_dir / "vendor/etc/vintf/manifest/vos-ril.xml", 0o644),
-        (CUSTOM_ROM_DIR / "overlay/vendor/etc/permissions/android.hardware.telephony.gsm.xml",
-         stage_dir / "vendor/etc/permissions/android.hardware.telephony.gsm.xml", 0o644),
-    ]
-    optional_configs = [
-        ("overlay/vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc",
-         "vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc"),
-        ("overlay/vendor/etc/vintf/manifest/vos-gnss.xml",
-         "vendor/etc/vintf/manifest/vos-gnss.xml"),
-        ("overlay/vendor/etc/vintf/manifest/vos-sensors.xml",
-         "vendor/etc/vintf/manifest/vos-sensors.xml"),
-        ("overlay/vendor/etc/vintf/manifest/vos-camera.xml",
-         "vendor/etc/vintf/manifest/vos-camera.xml"),
-        ("overlay/vendor/etc/vintf/manifest/vos-wifi.xml",
-         "vendor/etc/vintf/manifest/vos-wifi.xml"),
-    ]
-    for src_rel, dst_rel in optional_configs:
-        src_p = CUSTOM_ROM_DIR / src_rel
-        if src_p.is_file():
-            targets.append((src_p, stage_dir / dst_rel, 0o644))
-
-    for src, dst, mode in targets:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        os.chmod(dst, mode)
-
-    built_names = ["vos-hwd", "vos-rild"] + [p.name for p, _, _ in built_optional] + ["VosFrameworkOverlay.apk"]
-    log(f"Built & staged {' + '.join(built_names)} into {stage_dir}")
+    log(f"Building all VOS guest HALs, overlays & bridge via build_hals.sh (SDK: {sdk})")
+    run(["bash", str(CUSTOM_ROM_DIR / "build_hals.sh"), str(sdk)])
+    if stage_dir.resolve() != DEFAULT_OVERLAY.resolve():
+        shutil.copytree(DEFAULT_OVERLAY, stage_dir, dirs_exist_ok=True)
 
 
 def overlay_ready(overlay_dir: Path) -> bool:
     required = [
         overlay_dir / "vendor/bin/vos-hwd",
         overlay_dir / "vendor/bin/vos-rild",
+        overlay_dir / "vendor/bin/vos-rild-aidl",
         overlay_dir / "system/bin/vos-camera",
         overlay_dir / "system/product/overlay/VosFrameworkOverlay.apk",
+        overlay_dir / "system/product/overlay/VosSettingsOverlay.apk",
+        overlay_dir / "system/app/VosBridge/VosBridge.apk",
+        overlay_dir / "system/framework/vos-clip.jar",
     ]
     if (CUSTOM_ROM_DIR / "hals/gnss/vos_gnss_ndk.cpp").is_file():
         required.append(overlay_dir / "vendor/bin/vos-gnss")
@@ -548,6 +428,110 @@ def debugfs_write_tree(img: Path, src_dir: Path, guest_prefix: str = "") -> list
                 f"Failed to inject {len(missing)} file(s) into {img.name} (out of space?): {missing[:5]}"
             )
     return written_paths
+
+
+def debugfs_remove_tree(img: Path, guest_path: str) -> int:
+    """Recursively removes a file or directory inside an ext4 image via debugfs."""
+    norm = guest_path.strip("/")
+    if not norm or not debugfs_path_exists(img, norm):
+        return 0
+    cmds: list[str] = []
+
+    def walk(path: str) -> None:
+        res = subprocess.run(["debugfs", "-R", f"stat {path}", str(img)], text=True, capture_output=True)
+        if "Type: directory" in res.stdout:
+            for name in debugfs_list_dir(img, path):
+                walk(f"{path}/{name}")
+            cmds.append(f"rmdir {path}")
+        else:
+            cmds.append(f"rm {path}")
+
+    walk(norm)
+    if cmds:
+        proc = subprocess.run(["debugfs", "-w", str(img)], input="\n".join(cmds) + "\n",
+                              text=True, capture_output=True)
+        if proc.returncode != 0:
+            log(f"Warning: debugfs removal incomplete for {guest_path}: {proc.stderr.strip()}")
+    return len(cmds)
+
+
+def prepare_effective_overlay(overlays: list[Path], api_level: int, work: Path) -> Path:
+    """Builds a merged overlay tailored to the guest API level (AIDL RIL v4 on API 34+, no VosRoot)."""
+    merged = work / "effective-overlay"
+    if merged.exists():
+        shutil.rmtree(merged)
+    merged.mkdir(parents=True, exist_ok=True)
+    for ov in overlays:
+        if ov.is_dir():
+            shutil.copytree(ov, merged, dirs_exist_ok=True)
+
+    # VosRoot is staged dynamically by the app only when root is enabled for a machine.
+    vos_root_apk = merged / "system/product/app/VosRoot"
+    if vos_root_apk.exists():
+        shutil.rmtree(vos_root_apk)
+
+    hidl_ril = [
+        merged / "vendor/bin/vos-rild",
+        merged / "vendor/etc/vintf/manifest/vos-ril.xml",
+    ]
+    aidl_ril = [
+        merged / "vendor/bin/vos-rild-aidl",
+        merged / "vendor/etc/vintf/manifest/vos-ril-aidl.xml",
+    ]
+    hals_rc = merged / "vendor/etc/init/init.vos-hals.rc"
+    if api_level >= 34:
+        for p in hidl_ril:
+            p.unlink(missing_ok=True)
+        if hals_rc.is_file():
+            hals_rc.write_text(
+                hals_rc.read_text(encoding="utf-8").replace("/vendor/bin/vos-rild", "/vendor/bin/vos-rild-aidl"),
+                encoding="utf-8",
+            )
+            os.chmod(hals_rc, 0o644)
+        log(f"API {api_level} >= 34: selected AIDL v4 RIL (vos-rild-aidl)")
+    else:
+        for p in aidl_ril:
+            p.unlink(missing_ok=True)
+        log(f"API {api_level} < 34: selected legacy/HIDL RIL (vos-rild)")
+    return merged
+
+
+# Keep in sync with A16_SLIM / A16_GOOGLE_SLIM in app/src/main/java/io/greycode/vos/vm/Catalog.kt
+A16_SLIM_PATHS = [
+    "system/system_ext/priv-app/Seedvault",
+    "system/priv-app/DeviceDiagnostics",
+    "system/system_ext/priv-app/EmergencyInfo",
+    "system/product/app/ApertureLensLauncher",
+    "system/product/app/Gallery2",
+    "system/product/app/Twelve",
+    "system/product/app/Etar",
+    "system/product/app/Recorder",
+    "system/product/app/Backgrounds",
+    "system/priv-app/DeviceAsWebcam",
+    "system/system_ext/priv-app/QuickAccessWallet",
+    "system/product/app/PhotoTable",
+    "system/app/EasterEgg",
+    "system/priv-app/LiveWallpapersPicker",
+    "system/priv-app/DynamicSystemInstallationService",
+    "system/system_ext/priv-app/WaydroidUpdater",
+    "system/system_ext/priv-app/LineageSetupWizard",
+]
+A16_GOOGLE_SLIM_PATHS = [
+    "system/product/priv-app/Velvet",
+    "system/product/app/SpeechServicesByGoogle",
+    "system/product/app/talkback",
+    "system/product/priv-app/Wellbeing",
+    "system/product/priv-app/GoogleRestore",
+    "system/product/app/MarkupGoogle_v2",
+    "system/product/priv-app/AndroidAutoStub",
+    "system/product/app/PrebuiltExchange3Google",
+    "system/system_ext/priv-app/SetupWizard",
+]
+# Keep in sync with A13_GOOGLE_SLIM in app/src/main/java/io/greycode/vos/vm/Catalog.kt
+A13_GOOGLE_SLIM_PATHS = [
+    "system/system_ext/priv-app/SetupWizard",
+    "system/product/priv-app/GoogleRestore",
+]
 
 
 def parse_build_prop(text: str) -> dict[str, str]:
@@ -729,7 +713,10 @@ def inspect_rom(sys_img: Path, ven_img: Path | None, work: Path) -> None:
     print(f"Android Version: {meta['android_version']} (API {meta['api_level']})")
     print(f"ABIs: {', '.join(meta['abis'])}")  # type: ignore[arg-type]
     print(f"System Fingerprint: {sys_props.get('ro.build.fingerprint', 'unknown')}")
-    print(f"VOS RRO Overlay Present: {debugfs_path_exists(sys_img, 'system/product/overlay/VosFrameworkOverlay.apk')}")
+    print(f"VOS Framework RRO Present: {debugfs_path_exists(sys_img, 'system/product/overlay/VosFrameworkOverlay.apk')}")
+    print(f"VOS Settings RRO Present: {debugfs_path_exists(sys_img, 'system/product/overlay/VosSettingsOverlay.apk')}")
+    print(f"VosBridge.apk Present: {debugfs_path_exists(sys_img, 'system/app/VosBridge/VosBridge.apk')}")
+    print(f"vos-clip.jar Present: {debugfs_path_exists(sys_img, 'system/framework/vos-clip.jar')}")
 
     if not ven_img:
         print("vendor.img: NOT PRESENT")
@@ -741,6 +728,7 @@ def inspect_rom(sys_img: Path, ven_img: Path | None, work: Path) -> None:
     print(f"sys.use_memfd: {ven_props.get('sys.use_memfd', '<unset>')}")
     print(f"vos-hwd: {debugfs_path_exists(ven_img, 'bin/vos-hwd')}")
     print(f"vos-rild: {debugfs_path_exists(ven_img, 'bin/vos-rild')}")
+    print(f"vos-rild-aidl: {debugfs_path_exists(ven_img, 'bin/vos-rild-aidl')}")
     print(f"vos-gnss: {debugfs_path_exists(ven_img, 'bin/vos-gnss')}")
     print(f"vos-sensors: {debugfs_path_exists(ven_img, 'bin/vos-sensors')}")
     print(f"vos-camera: {debugfs_path_exists(sys_img, 'system/bin/vos-camera')}")
@@ -792,6 +780,8 @@ def parse_args() -> argparse.Namespace:
     bld.add_argument("--extra-overlay", type=Path, action="append", default=[], help="Additional overlay directory (system/ and vendor/ subdirs) to inject")
     bld.add_argument("--vendor-prop", action="append", default=[], help="Extra vendor/build.prop override (KEY=VALUE)")
     bld.add_argument("--system-prop", action="append", default=[], help="Extra system/build.prop override (KEY=VALUE)")
+    bld.add_argument("--slim", action="store_true", help="Remove A16/A17 bloat apps and setup wizards (A16_SLIM + A16_GOOGLE_SLIM)")
+    bld.add_argument("--remove-path", action="append", default=[], help="Extra path inside system.img to delete before injecting overlay")
 
     pkg = p.add_argument_group("Packaging & inspection")
     pkg.add_argument("--inspect", action="store_true", help="Inspect the ROM images without modifying or repacking")
@@ -842,22 +832,38 @@ def main() -> None:
             log("Warning: /system/bin/init not found in system.img (expected system-as-root Waydroid image)")
 
         overlays = [args.overlay_dir, *args.extra_overlay]
-        sys_pad = max(32, sum(dir_size_mb(ov / "system") for ov in overlays) * 2 + 32)
+        effective_ov = prepare_effective_overlay(overlays, api_level, work)
+
+        remove_list: list[str] = list(args.remove_path)
+        if args.slim:
+            if api_level >= 36:
+                remove_list.extend(A16_SLIM_PATHS)
+                remove_list.extend(A16_GOOGLE_SLIM_PATHS)
+            elif api_level == 33:
+                remove_list.extend(A13_GOOGLE_SLIM_PATHS)
+        if remove_list:
+            removed = 0
+            for rp in dict.fromkeys(remove_list):
+                n = debugfs_remove_tree(sys_img, rp)
+                if n:
+                    log(f"Removed /{rp.strip('/')} ({n} entries)")
+                    removed += n
+            log(f"Slim pass deleted {removed} entries from system.img")
+
+        sys_pad = max(32, dir_size_mb(effective_ov / "system") * 2 + 32)
         log(f"Expanding and injecting overlay into system.img (+{sys_pad} MiB)")
         expand_ext4(sys_img, sys_pad)
-        for ov in overlays:
-            debugfs_write_tree(sys_img, ov / "system", guest_prefix="system")
+        debugfs_write_tree(sys_img, effective_ov / "system", guest_prefix="system")
         sys_props = parse_prop_overrides(args.system_prop)
         if sys_props:
             patch_build_prop(sys_img, "system/build.prop", sys_props, work)
         run(["e2fsck", "-fy", str(sys_img)])
 
         if ven_img and ven_img.is_file():
-            ven_pad = max(32, sum(dir_size_mb(ov / "vendor") for ov in overlays) * 2 + 32)
+            ven_pad = max(32, dir_size_mb(effective_ov / "vendor") * 2 + 32)
             log(f"Expanding and injecting drivers/HALs into vendor.img (+{ven_pad} MiB)")
             expand_ext4(ven_img, ven_pad)
-            for ov in overlays:
-                debugfs_write_tree(ven_img, ov / "vendor", guest_prefix="")
+            debugfs_write_tree(ven_img, effective_ov / "vendor", guest_prefix="")
             ven_props = dict(DEFAULT_VENDOR_PROPS)
             ven_props.update(parse_prop_overrides(args.vendor_prop))
             patch_build_prop(ven_img, "build.prop", ven_props, work)

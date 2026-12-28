@@ -11,6 +11,7 @@ import io.greycode.vos.overlay.HoverService
 import io.greycode.vos.service.Notifications
 import io.greycode.vos.settings.SettingsStore
 import io.greycode.vos.settings.SetupStore
+import io.greycode.vos.vm.Catalog
 import io.greycode.vos.vm.GuestApp
 import io.greycode.vos.vm.VmRepository
 import io.greycode.vos.xiaomi.SetupChecks
@@ -47,6 +48,8 @@ class VosApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Load embedded roms/catalog.json in both UI and :vmN processes.
+        Catalog.init(this)
         if (!isUiProcess) return
         Notifications.ensureChannels(this)
         host = HostInfo(this)

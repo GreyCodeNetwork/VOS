@@ -111,15 +111,37 @@ class ModernEngine(
         }
         if (File(dir, "system.img").isFile) return@withContext
         val rom = Catalog.rom(vm.romId)
-        val src = rom.source
+        try {
+            prepareSource(rom, rom.source, vm, dir, isBackup = false, onProgress = onProgress)
+        } catch (e: IOException) {
+            val backup = rom.backup
+            val outOfSpace = e.message?.contains("Not enough free storage", ignoreCase = true) == true
+            if (backup == null || outOfSpace) throw e
+            onProgress(0f, "Primary ROM unavailable, switching to backup link")
+            prepareSource(rom, backup, vm, dir, isBackup = true, onProgress = onProgress)
+        }
+    }
+
+    private suspend fun prepareSource(
+        rom: Catalog.Rom,
+        src: Catalog.Source,
+        vm: VmConfig,
+        dir: File,
+        isBackup: Boolean,
+        onProgress: (Float, String) -> Unit,
+    ) {
         if (src is Catalog.Source.Waydroid) {
             val (system, vendor) = roms.ensureWaydroid(src) { p, t -> onProgress(p * 0.7f, t) }
             unpackWaydroid(rom, system, vendor, dir) { p, t -> onProgress(0.7f + p * 0.3f, t) }
-            return@withContext
+            return
         }
-        val vrom = roms.ensure(rom, vm.id, vm.importUri) { p, t -> onProgress(p * 0.7f, t) }
+        val vrom = if (isBackup && src is Catalog.Source.File) {
+            roms.ensureFile(src, "${rom.id}-backup.vrom") { p, t -> onProgress(p * 0.7f, t) }
+        } else {
+            roms.ensure(rom, vm.id, vm.importUri) { p, t -> onProgress(p * 0.7f, t) }
+        }
         unpackVrom(vrom, dir) { p, t -> onProgress(0.7f + p * 0.3f, t) }
-        roms.delete(rom, vm.id) // imported copies are not kept twice
+        if (!isBackup) roms.delete(rom, vm.id) // imported copies are not kept twice
     }
 
     /** Waydroid's release: one zip with system.img, one with vendor.img. system.img is renamed last. */

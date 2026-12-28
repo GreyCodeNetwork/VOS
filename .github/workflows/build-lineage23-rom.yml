@@ -1,0 +1,46 @@
+name: Build Full LineageOS 23.2 / Android 16 ROM (Self-Hosted / Large Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: "Self-hosted or large runner label (>= 400 GB NVMe disk, 32-64 GB RAM)"
+        type: string
+        default: "self-hosted"
+      release_tag:
+        description: "GitHub Release tag for the built .vrom"
+        type: string
+        default: "lineage23-custom-vrom"
+
+permissions:
+  contents: write
+
+jobs:
+  build-lineage23:
+    runs-on: ${{ github.event.inputs.runner_label }}
+    steps:
+      - name: Checkout NestBox
+        uses: actions/checkout@v4
+
+      - name: Check build host disk & tools
+        run: |
+          df -h
+          free -h
+          command -v repo git-lfs python3
+
+      - name: Sync & Build LineageOS 23.2 (Android 16) Custom ROM
+        run: |
+          mkdir -p "$HOME/lineage23"
+          cd "$HOME/lineage23"
+          if [ ! -d .repo ]; then
+            repo init -u https://github.com/LineageOS/android.git -b lineage-23.2 --git-lfs
+          fi
+          bash "$GITHUB_WORKSPACE/custom-rom/lineage23/build_rom.sh" \
+            "$HOME/lineage23" "$GITHUB_WORKSPACE/VOS-Lineage23-Custom.vrom"
+
+      - name: Publish Full Custom VROM Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag }}
+          name: "VOS Full LineageOS 23.2 (Android 16) Custom ROM"
+          files: VOS-Lineage23-Custom.vrom

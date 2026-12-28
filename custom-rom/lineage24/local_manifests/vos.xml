@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+    <!-- WayDroid-ATV container trees (LineageOS 24.0 / Android 17) -->
+    <remote name="waydroid-atv" fetch="https://github.com/WayDroid-ATV/" />
+
+    <project path="device/waydroid/waydroid" name="android_device_waydroid_waydroid" remote="waydroid-atv" revision="lineage-24.0" />
+    <project path="vendor/waydroid" name="android_vendor_waydroid" remote="waydroid-atv" revision="lineage-24.0" />
+    <project path="hardware/waydroid" name="android_hardware_waydroid" remote="waydroid-atv" revision="lineage-23.0" />
+</manifest>

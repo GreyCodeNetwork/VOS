@@ -85,20 +85,33 @@ Inside a running guest shell (`adb` or helper `exec`), verify the hardware bridg
 /vendor/bin/vos-hwd --oneshot
 ```
 
-## Step 3: Build the Full LineageOS 20 Custom ROM (`.vrom`)
+## Step 3: Build the Full Custom ROM (`.vrom`)
 
-Requires a Linux / WSL2 build machine with ~300+ GB free disk and 32 GB RAM:
+Requires a Linux / WSL2 build machine with ~300–450+ GB free NVMe disk and 32–64 GB RAM:
 
 ```bash
+# LineageOS 20 (Android 13)
 mkdir -p ~/lineage20 && cd ~/lineage20
 repo init -u https://github.com/LineageOS/android.git -b lineage-20.0 --git-lfs
-bash /path/to/VOS/custom-rom/lineage20/build_rom.sh ~/lineage20 ~/VOS-Lineage20-Custom.vrom
+bash /path/to/NestBox/custom-rom/lineage20/build_rom.sh ~/lineage20 ~/VOS-Lineage20-Custom.vrom
+
+# LineageOS 23.2 (Android 16, arm64-only, AIDL v4 RIL)
+mkdir -p ~/lineage23 && cd ~/lineage23
+repo init -u https://github.com/LineageOS/android.git -b lineage-23.2 --git-lfs
+bash /path/to/NestBox/custom-rom/lineage23/build_rom.sh ~/lineage23 ~/VOS-Lineage23-Custom.vrom
+
+# LineageOS 24.0 (Android 17, arm64-only, AIDL v4 RIL)
+mkdir -p ~/lineage24 && cd ~/lineage24
+repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs
+bash /path/to/NestBox/custom-rom/lineage24/build_rom.sh ~/lineage24 ~/VOS-Lineage24-Custom.vrom
 ```
 
-Import `VOS-Lineage20-Custom.vrom` in VOS (`New machine` -> `Import ROM`).
+Import the `.vrom` in VOS (`New machine` -> `Import ROM`), or publish it to GitHub Releases and update `roms/catalog.json` (which Gradle automatically embeds into the APK as `assets/catalog.json` and `Catalog.init()` loads on startup).
 
 ## GitHub Actions CI
 
 - `.github/workflows/build-rom-and-apk.yml`: builds guest HALs, `libtawcroot.so`, `libvine_helper.so` (+ runtime/Wayland/pulse/gralloc/shims), runs `tawcroot` netemu host tests, builds `app-debug.apk` + Gradle unit tests, and optionally repacks & publishes `VOS-Custom-a13gapps.vrom`.
 - `.github/workflows/build-rom.yml`: manual workflow to repack a `.vrom` from Wayondroid or Waydroid OTA (`GAPPS` / `VANILLA` / `FOSS`).
-- `.github/workflows/build-lineage20-rom.yml`: manual workflow to build the full LineageOS 20 custom ROM on a self-hosted/large runner.
+- `.github/workflows/build-lineage20-rom.yml`: manual workflow to build the full LineageOS 20 (Android 13) custom ROM on a self-hosted/large runner.
+- `.github/workflows/build-lineage23-rom.yml`: manual workflow to build the full LineageOS 23.2 (Android 16) custom ROM on a self-hosted/large runner.
+- `.github/workflows/build-lineage24-rom.yml`: manual workflow to build the full LineageOS 24.0 (Android 17) custom ROM on a self-hosted/large runner.

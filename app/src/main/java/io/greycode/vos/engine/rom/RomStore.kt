@@ -52,6 +52,16 @@ class RomStore(private val context: Context) {
             system to vendor
         }
 
+    /** Downloads a single file source under [fileName] (used for single-file backup mirrors). */
+    suspend fun ensureFile(src: Catalog.Source.File, fileName: String, progress: (Float, String) -> Unit): File =
+        withContext(Dispatchers.IO) {
+            val out = File(dir, fileName)
+            if (out.isFile && out.length() == src.bytes) return@withContext out
+            findLocal(src.bytes, src.sha256, progress)?.let { return@withContext it }
+            download(src, out, "Downloading backup system", progress)
+            out
+        }
+
     private suspend fun ensureZip(src: Catalog.Source.File, label: String, progress: (Float, String) -> Unit): File {
         val out = File(dir, zipName(src.url))
         if (out.isFile && out.length() == src.bytes) return out

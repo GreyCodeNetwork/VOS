@@ -70,6 +70,7 @@ android {
     }
     sourceSets {
         getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/stubAssets"))
+        getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/romCatalogAssets"))
         if (screenTests) getByName("test").java.srcDir("src/testScreens/java")
     }
 }
@@ -81,10 +82,16 @@ val copyStubTemplateApk by tasks.registering(Copy::class) {
     rename { "stub_template.apk" }
 }
 
+val copyRomCatalog by tasks.registering(Copy::class) {
+    from(rootProject.file("roms/catalog.json"))
+    into(layout.buildDirectory.dir("generated/romCatalogAssets"))
+    rename { "catalog.json" }
+}
+
 afterEvaluate {
-    tasks.named("preBuild") { dependsOn(copyStubTemplateApk) }
+    tasks.named("preBuild") { dependsOn(copyStubTemplateApk, copyRomCatalog) }
     tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
-        dependsOn(copyStubTemplateApk)
+        dependsOn(copyStubTemplateApk, copyRomCatalog)
     }
 }
 

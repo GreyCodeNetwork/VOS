@@ -1,0 +1,135 @@
+name: Build & Publish A16/A17 Custom VROMs
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to upload the 4 repacked .vrom files to"
+        type: string
+        default: "roms-a16-a17"
+  push:
+    branches:
+      - ci/build-a16-a17-vroms
+
+permissions:
+  contents: write
+
+jobs:
+  repack:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: a17lite
+            filename: VOS-Custom-a17lite.vrom
+            name: "Android 17 Lite (VOS Custom)"
+            android_version: "17"
+            api_level: "37"
+            description: "LineageOS 24.2 arm64-only with VOS AIDL v4 RIL, Camera, GNSS, Sensors, Wi-Fi, VosBridge, Settings RRO, and bloat removed."
+          - id: a17gapps
+            filename: VOS-Custom-a17gapps.vrom
+            name: "Android 17 + Google (VOS Custom)"
+            android_version: "17"
+            api_level: "37"
+            description: "LineageOS 24.2 arm64-only with Play Store, VOS AIDL v4 RIL, Camera, GNSS, Sensors, Wi-Fi, VosBridge, Settings RRO, and bloat removed."
+          - id: a16lite
+            filename: VOS-Custom-a16lite.vrom
+            name: "Android 16 Lite (VOS Custom)"
+            android_version: "16"
+            api_level: "36"
+            description: "LineageOS 23.2 with VOS AIDL v4 RIL, Camera, GNSS, Sensors, Wi-Fi, VosBridge, Settings RRO, and bloat removed."
+          - id: a16gapps
+            filename: VOS-Custom-a16gapps.vrom
+            name: "Android 16 + Google (VOS Custom)"
+            android_version: "16"
+            api_level: "36"
+            description: "LineageOS 23.2 with Play Store, VOS AIDL v4 RIL, Camera, GNSS, Sensors, Wi-Fi, VosBridge, Settings RRO, and bloat removed."
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install e2fsprogs & free runner disk space
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs curl jq
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android || true
+          df -h
+
+      - name: Download, repack, inspect & upload ${{ matrix.filename }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.release_tag || 'roms-a16-a17' }}
+          ROM_ID: ${{ matrix.id }}
+          FILENAME: ${{ matrix.filename }}
+          DISPLAY_NAME: ${{ matrix.name }}
+          ANDROID_VER: ${{ matrix.android_version }}
+          API_LEVEL: ${{ matrix.api_level }}
+          DESC: ${{ matrix.description }}
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/vrom"
+          mkdir -p "$WORK/tmp" "$WORK/dl"
+          export TMPDIR="$WORK/tmp"
+
+          read -r SYS_URL SYS_SHA VEN_URL VEN_SHA < <(python3 -c '
+          import json, os
+          cat = json.load(open("roms/catalog.json"))
+          r = next(x for x in cat["roms"] if x["id"] == os.environ["ROM_ID"])
+          print(r["system"]["url"], r["system"]["sha256"], r["vendor"]["url"], r["vendor"]["sha256"])
+          ')
+
+          echo "Downloading system zip..."
+          curl -fL --retry 4 --retry-delay 3 -A "curl/8.5.0" -o "$WORK/dl/system.zip" "$SYS_URL"
+          echo "$SYS_SHA  $WORK/dl/system.zip" | sha256sum -c -
+
+          echo "Downloading vendor zip..."
+          curl -fL --retry 4 --retry-delay 3 -A "curl/8.5.0" -o "$WORK/dl/vendor.zip" "$VEN_URL"
+          echo "$VEN_SHA  $WORK/dl/vendor.zip" | sha256sum -c -
+
+          OUT="$WORK/$FILENAME"
+          python3 custom-rom/repack_vrom.py \
+            --system-zip "$WORK/dl/system.zip" \
+            --vendor-zip "$WORK/dl/vendor.zip" \
+            --slim \
+            --name "$DISPLAY_NAME" \
+            --description "$DESC" \
+            --android-version "$ANDROID_VER" \
+            --api-level "$API_LEVEL" \
+            -o "$OUT"
+
+          rm -rf "$WORK/dl"
+          python3 custom-rom/repack_vrom.py --inspect "$OUT"
+
+          SIZE="$(stat -c %s "$OUT")"
+          SHA="$(sha256sum "$OUT" | awk '{print $1}')"
+          echo "BUILT $FILENAME size=$SIZE sha256=$SHA"
+          if [ "$SIZE" -ge 2147483648 ]; then
+            echo "ERROR: $FILENAME exceeds 2 GiB GitHub release asset limit!" >&2
+            exit 1
+          fi
+
+          # Ensure release exists (safe across parallel matrix jobs)
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "VOS Custom ROMs (Android 16 & 17)" \
+              --prerelease \
+              --notes "Pre-repacked Android 16 (LineageOS 23.2) and Android 17 (LineageOS 24.2) .vrom images with VOS AIDL v4 RIL, Camera, GNSS, Sensors, Wi-Fi, VosBridge, vos-clip, Settings RRO, and bloat removed." || true
+          fi
+
+          # Upload with retries in case parallel jobs hit transient 5xx
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "$OUT" -R "$GITHUB_REPOSITORY" --clobber; then
+              break
+            fi
+            sleep $((attempt * 5))
+          done
+
+          printf '{"id":"%s","filename":"%s","bytes":%s,"sha256":"%s","url":"https://github.com/%s/releases/download/%s/%s"}\n' \
+            "$ROM_ID" "$FILENAME" "$SIZE" "$SHA" "$GITHUB_REPOSITORY" "$TAG" "$FILENAME" > "$WORK/$ROM_ID.json"
+          cat "$WORK/$ROM_ID.json"
+
+      - name: Upload metadata JSON artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-${{ matrix.id }}
+          path: ${{ runner.temp }}/vrom/${{ matrix.id }}.json
