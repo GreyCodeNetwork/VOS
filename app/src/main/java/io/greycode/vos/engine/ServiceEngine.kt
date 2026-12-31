@@ -304,6 +304,9 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
     override suspend fun applyGms(vmId: String, enabled: Boolean): Result<Unit> =
         request(vmId, VmProtocol.OP_GMS, 30_000) { putBoolean("enabled", enabled) }.map { }
 
+    override suspend fun clearGmsData(vmId: String): Result<Unit> =
+        request(vmId, VmProtocol.OP_CLEAR_GMS, 30_000) { }.map { }
+
     override suspend fun syncShared(vmId: String): Result<Unit> = request(vmId, VmProtocol.OP_SYNC, 300_000) { }.map { }
 
     override suspend fun pushClipboard(vmId: String, text: String): Result<Unit> =

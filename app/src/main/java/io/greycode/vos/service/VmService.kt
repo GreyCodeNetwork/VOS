@@ -152,6 +152,7 @@ abstract class VmService : Service() {
                     vm = vm?.copy(gms = enabled)
                     e.applyGms(id, enabled).map { "" }
                 }
+                op == VmProtocol.OP_CLEAR_GMS -> e.clearGmsData(id).map { "" }
                 else -> Result.failure(IllegalArgumentException("Unknown request $op"))
             }
             val reply = android.os.Bundle().apply {

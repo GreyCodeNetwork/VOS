@@ -44,6 +44,8 @@ data class AppSettings(
     val navButtons: NavButtons = NavButtons.Hidden,
     val screenFit: ScreenFit = ScreenFit.Fill,
     val avoidCutout: Boolean = true,
+    /** Exclude left, right and bottom edges so guest gesture navigation doesn't trigger host gestures. */
+    val blockHostGestures: Boolean = true,
     /** How the user minimizes or accesses quick controls inside a running machine. */
     val minimizeMode: MinimizeMode = MinimizeMode.Both,
     /** Floating overlay button shown while a guest machine is running. */

@@ -1152,6 +1152,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * Google's own way to use the Play Store on a device it did not certify: its owner registers the
      * Google services ID on google.com/android/uncertified. The ID is in the machine's gservices.db.
      */
+    /**
+     * Clears Google Play Services, Google Services Framework and Play Store app data
+     * (live via `pm clear` when running, or by removing cached app data directories when stopped).
+     * Helpful when registering a machine with Google for certification does not take effect immediately.
+     */
+    fun clearGooglePlayData(id: String? = null) {
+        viewModelScope.launch {
+            val targets = if (id != null) {
+                listOfNotNull(repo.get(id))
+            } else {
+                val running = repo.vms.value.filter { status(it) == VmStatus.Running }
+                running.ifEmpty { repo.vms.value.filter { it.gms || Catalog.rom(it.romId).gms } }
+            }
+            if (targets.isEmpty()) {
+                showToast("No machine with Google services found")
+                return@launch
+            }
+            var cleared = 0
+            for (target in targets) {
+                if (status(target) == VmStatus.Running) {
+                    if (engine.clearGmsData(target.id).isSuccess) cleared++
+                } else {
+                    val ok = withContext(Dispatchers.IO) { clearGmsDataOffline(target.id) }
+                    if (ok) cleared++
+                }
+            }
+            showToast(
+                when {
+                    cleared == 0 -> "Could not clear Google Play data"
+                    targets.size == 1 -> "Cleared Google Play data on ${targets.first().name}"
+                    else -> "Cleared Google Play data on $cleared machines"
+                },
+            )
+        }
+    }
+
+    private fun clearGmsDataOffline(id: String): Boolean {
+        val root = File(app.filesDir, "vms/$id/guest/rootless")
+        val pkgs = listOf("com.google.android.gms", "com.google.android.gsf", "com.google.android.gsf.login", "com.android.vending")
+        val subdirs = listOf("shared_prefs", "databases", "cache", "code_cache", "files", "no_backup")
+        var touched = false
+        for (base in listOf("data/data", "data/user/0", "data/user_de/0")) {
+            for (pkg in pkgs) {
+                val pkgDir = File(root, "$base/$pkg")
+                if (!pkgDir.isDirectory) continue
+                touched = true
+                for (sub in subdirs) {
+                    val dir = File(pkgDir, sub)
+                    if (dir.exists()) runCatching { dir.deleteRecursively() }
+                }
+            }
+        }
+        return touched
+    }
+
     fun registerWithGoogle(id: String) {
         viewModelScope.launch {
             val gsf = withContext(Dispatchers.IO) {

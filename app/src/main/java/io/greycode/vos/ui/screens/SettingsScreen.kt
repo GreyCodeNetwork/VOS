@@ -89,6 +89,11 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 { a, k -> a.copy(screenFit = ScreenFit.valueOf(k)) },
             ),
             Item.Switch(NbIcons.Phone, "Avoid camera cutout", "Keep the guest screen below the camera hole", { it.avoidCutout }) { it.copy(avoidCutout = !it.avoidCutout) },
+            Item.Switch(
+                NbIcons.Touch, "Block host edge gestures",
+                "Prevent left, right and bottom swipes inside guest gesture navigation from triggering your phone's gestures",
+                { it.blockHostGestures },
+            ) { it.copy(blockHostGestures = !it.blockHostGestures) },
             Item.Choice(
                 NbIcons.Touch, "Minimize gesture",
                 MinimizeMode.entries.map { Option(it.name, it.label, it.description) }, { it.minimizeMode.name },
@@ -152,6 +157,10 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 "Enable Vector v2.2 on all Android versions (10, 13, 16, 17). Off disables Xposed globally. Applies on next start",
                 { it.enableVector },
             ) { it.copy(enableVector = !it.enableVector) },
+            Item.Link(
+                NbIcons.Clean, "Clear Google Play data",
+                "Force-stop and clear Play Services, GSF & Play Store app data (fixes device certification after registering)",
+            ) { vm.clearGooglePlayData() },
             Item.Switch(
                 NbIcons.Memory, "Low memory mode",
                 "Android Go settings, smaller app heaps and fewer cached apps in Modern machines. Applies from the next start",

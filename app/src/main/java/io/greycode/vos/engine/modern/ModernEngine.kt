@@ -779,6 +779,23 @@ class ModernEngine(
         }
     }
 
+    override suspend fun clearGmsData(vmId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (state.value !is VmState.Running) throw IOException("Start the machine first")
+            val pkgs = listOf(
+                "com.google.android.gms",
+                "com.google.android.gsf",
+                "com.google.android.gsf.login",
+                "com.android.vending",
+            )
+            val cmds = pkgs.joinToString("; ") { p ->
+                "pm path $p >/dev/null 2>&1 && { am force-stop $p >/dev/null 2>&1; pm clear $p >/dev/null 2>&1; }"
+            }
+            sh("$cmds; true", 30_000)
+            Unit
+        }
+    }
+
     override suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val v = vm ?: throw IOException("The machine is not running")

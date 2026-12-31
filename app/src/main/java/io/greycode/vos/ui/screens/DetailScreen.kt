@@ -303,7 +303,10 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             items = buildList {
                 sysToggles.forEach { t -> add(t as Any) }
                 add("notif")
-                if (v.gms) add("register")
+                if (v.gms) {
+                    add("register")
+                    add("clear_gms")
+                }
                 if (!hasGappsRom && matchingGapps != null) add("install_gms")
             },
             title = "System & Google",
@@ -342,6 +345,14 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                     onClick = {
                         if (vm.startGappsWizardFor(romInfo.sdk)) nav.navigate(Routes.Wizard)
                     },
+                    trailing = { NbIcon(NbIcons.ChevronRight, 20.dp, Nb.Text3) },
+                )
+                "clear_gms" -> SegmentedRow(
+                    shape = shape,
+                    leading = { NbIcon(NbIcons.Clean, 20.dp, Nb.Text2) },
+                    title = "Clear Google Play data",
+                    subtitle = "Clears Play Services, GSF & Play Store data (recommended after registering)",
+                    onClick = { vm.clearGooglePlayData(v.id) },
                     trailing = { NbIcon(NbIcons.ChevronRight, 20.dp, Nb.Text3) },
                 )
                 else -> SegmentedRow(

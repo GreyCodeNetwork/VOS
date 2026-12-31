@@ -43,6 +43,7 @@ object VmProtocol {
     const val OP_APP_ICON = "app_icon"
     const val OP_LAUNCH_APP = "launch_app"
     const val OP_GMS = "gms"
+    const val OP_CLEAR_GMS = "clear_gms"
 
     // Intents
     const val ACTION_START = "io.greycode.vos.action.START"

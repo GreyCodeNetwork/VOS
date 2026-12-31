@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +15,7 @@ import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -169,6 +171,17 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         val s = surfaceView?.holder?.surface
         if (s != null && s.isValid) applySurfaceFrameRate(s, targetFps)
     }
+    DisposableEffect(surfaceView, running, settings.blockHostGestures) {
+        val sv = surfaceView
+        val apply = { if (sv != null) applyHostGestureExclusion(sv, running && settings.blockHostGestures) }
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> apply() }
+        apply()
+        sv?.addOnLayoutChangeListener(listener)
+        onDispose {
+            sv?.removeOnLayoutChangeListener(listener)
+            if (sv != null) applyHostGestureExclusion(sv, false)
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (vm.hasGuestDisplay) {
@@ -177,7 +190,7 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             val fit = if (shape == null) Modifier.fillMaxSize() else {
                 Modifier.align(Alignment.Center).aspectRatio(shape.first.toFloat() / shape.second)
             }
-            GuestSurface(vm, id, running, targetFps, swipeEnabled, fit, onView = { surfaceView = it }, onThreeFingerTap = minimize)
+            GuestSurface(vm, id, running, targetFps, swipeEnabled, settings.blockHostGestures, fit, onView = { surfaceView = it }, onThreeFingerTap = minimize)
         }
         if (!running) BootConsole(state, v.res, vm.hasGuestDisplay, onMinimize = minimize)
         if (running && !vm.hasGuestDisplay) DemoScreen(v.res)
@@ -250,6 +263,28 @@ private fun applySurfaceFrameRate(surface: Surface, fps: Float) {
     }
 }
 
+private fun applyHostGestureExclusion(view: View, enabled: Boolean) {
+    if (Build.VERSION.SDK_INT < 29) return
+    if (!enabled || view.width <= 0 || view.height <= 0) {
+        view.systemGestureExclusionRects = emptyList()
+        return
+    }
+    val d = view.resources.displayMetrics.density
+    val w = view.width
+    val h = view.height
+    // Android caps vertical side-edge exclusion at 200 dp per side; center the strip in the thumb swipe zone.
+    val edgeW = (36 * d).toInt().coerceAtMost(w / 4)
+    val maxEdgeH = (200 * d).toInt().coerceAtMost(h)
+    val edgeTop = ((h * 0.55f) - maxEdgeH / 2f).toInt().coerceIn(0, (h - maxEdgeH).coerceAtLeast(0))
+    val edgeBottom = (edgeTop + maxEdgeH).coerceAtMost(h)
+    val bottomH = (40 * d).toInt().coerceAtMost(h / 6)
+    view.systemGestureExclusionRects = listOf(
+        Rect(0, edgeTop, edgeW, edgeBottom),
+        Rect(w - edgeW, edgeTop, w, edgeBottom),
+        Rect(0, h - bottomH, w, h),
+    )
+}
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 private fun GuestSurface(
@@ -258,6 +293,7 @@ private fun GuestSurface(
     running: Boolean,
     targetFps: Float,
     swipeEnabled: Boolean,
+    blockHostGestures: Boolean,
     modifier: Modifier,
     onView: (SurfaceView) -> Unit,
     onThreeFingerTap: () -> Unit,
@@ -266,6 +302,7 @@ private fun GuestSurface(
     val tap by rememberUpdatedState(onThreeFingerTap)
     val fps by rememberUpdatedState(targetFps)
     val useSwipe by rememberUpdatedState(swipeEnabled)
+    val blockEdges by rememberUpdatedState(blockHostGestures)
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -313,6 +350,9 @@ private fun GuestSurface(
                     forwardedToGuest = false
                 }
                 setOnTouchListener { v, ev ->
+                    if (blockEdges && ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        v.requestUnbufferedDispatch(ev)
+                    }
                     if (!useSwipe) {
                         if (live) vm.sendInput(id, ev)
                         return@setOnTouchListener true
