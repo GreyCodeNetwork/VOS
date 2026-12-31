@@ -1,0 +1,5 @@
+build
+.cache
+vgcore.*
+test/root-symlink
+test/JSONTestSuite

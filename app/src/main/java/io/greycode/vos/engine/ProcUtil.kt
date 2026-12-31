@@ -1,6 +1,7 @@
 package io.greycode.vos.engine
 
 import android.system.Os
+import io.greycode.vos.host.Telemetry
 import java.io.File
 
 /** Reads /proc for the guest's processes (all run as this app's uid, so they are visible here). */
@@ -50,6 +51,16 @@ object ProcUtil {
                 lines.firstOrNull { it.startsWith("Pss:") }?.split(Regex("\\s+"))?.getOrNull(1)?.toLong()?.times(1024)
             } ?: 0L
         }.getOrDefault(0L)
+    }
+
+    /** User + kernel CPU ticks per PID, for computing guest CPU% deltas across samples. */
+    fun ticksByPid(pids: List<Int>): Map<Int, Long> {
+        val out = HashMap<Int, Long>(pids.size)
+        for (pid in pids) {
+            val stat = runCatching { File("/proc/$pid/stat").readText() }.getOrNull() ?: continue
+            out[pid] = Telemetry.parseStatTicks(stat)
+        }
+        return out
     }
 
     fun kill(pids: Collection<Int>) {

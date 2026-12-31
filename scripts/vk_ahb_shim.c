@@ -75,6 +75,9 @@ static PFN_vkAllocateMemory real_am = NULL;
 static PFN_vkFreeMemory real_fm = NULL;
 static PFN_vkGetMemoryAndroidHardwareBufferANDROID real_gahb = NULL;
 static PFN_vkGetAndroidHardwareBufferPropertiesANDROID real_gahbp = NULL;
+static PFN_vkCmdBlitImage real_blit = NULL;
+static PFN_vkCmdBlitImage2 real_blit2 = NULL;
+static PFN_vkCmdBlitImage2 real_blit2_khr = NULL;
 
 static uint32_t hash_pair(uint64_t a, uint64_t b, uint32_t mask) {
     uint64_t x = a ^ (b * 0x9e3779b97f4a7c15ULL);
@@ -595,6 +598,86 @@ static VkPipelineStageFlags map_stage2_to_vk1(VkPipelineStageFlags2 s) {
     return out;
 }
 
+/*
+ * Droidmony-inspired: clamp zero-width/height blit regions to 1 (or drop invalid
+ * non-zero empty regions) so mipmap chains halved to 0 do not hang the GPU.
+ */
+static int vos_fix_blit_offsets(VkOffset3D *o) {
+    if (o[0].x == o[1].x) {
+        if (o[0].x != 0) return 0;
+        o[1].x = 1;
+    }
+    if (o[0].y == o[1].y) {
+        if (o[0].y != 0) return 0;
+        o[1].y = 1;
+    }
+    return 1;
+}
+
+static VKAPI_ATTR void VKAPI_CALL shim_vkCmdBlitImage(
+        VkCommandBuffer cmd, VkImage src, VkImageLayout srcLayout,
+        VkImage dst, VkImageLayout dstLayout,
+        uint32_t regionCount, const VkImageBlit *pRegions, VkFilter filter) {
+    if (!real_blit || !pRegions) return;
+    int has_thin = 0;
+    for (uint32_t i = 0; i < regionCount; i++) {
+        if (pRegions[i].srcOffsets[0].x == pRegions[i].srcOffsets[1].x ||
+            pRegions[i].srcOffsets[0].y == pRegions[i].srcOffsets[1].y ||
+            pRegions[i].dstOffsets[0].x == pRegions[i].dstOffsets[1].x ||
+            pRegions[i].dstOffsets[0].y == pRegions[i].dstOffsets[1].y) {
+            has_thin = 1;
+            break;
+        }
+    }
+    if (!has_thin) {
+        real_blit(cmd, src, srcLayout, dst, dstLayout, regionCount, pRegions, filter);
+        return;
+    }
+    for (uint32_t i = 0; i < regionCount; i++) {
+        VkImageBlit r = pRegions[i];
+        if (vos_fix_blit_offsets(r.srcOffsets) && vos_fix_blit_offsets(r.dstOffsets)) {
+            real_blit(cmd, src, srcLayout, dst, dstLayout, 1, &r, filter);
+        }
+    }
+}
+
+static void shim_blit2_impl(PFN_vkCmdBlitImage2 fn, VkCommandBuffer cmd, const VkBlitImageInfo2 *info) {
+    if (!fn || !info || !info->pRegions) return;
+    int has_thin = 0;
+    for (uint32_t i = 0; i < info->regionCount; i++) {
+        if (info->pRegions[i].srcOffsets[0].x == info->pRegions[i].srcOffsets[1].x ||
+            info->pRegions[i].srcOffsets[0].y == info->pRegions[i].srcOffsets[1].y ||
+            info->pRegions[i].dstOffsets[0].x == info->pRegions[i].dstOffsets[1].x ||
+            info->pRegions[i].dstOffsets[0].y == info->pRegions[i].dstOffsets[1].y) {
+            has_thin = 1;
+            break;
+        }
+    }
+    if (!has_thin) {
+        fn(cmd, info);
+        return;
+    }
+    for (uint32_t i = 0; i < info->regionCount; i++) {
+        VkImageBlit2 r = info->pRegions[i];
+        VkBlitImageInfo2 single = *info;
+        single.regionCount = 1;
+        single.pRegions = &r;
+        if (vos_fix_blit_offsets(r.srcOffsets) && vos_fix_blit_offsets(r.dstOffsets)) {
+            fn(cmd, &single);
+        }
+    }
+}
+
+static VKAPI_ATTR void VKAPI_CALL shim_vkCmdBlitImage2(
+        VkCommandBuffer cmd, const VkBlitImageInfo2 *info) {
+    shim_blit2_impl(real_blit2 ? real_blit2 : real_blit2_khr, cmd, info);
+}
+
+static VKAPI_ATTR void VKAPI_CALL shim_vkCmdBlitImage2KHR(
+        VkCommandBuffer cmd, const VkBlitImageInfo2 *info) {
+    shim_blit2_impl(real_blit2_khr ? real_blit2_khr : real_blit2, cmd, info);
+}
+
 __attribute__((visibility("default")))
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(
         VkQueue queue, uint32_t submitCount, const VkSubmitInfo2 *pSubmits, VkFence fence);
@@ -767,6 +850,18 @@ static PFN_vkVoidFunction wrap_fn(const char *name, PFN_vkVoidFunction fn, int i
         if (!real_gahbp) real_gahbp = (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)fn;
         return fn;
     }
+    if (!strcmp(name, "vkCmdBlitImage")) {
+        if (!real_blit) real_blit = (PFN_vkCmdBlitImage)fn;
+        return (PFN_vkVoidFunction)shim_vkCmdBlitImage;
+    }
+    if (!strcmp(name, "vkCmdBlitImage2")) {
+        if (!real_blit2) real_blit2 = (PFN_vkCmdBlitImage2)fn;
+        return (PFN_vkVoidFunction)shim_vkCmdBlitImage2;
+    }
+    if (!strcmp(name, "vkCmdBlitImage2KHR")) {
+        if (!real_blit2_khr) real_blit2_khr = (PFN_vkCmdBlitImage2)fn;
+        return (PFN_vkVoidFunction)shim_vkCmdBlitImage2KHR;
+    }
     return fn;
 }
 
@@ -787,6 +882,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
         if (!real_qs) real_qs = (PFN_vkQueueSubmit)real_gdpa(*dev, "vkQueueSubmit");
         if (!real_qs2) real_qs2 = (PFN_vkQueueSubmit2)real_gdpa(*dev, "vkQueueSubmit2");
         if (!real_qs2_khr) real_qs2_khr = (PFN_vkQueueSubmit2)real_gdpa(*dev, "vkQueueSubmit2KHR");
+        if (!real_blit) real_blit = (PFN_vkCmdBlitImage)real_gdpa(*dev, "vkCmdBlitImage");
+        if (!real_blit2) real_blit2 = (PFN_vkCmdBlitImage2)real_gdpa(*dev, "vkCmdBlitImage2");
+        if (!real_blit2_khr) real_blit2_khr = (PFN_vkCmdBlitImage2)real_gdpa(*dev, "vkCmdBlitImage2KHR");
     }
     return r;
 }

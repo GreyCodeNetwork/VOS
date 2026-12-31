@@ -180,3 +180,72 @@ replace_once(
     "static inline long nb_fast_direct(long a, long b, long c, long d, long e, long f, long nr, long *out)\n{\n\tif (a >= TAWCROOT_RESERVED_FD_BASE) return 0;\n\tif (nr == TAWC_SYS_sendmsg && b != 0) {\n\t\tstruct {\n\t\t\tuint64_t msg_name;\n\t\t\tuint32_t msg_namelen, _pad;\n\t\t\tuint64_t msg_iov, msg_iovlen, msg_control, msg_controllen;\n\t\t\tint32_t msg_flags;\n\t\t\tuint32_t _pad2;\n\t\t} mh;\n\t\tif (tawc_copy_from_guest(&mh, sizeof mh, (const void *)(uintptr_t)b) == 0 &&\n\t\t    (mh.msg_name == 0 || mh.msg_namelen == 0) && mh.msg_controllen < 28) {\n\t\t\t*out = TAWC_RAW(TAWC_SYS_sendmsg, a, b, c, 0, 0, 0);\n\t\t\treturn 1;\n\t\t}\n\t} else if (nr == TAWC_SYS_sendto && (e == 0 || f <= 0)) {\n\t\t*out = TAWC_RAW(TAWC_SYS_sendto, a, b, c, d, 0, 0);\n\t\treturn 1;\n\t} else if (nr == TAWC_SYS_ioctl) {\n\t\tuint32_t tp = ((uint32_t)b >> 8) & 0xffu;\n\t\tif (tp != 0x89u && tp != 'E' && tp != 'T') {\n\t\t\t*out = TAWC_RAW(TAWC_SYS_ioctl, a, b, c, d, e, f);\n\t\t\treturn 1;\n\t\t}\n\t}\n\treturn 0;\n}\n\nlong tawcroot_fast_entry(long a, long b, long c, long d, long e, long f,\n\t\t\t long nr)\n{\n\tlong nb_rv;\n\tif (nb_fast_direct(a, b, c, d, e, f, nr, &nb_rv)) return nb_rv;",
     "nb_fast_direct",
 )
+
+# ---- Droidmony-inspired C enhancements ----
+# 1. Syscall numbers for setpriority & sched_setscheduler (aarch64 + x86_64)
+replace_once(
+    "include/sysnr.h",
+    "# define TAWC_SYS_madvise          233",
+    "# define TAWC_SYS_madvise          233\n# define TAWC_SYS_setpriority      140\n# define TAWC_SYS_sched_setscheduler 119",
+    "TAWC_SYS_setpriority",
+)
+replace_once(
+    "include/sysnr.h",
+    "# define TAWC_SYS_madvise           28",
+    "# define TAWC_SYS_madvise           28\n# define TAWC_SYS_setpriority      141\n# define TAWC_SYS_sched_setscheduler 144",
+    "TAWC_SYS_setpriority      141",
+)
+
+# 2. Persistent security.sehash -> user.vos.sehash xattr remapping in syscalls_fs.c.
+#    Without storing sehash, libselinux/restorecon re-labels all of /data on every boot.
+replace_once(
+    "src/syscalls_fs.c",
+    "\tif (tawc_streq(name, \"security.selinux\"))\n\t\treturn args->d > 0 && args->d < 256 && !(args->e & ~3L) && args->e != 3\n\t\t\t? 0 : result;",
+    "\tif (tawc_streq(name, \"security.selinux\"))\n\t\treturn args->d > 0 && args->d < 256 && !(args->e & ~3L) && args->e != 3\n\t\t\t? 0 : result;\n\tif (tawc_streq(name, \"security.sehash\") || tawc_streq(name, \"user.vos.sehash\"))\n\t\treturn !(args->e & ~3L) && args->e != 3 ? 0 : result;",
+    "user.vos.sehash",
+)
+replace_once(
+    "src/syscalls_fs.c",
+    "static long capability_metadata(long result, const tawcroot_syscall_args *args)",
+    "/* Droidmony-inspired: persist SELinux restorecon directory hashes under\n * user.vos.sehash so repeat boots skip walking and re-labeling /data. */\nstatic long vos_xattr_name(long guest_name_arg)\n{\n\tif (!guest_name_arg) return guest_name_arg;\n\tchar xname[32];\n\tif (tawc_copy_string_from_guest(xname, sizeof xname, (void *)(uintptr_t)guest_name_arg) < 0)\n\t\treturn guest_name_arg;\n\tif (tawc_streq(xname, \"security.sehash\"))\n\t\treturn (long)\"user.vos.sehash\";\n\treturn guest_name_arg;\n}\n\nstatic long capability_metadata(long result, const tawcroot_syscall_args *args)",
+    "vos_xattr_name(",
+)
+replace_once(
+    "src/syscalls_fs.c",
+    "\tlong result = TAWC_RAW(sysnr, (long)host_path,                            \\\n\t\t\targs->b, args->c, args->d,                         \\\n\t\t\t(narg) > 4 ? args->e : 0,                          \\\n\t\t\t(narg) > 5 ? args->f : 0);                         \\",
+    "\tlong xname_arg = ((sysnr) == TAWC_SYS_listxattr || (sysnr) == TAWC_SYS_llistxattr) \\\n\t\t? args->b : vos_xattr_name(args->b);                               \\\n\tlong result = TAWC_RAW(sysnr, (long)host_path,                            \\\n\t\t\txname_arg, args->c, args->d,                       \\\n\t\t\t(narg) > 4 ? args->e : 0,                          \\\n\t\t\t(narg) > 5 ? args->f : 0);                         \\",
+    "xname_arg",
+)
+replace_once(
+    "src/syscalls_fs.c",
+    "\tlong result = TAWC_RAW(TAWC_SYS_fsetxattr, args->a, args->b, args->c,\n\t\t\targs->d, args->e, 0);",
+    "\tlong result = TAWC_RAW(TAWC_SYS_fsetxattr, args->a, vos_xattr_name(args->b), args->c,\n\t\t\targs->d, args->e, 0);",
+    "fsetxattr, args->a, vos_xattr_name",
+)
+replace_once(
+    "src/syscalls_fs.c",
+    "\treturn TAWC_RAW(TAWC_SYS_fremovexattr, args->a, args->b, 0, 0, 0, 0);",
+    "\treturn TAWC_RAW(TAWC_SYS_fremovexattr, args->a, vos_xattr_name(args->b), 0, 0, 0, 0);",
+    "fremovexattr, args->a, vos_xattr_name",
+)
+
+# 3. Priority clamping & RT-denial nice fallback in syscalls_control.c
+#    Prevents guest init/services from starving host UI/compositor/audio at nice -20.
+replace_once(
+    "src/syscalls_control.c",
+    "#include \"dispatch.h\"",
+    "#include \"dispatch.h\"\n#include \"identity.h\"",
+    "#include \"identity.h\"",
+)
+replace_once(
+    "src/syscalls_control.c",
+    "void tawcroot_control_register(void)\n{",
+    "/* Droidmony-inspired: clamp extreme guest nice values so background services\n * and apps do not starve SurfaceFlinger/audio/UI threads on the host kernel. */\nstatic long handle_setpriority(const tawcroot_syscall_args *args, ucontext_t *uc)\n{\n\t(void)uc;\n\tlong prio = (int)args->c;\n\tif (prio < -15)\n\t\tprio = tawcroot_identity_euid() >= 10000 ? -10 : -5;\n\treturn TAWC_RAW(TAWC_SYS_setpriority, args->a, args->b, prio, 0, 0, 0);\n}\n\nstatic long handle_sched_setscheduler(const tawcroot_syscall_args *args, ucontext_t *uc)\n{\n\t(void)uc;\n\tlong policy = args->b & 0xffL;\n\tlong rv = TAWC_RAW(TAWC_SYS_sched_setscheduler, args->a, args->b, args->c, 0, 0, 0);\n\tif ((rv == TAWC_EPERM || rv == TAWC_EACCES) && (policy == 1 || policy == 2)) {\n\t\tTAWC_RAW(TAWC_SYS_setpriority, 0 /* PRIO_PROCESS */, args->a, -15, 0, 0, 0);\n\t\treturn 0;\n\t}\n\treturn rv;\n}\n\nvoid tawcroot_control_register(void)\n{",
+    "handle_setpriority(",
+)
+replace_once(
+    "src/syscalls_control.c",
+    "\ttawcroot_dispatch_install(TAWC_SYS_setns,           handle_setns);\n}",
+    "\ttawcroot_dispatch_install(TAWC_SYS_setns,           handle_setns);\n\ttawcroot_dispatch_install(TAWC_SYS_setpriority,     handle_setpriority);\n\ttawcroot_dispatch_install(TAWC_SYS_sched_setscheduler, handle_sched_setscheduler);\n}",
+    "dispatch_install(TAWC_SYS_setpriority",
+)

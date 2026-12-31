@@ -38,6 +38,10 @@ data class AppSettings(
     val avoidCutout: Boolean = true,
     /** Floating overlay button shown while a guest machine is running. */
     val hoverButton: Boolean = true,
+    /** Draggable performance HUD pill (CPU, RAM, temp, power, net) shown over running guests. */
+    val perfHud: Boolean = false,
+    /** Check GitHub releases once at app startup (sends no device or user data). */
+    val checkUpdates: Boolean = true,
     val guestInternet: Boolean = true,
     /** On by default: software rendering crashes on Snapdragon chips without SVE. */
     val gpuAcceleration: Boolean = true,

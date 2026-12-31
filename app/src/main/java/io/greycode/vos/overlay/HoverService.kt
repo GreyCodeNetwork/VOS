@@ -1094,8 +1094,30 @@ class HoverService : Service() {
                 })
                 InfoLine("CPU · RAM cap", "$cores cores · $ramCap GB")
                 InfoLine("Live FPS", health?.fps?.takeIf { it > 0 }?.let { "$it fps" } ?: "—")
-                InfoLine("Guest RAM", health?.let { String.format(Locale.US, "%.2f GB", it.ramBytes / 1e9) } ?: "—")
-                InfoLine("Host temp · Bat", "${app.host.tempC()}°C · ${battery?.level ?: app.host.battery()?.level ?: 85}%")
+                InfoLine("Guest CPU · RAM", buildString {
+                    val cpu = health?.cpuPct ?: -1f
+                    append(if (cpu >= 0f) "${cpu.toInt()}%" else "—")
+                    append(" · ")
+                    append(health?.let { String.format(Locale.US, "%.2f GB", it.ramBytes / 1e9) } ?: "—")
+                })
+                InfoLine("Temp · Power", buildString {
+                    val soc = health?.socTempC ?: 0
+                    val bat = health?.tempC ?: app.host.tempC()
+                    if (soc > 0) append("SoC ${soc}°C") else append("Bat ${bat}°C")
+                    append(" · ")
+                    val w = health?.watts ?: 0f
+                    append(when {
+                        w < 0f -> "Charging"
+                        w > 0f -> String.format(Locale.US, "%.1f W", w)
+                        else -> "${battery?.level ?: 85}%"
+                    })
+                })
+                InfoLine("Net · Bat", buildString {
+                    val down = health?.downBps ?: 0L
+                    val up = health?.upBps ?: 0L
+                    append("↓${io.greycode.vos.host.Telemetry.formatRate(down)} ↑${io.greycode.vos.host.Telemetry.formatRate(up)}")
+                    append(" · ${battery?.level ?: 85}%")
+                })
                 InfoLine("SIM carrier", sim?.let { "${it.carrier} (${it.mcc}/${it.mnc})" } ?: "Absent")
                 Box(Modifier.fillMaxWidth().clickable {
                     adbUp = null

@@ -7,8 +7,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
+import android.net.TrafficStats
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Process
 import android.system.Os
 import android.system.OsConstants
 import android.telephony.TelephonyManager
@@ -157,6 +159,54 @@ class HostInfo(private val context: Context) {
 
     /** Battery temperature, the closest phone temperature an app can read. */
     fun tempC(): Int = ((battery()?.tempDeciC ?: 370) / 10.0).toInt()
+
+    private val powerMeter = Telemetry.PowerMeter()
+
+    /** Cached CPU/GPU thermal zones (capped at 10 entries to keep polling cheap). */
+    private val thermalZones: List<Pair<Telemetry.SensorKind, File>> by lazy {
+        val dirs = File("/sys/class/thermal").listFiles().orEmpty()
+        dirs.mapNotNull { dir ->
+            val type = runCatching { File(dir, "type").readText().trim() }.getOrNull().orEmpty()
+            val kind = Telemetry.sensorKind(type)
+            if (kind == Telemetry.SensorKind.NONE) return@mapNotNull null
+            val temp = File(dir, "temp")
+            val ok = runCatching { temp.readText().trim().isNotEmpty() }.getOrDefault(false)
+            if (ok) kind to temp else null
+        }.groupBy { it.first }
+            .flatMap { (_, list) ->
+                val sorted = list.sortedBy { it.second.path }
+                val step = (sorted.size + 4) / 5
+                sorted.filterIndexed { i, _ -> i % step == 0 }
+            }
+    }
+
+    /** Hottest mean CPU/GPU SoC temperature (°C), or 0 when thermal zones are inaccessible. */
+    fun socTempC(): Int {
+        if (thermalZones.isEmpty()) return 0
+        val readings = thermalZones.mapNotNull { (kind, file) ->
+            val raw = runCatching { file.readText().trim().toLong() }.getOrNull() ?: return@mapNotNull null
+            kind to raw
+        }
+        return Telemetry.chipTempC(readings).toInt()
+    }
+
+    /** Estimated device power draw in Watts (`-1f` when charging, `0f` until unit is determined). */
+    fun powerWatts(): Float {
+        val i = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return 0f
+        val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        val mv = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
+        val bm = context.getSystemService(BatteryManager::class.java)
+        val current = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
+        return powerMeter.update(current, mv, plugged)
+    }
+
+    /** Cumulative `(rxBytes, txBytes)` for this app UID (includes guest traffic). */
+    fun uidNetBytes(): Pair<Long, Long> {
+        val uid = Process.myUid()
+        val rx = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
+        val tx = TrafficStats.getUidTxBytes(uid).coerceAtLeast(0L)
+        return rx to tx
+    }
 
     companion object {
         /**

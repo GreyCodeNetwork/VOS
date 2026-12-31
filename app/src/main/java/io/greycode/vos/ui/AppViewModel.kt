@@ -11,6 +11,7 @@ import io.greycode.vos.adb.HostAdb
 import io.greycode.vos.adb.PairState
 import io.greycode.vos.adb.PairingService
 import io.greycode.vos.adb.ProcessLimit
+import io.greycode.vos.engine.BootLogs
 import io.greycode.vos.engine.MachineFiles
 import io.greycode.vos.engine.NoFreeSlotException
 import io.greycode.vos.engine.SnapshotManager
@@ -31,13 +32,16 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.greycode.vos.VosApp
+import io.greycode.vos.host.AppUpdates
 import io.greycode.vos.host.GpuFallback
 import io.greycode.vos.host.HostInfo
+import io.greycode.vos.host.ReleaseCheck
 import io.greycode.vos.engine.VmState
 import io.greycode.vos.settings.AppSettings
 import io.greycode.vos.vm.Catalog
 import io.greycode.vos.vm.GuestApp
 import io.greycode.vos.vm.HardwareProfile
+import io.greycode.vos.vm.Health
 import io.greycode.vos.vm.Snapshot
 import io.greycode.vos.vm.SpoofProfile
 import io.greycode.vos.vm.VmConfig
@@ -55,6 +59,7 @@ import java.io.File
 import io.greycode.vos.bridge.HostApp
 import io.greycode.vos.bridge.HostApps
 import io.greycode.vos.bridge.HostStubManager
+import io.greycode.vos.bridge.LanDrop
 import io.greycode.vos.bridge.LauncherShortcuts
 import io.greycode.vos.bridge.SharedFolder
 import io.greycode.vos.bridge.StubInstallMethod
@@ -92,6 +97,8 @@ sealed interface UiEvent {
 }
 
 data class SharedFile(val icon: String, val name: String, val meta: String)
+data class MachineStorage(val totalBytes: Long, val dataBytes: Long, val freePhoneBytes: Long)
+data class LogFileItem(val label: String, val group: String, val file: File?, val inlineText: String? = null)
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as VosApp
@@ -158,6 +165,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val transferTab = MutableStateFlow("apps")
     private val _hostApps = MutableStateFlow<List<HostApp>>(emptyList())
     val hostApps: StateFlow<List<HostApp>> = _hostApps.asStateFlow()
+    private var lanDropServer: LanDrop? = null
+    private var lanDropJob: Job? = null
+    private val _lanDrop = MutableStateFlow(LanDrop.Snapshot())
+    val lanDrop: StateFlow<LanDrop.Snapshot> = _lanDrop.asStateFlow()
     private val _copied = MutableStateFlow<Set<String>>(emptySet())
     val copied: StateFlow<Set<String>> = _copied.asStateFlow()
     private val _installing = MutableStateFlow<Set<String>>(emptySet())
@@ -179,6 +190,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _ram = MutableStateFlow<Map<String, Long>>(emptyMap())
     val ram: StateFlow<Map<String, Long>> = _ram.asStateFlow()
 
+    /** Latest full Health sample per machine (CPU, SoC/battery temp, Watts, net speed). */
+    private val _healthLatest = MutableStateFlow<Map<String, Health>>(emptyMap())
+    val healthLatest: StateFlow<Map<String, Health>> = _healthLatest.asStateFlow()
+
+    /** Rolling 60-sample Health history per machine for sparkline curves. */
+    private val _healthHistory = MutableStateFlow<Map<String, List<Health>>>(emptyMap())
+    val healthHistory: StateFlow<Map<String, List<Health>>> = _healthHistory.asStateFlow()
+
+    /** Newer GitHub release, when available. */
+    private val _latestUpdate = MutableStateFlow<ReleaseCheck.Release?>(null)
+    val latestUpdate: StateFlow<ReleaseCheck.Release?> = _latestUpdate.asStateFlow()
+
     init {
         refreshSetup()
         viewModelScope.launch {
@@ -188,6 +211,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             while (true) {
                 _hostTemp.value = host.tempC()
                 delay(3000)
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            AppUpdates.cachedLatest(app)?.let { _latestUpdate.value = it }
+            if (settings.value.checkUpdates) {
+                runCatching { AppUpdates.check(app) }.onSuccess { _latestUpdate.value = it }
             }
         }
         // Machines that were running when the app last closed: reattach, or learn HyperOS killed them.
@@ -211,6 +240,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        stopLanDrop()
         clipboardManager?.removePrimaryClipChangedListener(clipListener)
         super.onCleared()
     }
@@ -244,7 +274,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun watch(id: String) {
         if (!watched.add(id)) return
         viewModelScope.launch {
-            engine.health(id).collect { h -> _ram.update { it + (id to h.ramBytes) } }
+            engine.health(id).collect { h ->
+                _ram.update { it + (id to h.ramBytes) }
+                _healthLatest.update { it + (id to h) }
+                _healthHistory.update { map ->
+                    val next = (map[id].orEmpty() + h).takeLast(60)
+                    map + (id to next)
+                }
+            }
         }
         viewModelScope.launch {
             engine.state(id).collect { st ->
@@ -1247,6 +1284,114 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startLanDrop() {
+        if (lanDropServer != null && _lanDrop.value.open) return
+        stopLanDrop()
+        runCatching {
+            val srv = LanDrop(app, onExpired = {
+                lanDropServer = null
+                lanDropJob?.cancel()
+                lanDropJob = null
+                _lanDrop.value = LanDrop.Snapshot()
+            })
+            lanDropServer = srv
+            lanDropJob = viewModelScope.launch {
+                srv.state.collect { _lanDrop.value = it }
+            }
+            if (_lanDrop.value.ips.isEmpty()) {
+                showToast("Connect to Wi-Fi or hotspot to reach this phone")
+            }
+        }.onFailure {
+            showToast("Could not start Wi-Fi transfer" + reason(it))
+        }
+    }
+
+    fun stopLanDrop() {
+        lanDropJob?.cancel()
+        lanDropJob = null
+        lanDropServer?.close()
+        lanDropServer = null
+        _lanDrop.value = LanDrop.Snapshot()
+    }
+
+    fun copyLanDropUrl(url: String) {
+        val cm = app.getSystemService(ClipboardManager::class.java)
+        cm?.setPrimaryClip(ClipData.newPlainText("VOS Wi-Fi Transfer URL", url))
+        showToast("Transfer link copied")
+    }
+
+    fun installLanDropFile(vmId: String, item: LanDrop.Received) {
+        val vm = repo.get(vmId) ?: return
+        if (status(vm) != VmStatus.Running) {
+            showToast("Start ${vm.name} first")
+            return
+        }
+        if (!item.file.isFile) {
+            showToast("File is no longer available")
+            return
+        }
+        val label = item.name.removeSuffix(".apk")
+        showToast("Installing $label…")
+        viewModelScope.launch {
+            val port = adbPort(vmId)
+            val res = GuestAdb.installApks(app, listOf(item.file), vm.shared, port)
+                .let { if (it.isFailure) engine.installApk(vmId, listOf(item.file)) else it }
+            res.onSuccess { showToast("$label installed in ${vm.name}") }
+                .onFailure { showToast("Could not install $label" + reason(it)) }
+        }
+    }
+
+    fun sendLanDropFile(vmId: String, item: LanDrop.Received, guestDir: String = "/sdcard/Download") {
+        val vm = repo.get(vmId) ?: return
+        if (!item.file.isFile) {
+            showToast("File is no longer available")
+            return
+        }
+        viewModelScope.launch {
+            if (status(vm) == VmStatus.Running) {
+                showToast("Sending ${item.name}…")
+                val port = adbPort(vmId)
+                val res = GuestAdb.copyHostToGuest(app, item.file, guestDir, vm.shared, port)
+                    .let { if (it.isFailure) engine.pushFile(vmId, item.file, guestDir) else it }
+                res.onSuccess { dst ->
+                    showToast("Sent ${item.name} → $dst")
+                    refreshShared(vmId)
+                }.onFailure { showToast("Could not send ${item.name}" + reason(it)) }
+            } else if (vm.shared) {
+                ensureStoragePermission()
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val sharedDir = SharedFolder.hostDir()
+                        if (!sharedDir.isDirectory && !sharedDir.mkdirs()) {
+                            throw java.io.IOException("Cannot access /sdcard/VOS")
+                        }
+                        item.file.copyTo(File(sharedDir, item.name), overwrite = true)
+                    }
+                    showToast("Saved ${item.name} to /sdcard/VOS")
+                    _sharedFiles.value = listShared()
+                }.onFailure { showToast("Could not save ${item.name}" + reason(it)) }
+            } else {
+                showToast("Start ${vm.name} first")
+            }
+        }
+    }
+
+    fun exportDiagnostics() {
+        ensureStoragePermission()
+        showToast("Packing diagnostics…")
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) {
+                val machines = repo.vms.value.map { it.id to it.name }
+                BootLogs.exportZip(app, host, machines)
+            }
+            if (path != null) {
+                showToast("Saved $path")
+            } else {
+                showToast("Could not save diagnostics zip")
+            }
+        }
+    }
+
     private fun queryDisplayName(uri: Uri): String? =
         app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
@@ -1271,4 +1416,135 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun sanitizeFileName(raw: String): String =
         raw.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
+
+    fun renameMachine(id: String, newName: String) {
+        val clean = newName.trim().take(40)
+        if (clean.isEmpty()) return
+        repo.update(id) { it.copy(name = clean) }
+        showToast("Renamed to $clean")
+    }
+
+    suspend fun machineStorage(id: String): MachineStorage = withContext(Dispatchers.IO) {
+        val root = File(app.filesDir, "vms/$id")
+        val data = File(root, "guest/rootless/data")
+        val free = runCatching {
+            val st = android.os.StatFs(app.filesDir.path)
+            st.availableBlocksLong * st.blockSizeLong
+        }.getOrDefault(0L)
+        MachineStorage(
+            totalBytes = dirSize(root),
+            dataBytes = dirSize(data),
+            freePhoneBytes = free,
+        )
+    }
+
+    private fun dirSize(dir: File): Long {
+        if (!dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        var total = 0L
+        val stack = ArrayDeque<File>()
+        stack.add(dir)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            val children = cur.listFiles() ?: continue
+            for (c in children) {
+                if (c.isFile) total += c.length()
+                else if (c.isDirectory && !java.nio.file.Files.isSymbolicLink(c.toPath())) {
+                    stack.add(c)
+                }
+            }
+        }
+        return total
+    }
+
+    fun availableHostRamBytes(): Long = runCatching {
+        val mi = android.app.ActivityManager.MemoryInfo()
+        app.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(mi)
+        mi.availMem
+    }.getOrDefault(0L)
+
+    fun freeStorageBytes(): Long = runCatching {
+        val st = android.os.StatFs(app.filesDir.path)
+        st.availableBlocksLong * st.blockSizeLong
+    }.getOrDefault(0L)
+
+    suspend fun runGuestShell(vmId: String, command: String): Result<String> = withContext(Dispatchers.IO) {
+        val vm = repo.get(vmId) ?: return@withContext Result.failure(java.io.IOException("Machine not found"))
+        if (status(vm) != VmStatus.Running) {
+            return@withContext Result.failure(java.io.IOException("Start ${vm.name} first"))
+        }
+        val port = adbPort(vmId)
+        val cmd = command.trim()
+        if (cmd.isEmpty()) return@withContext Result.success("")
+        GuestAdb.withConnection(app, port) { adb ->
+            val wrapped = if (vm.root) "su -c ${GuestAdb.quote(cmd)} 2>&1 || sh -c ${GuestAdb.quote(cmd)} 2>&1"
+            else "sh -c ${GuestAdb.quote(cmd)} 2>&1"
+            GuestAdb.shell(adb, wrapped)
+        }
+    }
+
+    suspend fun listMachineLogs(vmId: String): List<LogFileItem> = withContext(Dispatchers.IO) {
+        val out = ArrayList<LogFileItem>()
+        val st = _states.value[vmId]
+        val bootLines = when (st) {
+            is VmState.Booting -> st.log
+            is VmState.Failed -> st.log
+            else -> emptyList()
+        }
+        if (bootLines.isNotEmpty()) {
+            out += LogFileItem("Boot console (live)", "Session", null, bootLines.joinToString("\n"))
+        }
+        val guest = File(app.filesDir, "vms/$vmId/guest")
+        val kmsg = File(guest, "rootless/rootfs/dev/kmsg")
+        if (kmsg.isFile) out += LogFileItem("kmsg", "Kernel", kmsg)
+        File(guest, "rootless/logs").listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.forEach {
+            out += LogFileItem(it.name, "Engine", it)
+        }
+        File(guest, "rootless/data/tombstones").listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.take(15)?.forEach {
+            out += LogFileItem(it.name, "Crashes", it)
+        }
+        File(guest, "rootless/data/anr").listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.take(10)?.forEach {
+            out += LogFileItem(it.name, "ANR", it)
+        }
+        out
+    }
+
+    suspend fun readLogFile(item: LogFileItem): String = withContext(Dispatchers.IO) {
+        item.inlineText?.let { return@withContext it }
+        val f = item.file ?: return@withContext ""
+        if (!f.isFile) return@withContext "(File no longer exists)"
+        runCatching {
+            val len = f.length()
+            val max = 160_000L
+            f.inputStream().use { inp ->
+                if (len > max) inp.skip(len - max)
+                val prefix = if (len > max) "… showing last ${max / 1000} KB …\n\n" else ""
+                prefix + inp.bufferedReader().readText()
+            }
+        }.getOrElse { "Could not read ${f.name}: ${it.message}" }
+    }
+
+    fun checkUpdates(manual: Boolean = true) {
+        if (manual) showToast("Checking GitHub releases…")
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { AppUpdates.check(app) } }
+            res.onSuccess { rel ->
+                _latestUpdate.value = rel
+                if (manual) {
+                    if (rel != null) showToast("Update available: v${rel.version}")
+                    else showToast("You are on the latest version")
+                }
+            }.onFailure {
+                if (manual) showToast("Could not check for updates" + reason(it))
+            }
+        }
+    }
+
+    fun openReleasePage(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            app.startActivity(intent)
+        }.onFailure { showToast("Could not open browser") }
+    }
 }

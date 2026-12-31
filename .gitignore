@@ -14,8 +14,13 @@ design/START_HERE.md
 HOST
 *.hprof
 
-# Fetched on demand by scripts/build_lsposed.sh (prebuilt artifacts are staged in jniLibs/ and assets/guest/lsposed/)
-third_party/lsposed/
-third_party/libxposed/
+# Build/cache folders inside vendored native sources (sources themselves are included in-repo)
+third_party/**/.cxx/
+third_party/**/build/
+third_party/**/.gradle/
+third_party/**/target/
+third_party/lsposed/external/cxx/test/
+third_party/lsposed/external/lsplant/docs/
+third_party/lsposed/external/fmt/test/
 
-# Engine binaries and Wayondroid native source (third_party/wayondroid) are included in-repo.
+# Engine binaries and core native source (wayondroid, lsposed, libxposed, rutabaga_gfx, cleat) are included in-repo.

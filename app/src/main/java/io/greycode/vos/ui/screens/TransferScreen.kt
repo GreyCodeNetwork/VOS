@@ -18,10 +18,15 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import io.greycode.vos.bridge.LanDrop
 import io.greycode.vos.ui.AppViewModel
 import io.greycode.vos.ui.components.CardRows
 import io.greycode.vos.ui.components.BackBar
@@ -66,6 +72,7 @@ fun TransferScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     val clip = v.hardware.clipboardSync
     val shared by vm.sharedFiles.collectAsStateWithLifecycle()
     val guestFiles by vm.guestFiles.collectAsStateWithLifecycle()
+    val lanDrop by vm.lanDrop.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.installApkFrom(v.id, uri)
     }
@@ -74,6 +81,7 @@ fun TransferScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     }
     LaunchedEffect(Unit) { vm.loadHostApps() }
     LaunchedEffect(tab) { if (tab == "files") vm.refreshShared(v.id) }
+    DisposableEffect(Unit) { onDispose { vm.stopLanDrop() } }
 
     Column(
         Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState())
@@ -81,6 +89,7 @@ fun TransferScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         BackBar(title = "Transfer", trailing = v.name) { nav.popBackStack() }
+        LanDropCard(vm, v.id, lanDrop)
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(Nb.RPill)).background(Nb.Surface).padding(4.dp)) {
             listOf("apps" to "Apps", "files" to "Files").forEach { (k, label) ->
                 val on = tab == k
@@ -203,6 +212,104 @@ fun TransferScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                         NbIcons.Paste, "Clipboard sync", "Copy on the phone, paste in the machine", padV = 14.dp,
                         onClick = { vm.toggleClipboardSync(v.id) },
                     ) { NbToggle(clip) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanDropCard(vm: AppViewModel, vmId: String, snap: LanDrop.Snapshot) {
+    var ipIndex by remember(snap.ips) { mutableIntStateOf(0) }
+    val selected = snap.ips.getOrNull(ipIndex.coerceIn(0, (snap.ips.size - 1).coerceAtLeast(0)))
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Nb.R20)).background(Nb.Surface).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            NbIcon(NbIcons.Internet, 20.dp, if (snap.open) Nb.Accent else Nb.Text2)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Send from browser (Wi-Fi)", style = ui(Nb.T14, 500))
+                Text(
+                    if (snap.open) "Open on a PC or phone on the same network"
+                    else "Drop APKs or files from any browser — no ADB needed",
+                    style = ui(Nb.T12, 400, Nb.Text3),
+                )
+            }
+            if (snap.open) PillButton("Stop", Nb.Surface2, Nb.Text2) { vm.stopLanDrop() }
+            else PillButton("Start") { vm.startLanDrop() }
+        }
+        if (snap.open) {
+            if (selected != null) {
+                val url = "http://${selected.ip}:${snap.port}/?token=${snap.token}"
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Nb.R12)).background(Nb.Bg)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        url,
+                        style = mono(Nb.T11, 400, Nb.Accent),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PillButton("Copy") { vm.copyLanDropUrl(url) }
+                }
+                if (snap.ips.size > 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        snap.ips.forEachIndexed { idx, cand ->
+                            val active = idx == ipIndex
+                            Text(
+                                cand.iface,
+                                style = mono(Nb.T11, 500, if (active) Nb.OnAccent else Nb.Text3),
+                                modifier = Modifier.clip(RoundedCornerShape(Nb.RPill))
+                                    .background(if (active) Nb.Accent else Nb.Bg)
+                                    .clickable { ipIndex = idx }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    "No Wi-Fi or LAN IPv4 address found. Connect to Wi-Fi or turn on a hotspot.",
+                    style = ui(Nb.T12, 400, Nb.Red),
+                )
+            }
+            snap.activeFile?.let { file ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Receiving $file (${(snap.activeProgress * 100).toInt()}%)", style = ui(Nb.T12, 400, Nb.Text2))
+                    LinearProgressIndicator(
+                        progress = { snap.activeProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(Nb.RPill)),
+                        color = Nb.Accent,
+                        trackColor = Nb.Bg,
+                    )
+                }
+            }
+            snap.files.forEach { f ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Nb.R12)).background(Nb.Bg)
+                        .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    NbIcon(if (f.isApk) NbIcons.Android else NbIcons.Text, 18.dp, Nb.Text2)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(f.name, style = ui(Nb.T13, 500), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sizeText(f.size), style = mono(Nb.T11))
+                    }
+                    if (f.isApk) {
+                        PillButton("Install") { vm.installLanDropFile(vmId, f) }
+                    } else {
+                        PillButton("Send") { vm.sendLanDropFile(vmId, f) }
+                    }
                 }
             }
         }

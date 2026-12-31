@@ -66,6 +66,7 @@ import io.greycode.vos.ui.AppViewModel
 import io.greycode.vos.ui.components.Bar
 import io.greycode.vos.ui.components.NbIcon
 import io.greycode.vos.ui.components.NbIcons
+import io.greycode.vos.ui.components.PerfHud
 import io.greycode.vos.ui.theme.Nb
 import io.greycode.vos.ui.theme.mono
 import io.greycode.vos.ui.theme.ui
@@ -136,6 +137,15 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         }
         if (!running) BootConsole(state, v.res, vm.hasGuestDisplay, onMinimize = minimize)
         if (running && !vm.hasGuestDisplay) DemoScreen(v.res)
+        if (running && settings.perfHud) {
+            val latestMap by vm.healthLatest.collectAsStateWithLifecycle()
+            val histMap by vm.healthHistory.collectAsStateWithLifecycle()
+            PerfHud(
+                health = latestMap[id],
+                cpuHistory = histMap[id].orEmpty().map { it.cpuPct.coerceAtLeast(0f) },
+                modifier = Modifier.align(Alignment.TopStart),
+            )
+        }
         if (running && settings.navButtons != NavButtons.Hidden) {
             Box(Modifier.align(Alignment.BottomCenter).systemBarsPadding()) {
                 GuestNavBar(settings.navButtons) { vm.sendKey(id, it) }

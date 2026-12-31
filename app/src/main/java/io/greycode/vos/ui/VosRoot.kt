@@ -25,9 +25,12 @@ import io.greycode.vos.ui.components.ToastCard
 import io.greycode.vos.ui.screens.AppsScreen
 import io.greycode.vos.ui.screens.DetailScreen
 import io.greycode.vos.ui.screens.HomeScreen
+import io.greycode.vos.ui.screens.LogsScreen
+import io.greycode.vos.ui.screens.PerformanceScreen
 import io.greycode.vos.ui.screens.RunScreen
 import io.greycode.vos.ui.screens.SettingsScreen
 import io.greycode.vos.ui.screens.SetupScreen
+import io.greycode.vos.ui.screens.ShellScreen
 import io.greycode.vos.ui.screens.SpoofScreen
 import io.greycode.vos.ui.screens.TransferScreen
 import io.greycode.vos.ui.screens.WizardScreen
@@ -42,6 +45,9 @@ object Routes {
     fun spoof(id: String) = "spoof/$id"
     fun transfer(id: String) = "transfer/$id"
     fun apps(id: String) = "apps/$id"
+    fun performance(id: String) = "performance/$id"
+    fun logs(id: String) = "logs/$id"
+    fun shell(id: String) = "shell/$id"
     fun run(id: String) = "run/$id"
 }
 
@@ -86,6 +92,9 @@ fun VosRoot(vm: AppViewModel = viewModel()) {
             composable("spoof/{id}") { SpoofScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
             composable("transfer/{id}") { TransferScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
             composable("apps/{id}") { AppsScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
+            composable("performance/{id}") { PerformanceScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
+            composable("logs/{id}") { LogsScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
+            composable("shell/{id}") { ShellScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
             composable("run/{id}") { RunScreen(vm, nav, it.arguments?.getString("id").orEmpty()) }
         }
         toast?.let {

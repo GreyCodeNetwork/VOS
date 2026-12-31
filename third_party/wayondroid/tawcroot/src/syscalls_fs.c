@@ -3078,6 +3078,19 @@ static long handle_statfs(const tawcroot_syscall_args *args, ucontext_t *uc)
  * Likewise for SELinux labels: an app uid may not relabel, but a guest's
  * restorecon (init, apexd) treats that as fatal. A denied label write
  * succeeds without effect; getxattr keeps reporting the host label. */
+/* Droidmony-inspired: persist SELinux restorecon directory hashes under
+ * user.vos.sehash so repeat boots skip walking and re-labeling /data. */
+static long vos_xattr_name(long guest_name_arg)
+{
+	if (!guest_name_arg) return guest_name_arg;
+	char xname[32];
+	if (tawc_copy_string_from_guest(xname, sizeof xname, (void *)(uintptr_t)guest_name_arg) < 0)
+		return guest_name_arg;
+	if (tawc_streq(xname, "security.sehash"))
+		return (long)"user.vos.sehash";
+	return guest_name_arg;
+}
+
 static long capability_metadata(long result, const tawcroot_syscall_args *args)
 {
 	if (result != TAWC_EPERM && result != TAWC_EACCES) return result;
@@ -3087,6 +3100,8 @@ static long capability_metadata(long result, const tawcroot_syscall_args *args)
 	if (tawc_streq(name, "security.selinux"))
 		return args->d > 0 && args->d < 256 && !(args->e & ~3L) && args->e != 3
 			? 0 : result;
+	if (tawc_streq(name, "security.sehash") || tawc_streq(name, "user.vos.sehash"))
+		return !(args->e & ~3L) && args->e != 3 ? 0 : result;
 	if (result != TAWC_EPERM || tawcroot_identity_euid() != 0 ||
 	    !tawc_streq(name, "security.capability")) return result;
 	if (args->e & ~3L || args->e == 3) return TAWC_EINVAL;
@@ -3135,8 +3150,10 @@ static long handle_##name(const tawcroot_syscall_args *args, ucontext_t *uc) \
 	long bp = xattr_host_path(host_path, TAWCROOT_PATH_SCRATCH_SIZE,         \
 				  t.fd, t.path);                               \
 	if (bp < 0) return bp;                                             \
+	long xname_arg = ((sysnr) == TAWC_SYS_listxattr || (sysnr) == TAWC_SYS_llistxattr) \
+		? args->b : vos_xattr_name(args->b);                               \
 	long result = TAWC_RAW(sysnr, (long)host_path,                            \
-			args->b, args->c, args->d,                         \
+			xname_arg, args->c, args->d,                       \
 			(narg) > 4 ? args->e : 0,                          \
 			(narg) > 5 ? args->f : 0);                         \
 	return ((sysnr) == TAWC_SYS_setxattr || (sysnr) == TAWC_SYS_lsetxattr) \
@@ -3173,7 +3190,7 @@ static long handle_fsetxattr(const tawcroot_syscall_args *args,
 	int fd = (int)args->a;
 	if (tawcroot_fd_is_reserved(fd)) return TAWC_EBADF;
 	if (fd_in_ro_bind(fd, 1)) return TAWC_EROFS;
-	long result = TAWC_RAW(TAWC_SYS_fsetxattr, args->a, args->b, args->c,
+	long result = TAWC_RAW(TAWC_SYS_fsetxattr, args->a, vos_xattr_name(args->b), args->c,
 			args->d, args->e, 0);
 	return capability_metadata(result, args);
 }
@@ -3185,7 +3202,7 @@ static long handle_fremovexattr(const tawcroot_syscall_args *args,
 	int fd = (int)args->a;
 	if (tawcroot_fd_is_reserved(fd)) return TAWC_EBADF;
 	if (fd_in_ro_bind(fd, 1)) return TAWC_EROFS;
-	return TAWC_RAW(TAWC_SYS_fremovexattr, args->a, args->b, 0, 0, 0, 0);
+	return TAWC_RAW(TAWC_SYS_fremovexattr, args->a, vos_xattr_name(args->b), 0, 0, 0, 0);
 }
 
 void tawcroot_fs_register(void)

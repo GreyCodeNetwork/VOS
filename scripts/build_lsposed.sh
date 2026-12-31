@@ -41,18 +41,18 @@ if [ "$LOCAL_ONLY" -eq 0 ] && command -v curl >/dev/null 2>&1; then
   LATEST_TAG="$(curl -fsSL https://api.github.com/repos/LSPosed/LSPosed/releases/latest 2>/dev/null \
     | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
   TAG="${LATEST_TAG:-$DEFAULT_TAG}"
-  if [ ! -d "$LSP_DIR/.git" ]; then
+  if [ ! -d "$LSP_DIR/magisk-loader" ]; then
     echo "Fetching LSPosed ($TAG)..."
     git clone --depth 1 --branch "$TAG" --recurse-submodules --shallow-submodules \
       https://github.com/LSPosed/LSPosed.git "$LSP_DIR" || true
   fi
-  if [ ! -d "$LIBX_DIR/api/.git" ]; then
+  if [ ! -f "$LIBX_DIR/api/build.gradle.kts" ]; then
     mkdir -p "$LIBX_DIR"
     git clone --depth 1 https://github.com/libxposed/api.git "$LIBX_DIR/api" || true
     git -C "$LIBX_DIR/api" fetch --depth 1 origin a42f85d06eac3373d266a534ab3b31a584b30774 && \
       git -C "$LIBX_DIR/api" checkout FETCH_HEAD || true
   fi
-  if [ ! -d "$LIBX_DIR/service/.git" ]; then
+  if [ ! -f "$LIBX_DIR/service/build.gradle.kts" ]; then
     mkdir -p "$LIBX_DIR"
     git clone --depth 1 https://github.com/libxposed/service.git "$LIBX_DIR/service" || true
     git -C "$LIBX_DIR/service" fetch --depth 1 origin 4351a735755c86c031a977a62e52005b23048c4d && \

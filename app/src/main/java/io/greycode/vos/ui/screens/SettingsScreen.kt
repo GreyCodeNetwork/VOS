@@ -3,6 +3,7 @@ package io.greycode.vos.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -25,27 +26,27 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import io.greycode.vos.BuildConfig
+import io.greycode.vos.host.HostInfo
 import io.greycode.vos.settings.AppSettings
 import io.greycode.vos.settings.NavButtons
 import io.greycode.vos.settings.ScreenFit
 import io.greycode.vos.ui.AppViewModel
 import io.greycode.vos.ui.Routes
 import io.greycode.vos.ui.components.BackBar
-import io.greycode.vos.ui.components.CardRows
-import io.greycode.vos.ui.components.InfoRow
 import io.greycode.vos.ui.components.NbIcon
 import io.greycode.vos.ui.components.NbIcons
-import io.greycode.vos.ui.components.NbToggle
-import io.greycode.vos.ui.components.SectionLabel
+import io.greycode.vos.ui.components.PillButton
+import io.greycode.vos.ui.components.PrimaryButton
+import io.greycode.vos.ui.components.SegmentedGroup
+import io.greycode.vos.ui.components.SegmentedRow
+import io.greycode.vos.ui.components.SegmentedSwitchRow
 import io.greycode.vos.ui.components.SelectCard
 import io.greycode.vos.ui.theme.Nb
 import io.greycode.vos.ui.theme.mono
 import io.greycode.vos.ui.theme.ui
-import io.greycode.vos.host.HostInfo
 import io.greycode.vos.vm.Catalog
 import io.greycode.vos.xiaomi.OemGuide
 
-/** One option in a choice dialog. */
 private data class Option(val key: String, val label: String, val description: String)
 
 private sealed interface Item {
@@ -56,14 +57,15 @@ private sealed interface Item {
 }
 
 /**
- * App settings: Wayondroid's settings merged into the VOS design.
- * Kept from Wayondroid: keep screen on, on-screen buttons, screen fit, cutout, guest internet, GPU, technical info.
- * Mapped: Wayondroid's RAM and CPU sliders became the default preset, Shizuku became Xiaomi setup.
+ * Droidmony-inspired Material 3 Expressive Settings screen using segmented grouped lists.
+ * Adds Performance HUD toggle, Diagnostics zip export, and GitHub update checking.
  */
 @Composable
 fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
     val s by vm.settings.collectAsStateWithLifecycle()
+    val update by vm.latestUpdate.collectAsStateWithLifecycle()
     var dialog by remember { mutableStateOf<Item.Choice?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
     val gpuFallback = remember(s.gpuAcceleration) { vm.gpuFallbackActive() }
 
     val sections = listOf(
@@ -91,6 +93,11 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 "Show a sleek edge sidebar handle with system info, ADB app install and file copy while a guest runs",
                 { it.hoverButton },
             ) { it.copy(hoverButton = !it.hoverButton) },
+            Item.Switch(
+                NbIcons.Speed, "Performance HUD",
+                "Show a draggable FPS, CPU, RAM, temp and power pill over full-screen guests",
+                { it.perfHud },
+            ) { it.copy(perfHud = !it.perfHud) },
         ),
         "Engine" to listOf(
             Item.Switch(
@@ -140,6 +147,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 { it.lowMemory },
             ) { it.copy(lowMemory = !it.lowMemory) },
             Item.Switch(NbIcons.Bug, "Save boot logs", "Copy guest logs to /sdcard/VOS/logs when a machine fails to start", { it.saveBootLogs }) { it.copy(saveBootLogs = !it.saveBootLogs) },
+            Item.Link(NbIcons.Share, "Export diagnostics zip", "Bundle device info, engine logs, kmsg, tombstones and ANRs into one .zip") { vm.exportDiagnostics() },
             Item.Switch(NbIcons.Terminal, "Show technical info", "Kernel, ABI and engine details on machine cards", { it.technicalInfo }) { it.copy(technicalInfo = !it.technicalInfo) },
         ),
         "Phone" to listOf(
@@ -151,6 +159,19 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
             Item.Info(NbIcons.Memory, vm.host.deviceName, "${vm.host.socName} · ${vm.host.gpu} · ${vm.host.ramGb} GB · ${vm.host.osVersion}"),
         ),
         "About" to listOf(
+            Item.Switch(
+                NbIcons.Download,
+                "Check for updates",
+                "Query GitHub releases once on startup (sends no personal or device info)",
+                { it.checkUpdates },
+            ) { it.copy(checkUpdates = !it.checkUpdates) },
+            Item.Link(
+                NbIcons.Refresh,
+                "App updates",
+                update?.let { "v${it.version} available — tap for release notes" } ?: "Installed v${BuildConfig.VERSION_NAME} · tap to check",
+            ) {
+                if (update != null) showUpdateDialog = true else vm.checkUpdates(manual = true)
+            },
             Item.Info(NbIcons.Info, "VOS", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"),
             Item.Info(
                 NbIcons.Memory, "Engines",
@@ -160,26 +181,45 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
     )
 
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         BackBar(title = "Settings") { nav.popBackStack() }
         sections.forEach { (title, items) ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel(title)
-                CardRows(items) { item ->
-                    when (item) {
-                        is Item.Switch -> InfoRow(item.icon, item.title, item.sub, onClick = { vm.updateSettings(item.flip) }) {
-                            NbToggle(item.on(s))
-                        }
-                        is Item.Choice -> InfoRow(item.icon, item.title, onClick = { dialog = item }) {
-                            val sel = item.options.firstOrNull { it.key == item.selected(s) }
-                            Text(sel?.label.orEmpty(), style = mono(Nb.T12, 400, Nb.Text2))
-                        }
-                        is Item.Link -> InfoRow(item.icon, item.title, item.sub, onClick = item.onClick)
-                        is Item.Info -> InfoRow(item.icon, item.title, item.sub, titleWeight = 400)
+            SegmentedGroup(items = items, title = title) { item, shape ->
+                when (item) {
+                    is Item.Switch -> SegmentedSwitchRow(shape, item.icon, item.title, item.sub, item.on(s)) {
+                        vm.updateSettings(item.flip)
                     }
+                    is Item.Choice -> SegmentedRow(
+                        shape = shape,
+                        leading = { NbIcon(item.icon, 20.dp, Nb.Text3) },
+                        title = item.title,
+                        onClick = { dialog = item },
+                        trailing = {
+                            val sel = item.options.firstOrNull { it.key == item.selected(s) }
+                            Text(sel?.label.orEmpty(), style = mono(Nb.T12, 500, Nb.Accent))
+                        },
+                    )
+                    is Item.Link -> SegmentedRow(
+                        shape = shape,
+                        leading = { NbIcon(item.icon, 20.dp, Nb.Text3) },
+                        title = item.title,
+                        subtitle = item.sub,
+                        onClick = item.onClick,
+                        trailing = { NbIcon(NbIcons.ChevronRight, 20.dp, Nb.Text3) },
+                    )
+                    is Item.Info -> SegmentedRow(
+                        shape = shape,
+                        leading = { NbIcon(item.icon, 20.dp, Nb.Text3) },
+                        title = item.title,
+                        subtitle = item.sub,
+                        titleWeight = 400,
+                    )
                 }
             }
         }
@@ -188,10 +228,10 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
     dialog?.let { d ->
         Dialog(onDismissRequest = { dialog = null }) {
             Column(
-                Modifier.widthIn(max = 420.dp).fillMaxWidth().clip(RoundedCornerShape(Nb.R24)).background(Nb.Bg).padding(16.dp),
+                Modifier.widthIn(max = 420.dp).fillMaxWidth().clip(RoundedCornerShape(Nb.R28)).background(Nb.Bg).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(d.title, style = ui(Nb.T16, 600), modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+                Text(d.title, style = ui(Nb.T16, 600), modifier = Modifier.padding(start = 6.dp, bottom = 4.dp))
                 d.options.forEach { o ->
                     val sel = o.key == d.selected(s)
                     SelectCard(sel, {
@@ -203,6 +243,36 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                             Text(o.description, style = ui(Nb.T12, 400, Nb.Text3).copy(lineHeight = Nb.T12 * 1.4))
                         }
                         if (sel) NbIcon(NbIcons.CheckCircle, 22.dp, Nb.Accent)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showUpdateDialog) {
+        update?.let { rel ->
+            Dialog(onDismissRequest = { showUpdateDialog = false }) {
+                Column(
+                    Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Nb.R28))
+                        .background(Nb.Bg)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text("VOS v${rel.version}", style = ui(Nb.T16, 700))
+                    Text(
+                        rel.body.ifBlank { "A newer release is available on GitHub." }.take(1200),
+                        style = ui(Nb.T13, 400, Nb.Text2).copy(lineHeight = Nb.T13 * 1.45),
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrimaryButton("Open GitHub", Modifier.weight(1f), NbIcons.Download) {
+                            showUpdateDialog = false
+                            vm.openReleasePage(rel.pageUrl)
+                        }
+                        PillButton("Later") { showUpdateDialog = false }
                     }
                 }
             }

@@ -161,4 +161,14 @@ data class VmConfig(
     }
 }
 
-data class Health(val fps: Int, val tempC: Int, val ramBytes: Long, val throttled: Boolean)
+data class Health(
+    val fps: Int,
+    val tempC: Int,
+    val ramBytes: Long,
+    val throttled: Boolean,
+    val cpuPct: Float = -1f,
+    val socTempC: Int = 0,
+    val watts: Float = 0f,
+    val downBps: Long = 0L,
+    val upBps: Long = 0L,
+)

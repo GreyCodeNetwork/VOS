@@ -69,12 +69,21 @@ object Nb {
 
     // Radius
     val RPill = 999.dp
+    val R36 = 32.dp
+    val R28 = 28.dp
     val R24 = 24.dp
     val R20 = 20.dp
     val R16 = 16.dp
     val R12 = 12.dp
     val R8 = 8.dp
     val R6 = 6.dp
+    val SegGap = 2.5.dp
+
+    // Expressive hero surfaces (running vs stopped)
+    val HeroActive = Color(0xFF1A2942)
+    val HeroActiveBorder = Color(0xFF2D4C82)
+    val HeroIdle = Surface
+    val SegRowBg = Surface
 
     // Type scale
     val T28 = 28.sp

@@ -32,6 +32,7 @@
 #include "path_scratch.h"
 
 #include "dispatch.h"
+#include "identity.h"
 #include "fastpath.h"
 #include "errno_neg.h"
 #include "raw_sys.h"
@@ -483,6 +484,29 @@ static long handle_umount(const tawcroot_syscall_args *args, ucontext_t *uc)
 	return e == TAWC_ENOENT ? e : TAWC_EINVAL;
 }
 
+/* Droidmony-inspired: clamp extreme guest nice values so background services
+ * and apps do not starve SurfaceFlinger/audio/UI threads on the host kernel. */
+static long handle_setpriority(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	long prio = (int)args->c;
+	if (prio < -15)
+		prio = tawcroot_identity_euid() >= 10000 ? -10 : -5;
+	return TAWC_RAW(TAWC_SYS_setpriority, args->a, args->b, prio, 0, 0, 0);
+}
+
+static long handle_sched_setscheduler(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	long policy = args->b & 0xffL;
+	long rv = TAWC_RAW(TAWC_SYS_sched_setscheduler, args->a, args->b, args->c, 0, 0, 0);
+	if ((rv == TAWC_EPERM || rv == TAWC_EACCES) && (policy == 1 || policy == 2)) {
+		TAWC_RAW(TAWC_SYS_setpriority, 0 /* PRIO_PROCESS */, args->a, -15, 0, 0, 0);
+		return 0;
+	}
+	return rv;
+}
+
 void tawcroot_control_register(void)
 {
 	tawcroot_dispatch_install(TAWC_SYS_set_robust_list, handle_set_robust_list);
@@ -566,4 +590,6 @@ void tawcroot_control_register(void)
 	tawcroot_dispatch_install(TAWC_SYS_mount,           handle_mount);
 	tawcroot_dispatch_install(TAWC_SYS_umount2,         handle_umount);
 	tawcroot_dispatch_install(TAWC_SYS_setns,           handle_setns);
+	tawcroot_dispatch_install(TAWC_SYS_setpriority,     handle_setpriority);
+	tawcroot_dispatch_install(TAWC_SYS_sched_setscheduler, handle_sched_setscheduler);
 }

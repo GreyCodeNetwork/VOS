@@ -1118,9 +1118,50 @@ class ModernEngine(
     }
 
     override fun health(vmId: String): Flow<Health> = flow {
+        var prevTicks = emptyMap<Int, Long>()
+        var prevNet = 0L to 0L
+        var prevAtMs = 0L
+        var cachedSoc = 0
+        var lastSocAtMs = 0L
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         while (true) {
-            val ram = ProcUtil.pssBytes(ProcUtil.descendants(android.os.Process.myPid()) + android.os.Process.myPid())
-            emit(Health(fps = -1, tempC = host.tempC(), ramBytes = ram, throttled = false))
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val pids = ProcUtil.descendants(android.os.Process.myPid()) + android.os.Process.myPid()
+            val ram = ProcUtil.pssBytes(pids)
+            val curTicks = ProcUtil.ticksByPid(pids)
+            val elapsed = if (prevAtMs == 0L) 0L else nowMs - prevAtMs
+            val cpuPct = if (elapsed in 1..15_000L && prevTicks.isNotEmpty()) {
+                io.greycode.vos.host.Telemetry.cpuLoadPercent(prevTicks, curTicks, elapsed, cores)
+            } else -1f
+            val curNet = host.uidNetBytes()
+            val downBps = if (elapsed in 1..15_000L && curNet.first >= prevNet.first) {
+                ((curNet.first - prevNet.first) * 1000L) / elapsed
+            } else 0L
+            val upBps = if (elapsed in 1..15_000L && curNet.second >= prevNet.second) {
+                ((curNet.second - prevNet.second) * 1000L) / elapsed
+            } else 0L
+            if (lastSocAtMs == 0L || nowMs - lastSocAtMs >= 5_000L) {
+                cachedSoc = host.socTempC()
+                lastSocAtMs = nowMs
+            }
+            val batTemp = host.tempC()
+            val watts = host.powerWatts()
+            prevTicks = curTicks
+            prevNet = curNet
+            prevAtMs = nowMs
+            emit(
+                Health(
+                    fps = -1,
+                    tempC = batTemp,
+                    ramBytes = ram,
+                    throttled = batTemp >= 42,
+                    cpuPct = cpuPct,
+                    socTempC = cachedSoc,
+                    watts = watts,
+                    downBps = downBps,
+                    upBps = upBps,
+                )
+            )
             delay(3000)
         }
     }

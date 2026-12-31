@@ -1,5 +1,9 @@
 package io.greycode.vos.ui.screens
 
+import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.aspectRatio
@@ -8,6 +12,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -20,8 +27,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardType
+import io.greycode.vos.host.Telemetry
+import io.greycode.vos.ui.MachineStorage
+import io.greycode.vos.ui.components.Bar
 import io.greycode.vos.ui.components.ChoiceChip
+import io.greycode.vos.ui.components.DeviceFrame
+import io.greycode.vos.ui.components.IconBtn
 import io.greycode.vos.ui.components.PillButton
+import io.greycode.vos.ui.components.SegmentedGroup
+import io.greycode.vos.ui.components.SegmentedInfoRow
+import io.greycode.vos.ui.components.SegmentedPageRow
+import io.greycode.vos.ui.components.SegmentedRow
+import io.greycode.vos.ui.components.SegmentedSwitchRow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -84,153 +101,255 @@ private data class Maint(val icon: ImageVector, val k: String, val sub: String, 
 @Composable
 fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     val vms by vm.vms.collectAsStateWithLifecycle()
-    vm.states.collectAsStateWithLifecycle().value
+    val states by vm.states.collectAsStateWithLifecycle()
+    val healthMap by vm.healthLatest.collectAsStateWithLifecycle()
+    val frames by vm.frames.collectAsStateWithLifecycle()
     val snapshotBusyMap by vm.snapshotBusy.collectAsStateWithLifecycle()
     // Deleting removes the machine while this screen is still up.
     val v = vms.firstOrNull { it.id == id } ?: return
     val st = vm.status(v)
+    val engState = states[v.id]
+    val booting = engState as? io.greycode.vos.engine.VmState.Booting
+    val health = healthMap[v.id]
+    val active = st == VmStatus.Running || st == VmStatus.Booting
     val p = Catalog.preset(v.preset)
     val cores = v.effectiveCores(vm.host.cpuCores)
     val ramGb = v.effectiveRamGb(vm.host.ramGb)
     val snapBusy = snapshotBusyMap[v.id]
+
+    var menuOpen by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var renameText by remember(v.name) { mutableStateOf(v.name) }
     var confirmDelete by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var pickPreset by remember { mutableStateOf(false) }
     var pickRes by remember { mutableStateOf(false) }
     var editResources by remember { mutableStateOf(false) }
+    var storage by remember { mutableStateOf<MachineStorage?>(null) }
+
+    LaunchedEffect(v.id, st) {
+        storage = vm.machineStorage(v.id)
+    }
+
+    val frame = vm.lastFrameFile(v.id)
+    val thumb = remember(frames[v.id], frame.lastModified()) {
+        if (frame.isFile) runCatching {
+            BitmapFactory.decodeFile(frame.path, BitmapFactory.Options().apply { inSampleSize = 4 })
+                ?.asImageBitmap()
+        }.getOrNull() else null
+    }
+    val heroBg by animateColorAsState(if (active) Nb.HeroActive else Nb.HeroIdle, tween(280), label = "detailHeroBg")
+    val heroBorder by animateColorAsState(if (active) Nb.HeroActiveBorder else Nb.Divider, tween(280), label = "detailHeroBorder")
 
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        BackBar { nav.popBackStack() }
-        Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(v.name, style = ui(Nb.T26, 600).copy(lineHeight = Nb.T26 * 1.15))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatusDot(statusColor(st))
-                Text(statusLabel(st), style = ui(Nb.T13, 400, Nb.Text2))
-                Text("·", style = ui(Nb.T13, 400, Nb.PoweredOff))
-                Text(Catalog.rom(v.romId).short + " · " + Catalog.mode(v.engine).name, style = mono(Nb.T12))
+        // Top bar with Rename / Delete overflow menu
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBtn(NbIcons.Back) { nav.popBackStack() }
+            Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                Text(v.name, style = ui(Nb.T16, 700), maxLines = 1)
+                Text(
+                    Catalog.rom(v.romId).short + " · " + Catalog.mode(v.engine).name,
+                    style = mono(Nb.T11, 400, Nb.Text3),
+                )
             }
-            // Why the last start failed, and where its logs went.
-            vm.failure(v.id)?.let { f ->
-                Text(f.message, style = ui(Nb.T13, 400, Nb.Red).copy(lineHeight = Nb.T13 * 1.4))
-                if (f.logsDir != null) Text("Logs: ${f.logsDir}", style = mono(Nb.T11))
-            }
-        }
-        if (st == VmStatus.Running || st == VmStatus.Booting) {
-            // Minimized machine, VMOS-style: its last screen with Enter and Power off.
-            MachinePreview(vm, v.id, v.res, st == VmStatus.Booting)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PrimaryButton("Enter", Modifier.weight(1f), NbIcons.OpenInFull) { nav.navigate(Routes.run(v.id)) }
-                SecondaryButton("Power off", NbIcons.Power) {
-                    vm.stop(v.id)
-                    vm.showToast("Machine powered off")
+            Box {
+                IconBtn(NbIcons.MoreVert, Nb.Text2) { menuOpen = true }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    containerColor = Nb.Surface2,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Rename", style = ui(Nb.T14, 500)) },
+                        leadingIcon = { NbIcon(NbIcons.Edit, 18.dp, Nb.Text2) },
+                        onClick = {
+                            menuOpen = false
+                            renameText = v.name
+                            renameOpen = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete machine", style = ui(Nb.T14, 500, Nb.Red)) },
+                        leadingIcon = { NbIcon(NbIcons.Delete, 18.dp, Nb.Red) },
+                        onClick = {
+                            menuOpen = false
+                            confirmDelete = true
+                        },
+                    )
                 }
             }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        }
+
+        // Droidmony-style 32dp color-shifting Hero Card with DeviceFrame
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Nb.R36))
+                .background(heroBg)
+                .border(1.dp, heroBorder, RoundedCornerShape(Nb.R36))
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                DeviceFrame(bitmap = thumb, running = active, width = 62.dp, height = 104.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatusDot(statusColor(st), size = 8.dp)
+                        Text(statusLabel(st), style = ui(Nb.T16, 700))
+                    }
+                    Text(
+                        "${v.res} · ${v.refreshLabel(vm.host.maxRefreshHz)}",
+                        style = mono(Nb.T12, 400, Nb.Text2),
+                    )
+                    Text(
+                        "${p.name} · $cores cores · $ramGb GB",
+                        style = ui(Nb.T12_5, 400, Nb.Text3),
+                    )
+                    vm.failure(v.id)?.let { f ->
+                        Text(f.message, style = ui(Nb.T12, 500, Nb.Red).copy(lineHeight = Nb.T12 * 1.35))
+                        if (f.logsDir != null) Text("Logs: ${f.logsDir}", style = mono(Nb.T10_5, 400, Nb.Text3))
+                    }
+                }
+            }
+
+            AnimatedVisibility(booting != null) {
+                booting?.let { b ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Bar(b.pct, Nb.Surface3, Nb.Accent, 7.dp, 4.dp)
+                        Text(
+                            "${(b.pct * 100).toInt()}% · ${b.logLine}",
+                            style = mono(Nb.T11_5, 400, Nb.Text2),
+                        )
+                    }
+                }
+            }
+
+            if (active) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PrimaryButton("Enter", Modifier.weight(1f), NbIcons.OpenInFull) { nav.navigate(Routes.run(v.id)) }
+                    SecondaryButton("Power off", NbIcons.Power) {
+                        vm.stop(v.id)
+                        vm.showToast("Machine powered off")
+                    }
+                }
+            } else {
                 val label = if (st == VmStatus.Killed) "Resume" else "Start"
-                PrimaryButton(label, Modifier.weight(1f), NbIcons.Play) {
+                PrimaryButton(label, Modifier.fillMaxWidth(), NbIcons.Play) {
                     vm.start(v.id)
                     nav.navigate(Routes.run(v.id))
                 }
             }
         }
-        // Shortcut tiles
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val spoofSub = io.greycode.vos.bridge.Spoof.resolvedSim(v.spoof, vm.host.hostSim())?.let { sim ->
-                if (v.spoof.place == "Real location") sim.carrier else "${v.spoof.place} · ${sim.carrier}"
-            } ?: if (v.spoof.region == "Off" && v.spoof.place == "Real location") "Off" else "${v.spoof.place} · ${v.spoof.region}"
-            Tile(NbIcons.Spoof, "Spoof", spoofSub, Modifier.weight(1f)) {
-                vm.openSpoof(v.id)
-                nav.navigate(Routes.spoof(v.id))
-            }
-            Tile(NbIcons.Transfer, "Transfer", "Apps · files", Modifier.weight(1f)) { nav.navigate(Routes.transfer(v.id)) }
-            Tile(NbIcons.Terminal, "ADB", "port ${vm.adbPort(v.id)}", Modifier.weight(1f)) { vm.copyAdb(v.id) }
+
+        // Group 1: Droidmony-style segmented navigation pages
+        val perfSub = if (st == VmStatus.Running && health != null) {
+            val cpu = health.cpuPct.takeIf { it >= 0f }?.let { "CPU ${it.toInt()}% · " }.orEmpty()
+            cpu + Telemetry.formatBytes(health.ramBytes) + " · " +
+                (if (health.socTempC > 0) "SoC ${health.socTempC}°C" else "${health.tempC}°C")
+        } else "${p.name} · $cores cores · $ramGb GB"
+
+        val spoofSub = io.greycode.vos.bridge.Spoof.resolvedSim(v.spoof, vm.host.hostSim())?.let { sim ->
+            if (v.spoof.place == "Real location") sim.carrier else "${v.spoof.place} · ${sim.carrier}"
+        } ?: if (v.spoof.region == "Off" && v.spoof.place == "Real location") "Carrier, GPS, camera, Wi-Fi" else "${v.spoof.place} · ${v.spoof.region}"
+
+        val drawerCount = v.hardware.hostAppDrawerApps.size
+        val allowedCount = v.hardware.notificationAllowedApps.size
+        val appsSub = when {
+            !v.hardware.notificationForwarding -> if (drawerCount == 0) "Launch, pin & notify" else "$drawerCount in drawer · notifications off"
+            allowedCount == 0 -> if (drawerCount == 0) "Pick apps to notify" else "$drawerCount in drawer · pick apps"
+            else -> "$allowedCount apps notify"
         }
-        Section("System") {
-            CardRows(sysToggles.filter { it.key != "xposed" || Catalog.rom(v.romId).sdk == 33 }) { t ->
-                InfoRow(t.icon, t.label, t.sub, onClick = { vm.toggle(v.id, t.key) }) { NbToggle(t.on(v)) }
-            }
+
+        SegmentedGroup(
+            items = listOf(
+                Triple(NbIcons.Chart, "Performance", perfSub) to { nav.navigate(Routes.performance(v.id)) },
+                Triple(NbIcons.Spoof, "Spoof & hardware", spoofSub) to {
+                    vm.openSpoof(v.id)
+                    nav.navigate(Routes.spoof(v.id))
+                },
+                Triple(NbIcons.Transfer, "Apps & transfer", "Browser Wi-Fi drop · APKs · files") to { nav.navigate(Routes.transfer(v.id)) },
+                Triple(NbIcons.Apps, "VM apps & shortcuts", appsSub) to { nav.navigate(Routes.apps(v.id)) },
+            ),
+            title = "Controls",
+        ) { (meta, action), shape ->
+            SegmentedPageRow(shape, meta.first, meta.second, meta.third, badgeActive = meta.second == "Performance" && st == VmStatus.Running, onClick = action)
         }
-        if (v.gms) Section("Google") {
-            CardRows(listOf(Unit)) {
-                InfoRow(
-                    NbIcons.Shop, "Register with Google", "Fixes \"device is not certified\" · copies this machine's ID and opens Google's page",
+
+        // Group 2: Developer & Diagnostics (Droidmony's signature pages!)
+        SegmentedGroup(
+            items = listOf(
+                Triple(NbIcons.Text, "Logs & diagnostics", "Boot · kmsg · engine · tombstones · zip") to { nav.navigate(Routes.logs(v.id)) },
+                Triple(NbIcons.Terminal, if (v.root) "Root shell" else "Guest shell", if (st == VmStatus.Running) "Run commands inside ${v.name}" else "Start machine to open shell") to { nav.navigate(Routes.shell(v.id)) },
+                Triple(NbIcons.DeveloperMode, "Guest ADB", "127.0.0.1:${vm.adbPort(v.id)} · tap to copy") to { vm.copyAdb(v.id) },
+            ),
+            title = "Developer & diagnostics",
+        ) { (meta, action), shape ->
+            SegmentedPageRow(shape, meta.first, meta.second, meta.third, onClick = action)
+        }
+
+        // Group 3: System toggles
+        val filteredToggles = sysToggles.filter { it.key != "xposed" || Catalog.rom(v.romId).sdk == 33 }
+        SegmentedGroup(
+            items = buildList {
+                filteredToggles.forEach { t -> add(t as Any) }
+                add("notif")
+                if (v.gms) add("register")
+            },
+            title = "System & Google",
+        ) { item, shape ->
+            when (item) {
+                is SysToggle -> SegmentedSwitchRow(shape, item.icon, item.label, item.sub, item.on(v)) { vm.toggle(v.id, item.key) }
+                "notif" -> SegmentedSwitchRow(
+                    shape,
+                    NbIcons.Notifications,
+                    "Push notifications to host",
+                    "Forward alerts from selected VM apps",
+                    v.hardware.notificationForwarding,
+                ) { vm.toggleNotificationForwarding(v.id) }
+                else -> SegmentedRow(
+                    shape = shape,
+                    leading = { NbIcon(NbIcons.Shop, 20.dp, Nb.Accent) },
+                    title = "Register with Google",
+                    subtitle = "Fixes \"device is not certified\" · copies this machine's ID",
                     onClick = { vm.registerWithGoogle(v.id) },
+                    trailing = { NbIcon(NbIcons.ChevronRight, 20.dp, Nb.Text3) },
                 )
             }
         }
-        Section("Launcher & notifications") {
-            val allowedCount = v.hardware.notificationAllowedApps.size
-            val drawerCount = v.hardware.hostAppDrawerApps.size
-            val drawerSub = if (drawerCount == 0) "App list" else "$drawerCount in app list"
-            val appsSub = when {
-                !v.hardware.notificationForwarding -> "$drawerSub · notifications off"
-                allowedCount == 0 -> "$drawerSub · pick apps to notify"
-                allowedCount == 1 -> "$drawerSub · 1 app notifies"
-                else -> "$drawerSub · $allowedCount apps notify"
-            }
-            CardRows(listOf("forward", "apps")) { key ->
-                if (key == "forward") {
-                    InfoRow(
-                        NbIcons.Notifications,
-                        "Push notifications to host",
-                        "Forward alerts from selected VM apps",
-                        onClick = { vm.toggleNotificationForwarding(v.id) },
-                    ) { NbToggle(v.hardware.notificationForwarding) }
-                } else {
-                    InfoRow(
-                        NbIcons.Apps,
-                        "VM apps & shortcuts",
-                        appsSub,
-                        onClick = { nav.navigate(Routes.apps(v.id)) },
-                    ) { Text("Open", style = ui(Nb.T13, 500, Nb.Accent)) }
-                }
-            }
-        }
-        Section("Performance") {
-            CardRows(
-                listOf(
-                    Triple(NbIcons.preset(p.id), "Preset", p.name),
-                    Triple(NbIcons.Memory, "CPU · memory cap", "$cores cores · $ramGb GB"),
-                    Triple(NbIcons.AspectRatio, "Display", "${v.res} · ${v.refreshLabel(vm.host.maxRefreshHz)}"),
-                    Triple(NbIcons.Thermostat, "Thermal guard", "Throttle at 42°C"),
-                )
-            ) { (icon, k, value) ->
-                val click: (() -> Unit)? = when (k) {
-                    "Preset" -> ({ pickPreset = true })
-                    "CPU · memory cap" -> ({ editResources = true })
-                    "Display" -> ({ pickRes = true })
-                    else -> null
-                }
-                InfoRow(icon, k, titleWeight = 400, onClick = click) { Text(value, style = mono(Nb.T12, 400, Nb.Text2)) }
-            }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Snapshots", style = ui(Nb.T13, 400, Nb.Text3), modifier = Modifier.weight(1f))
-                Row(
-                    Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(Nb.R12))
-                        .clickable(enabled = snapBusy == null) { vm.takeSnapshot(v.id) }
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (snapBusy == null) NbIcon(NbIcons.Add, 20.dp, Nb.Accent)
-                    Text(snapBusy ?: "Take", style = ui(Nb.T14, 500, Nb.Accent))
-                }
+
+        // Group 4: Snapshots
+        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+            Row(Modifier.padding(start = 10.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Snapshots", style = ui(Nb.T13, 600, Nb.Accent), modifier = Modifier.weight(1f))
+                PillButton(
+                    text = snapBusy ?: "+ Take",
+                    bg = Nb.AccentContainer,
+                    fg = Nb.Accent,
+                    weight = 600,
+                ) { if (snapBusy == null) vm.takeSnapshot(v.id) }
             }
             if (v.snapshots.isEmpty()) {
-                CardRows(listOf(Snapshot("No snapshots yet", "Stop machine, then tap Take to save state", "—"))) { s ->
-                    InfoRow(NbIcons.History, s.name, s.time, padV = 12.dp, titleWeight = 400, subMono = true)
+                SegmentedGroup(items = listOf(Snapshot("No snapshots yet", "Stop machine, then tap Take to save state", "—"))) { s, shape ->
+                    SegmentedRow(shape, leading = { NbIcon(NbIcons.History, 20.dp, Nb.Text3) }, title = s.name, subtitle = s.time, titleWeight = 400)
                 }
             } else {
-                CardRows(v.snapshots) { s ->
+                SegmentedGroup(items = v.snapshots) { s, shape ->
                     val canRestore = s.id.isNotBlank() && snapBusy == null
-                    InfoRow(NbIcons.History, s.name, "${s.time} · ${s.size}", padV = 12.dp, titleWeight = 400, subMono = true) {
+                    SegmentedRow(
+                        shape = shape,
+                        leading = { NbIcon(NbIcons.History, 20.dp, Nb.Text3) },
+                        title = s.name,
+                        subtitle = "${s.time} · ${s.size}",
+                        subMono = true,
+                        titleWeight = 400,
+                    ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 if (s.id.isNotBlank()) "Restore" else "Legacy",
@@ -251,21 +370,76 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 }
             }
         }
-        Section("Maintenance") {
-            CardRows(
-                listOf(
-                    Maint(NbIcons.Share, "Export machine", "Save as .nbx to move or back up", toast = "Exporting to /sdcard/VOS/${v.name}.nbx"),
-                    Maint(NbIcons.Build, "Repair boot", "Reset system files, keep apps and data", toast = "System files restored"),
-                    Maint(NbIcons.Clean, "Trim cache", "Free space used by guest caches", toast = "Freed 640 MB"),
-                    Maint(NbIcons.RestartAlt, "Factory reset", "Erase everything in this machine", danger = true, toast = "Hold to confirm reset"),
-                    Maint(NbIcons.Delete, "Delete machine", "Remove it and free its storage", danger = true, toast = ""),
-                )
-            ) { m ->
-                val c = if (m.danger) Nb.Red else Nb.Text
-                InfoRow(
-                    m.icon, m.k, m.sub, titleColor = c, iconTint = c, titleWeight = 400, padV = 14.dp,
-                    onClick = { if (m.k == "Delete machine") confirmDelete = true else vm.showToast(m.toast) },
-                )
+
+        // Group 5: Real Storage Breakdown (from Droidmony)
+        SegmentedGroup(
+            items = listOf(
+                Triple(NbIcons.Storage, "Total size", storage?.let { Telemetry.formatBytes(it.totalBytes) } ?: "Calculating…"),
+                Triple(NbIcons.Apps, "Apps & data", storage?.let { Telemetry.formatBytes(it.dataBytes) } ?: "Calculating…"),
+                Triple(NbIcons.Memory, "Free on phone", storage?.let { Telemetry.formatBytes(it.freePhoneBytes) } ?: "…"),
+            ),
+            title = "Storage",
+        ) { (icon, title, value), shape ->
+            SegmentedInfoRow(shape, icon, title, value)
+        }
+
+        // Group 6: Maintenance
+        SegmentedGroup(
+            items = listOf(
+                Maint(NbIcons.Share, "Export diagnostics zip", "Share logs, kmsg, tombstones & device info", toast = ""),
+                Maint(NbIcons.Build, "Repair boot", "Reset system files, keep apps and data", toast = "System files restored"),
+                Maint(NbIcons.Clean, "Trim cache", "Free space used by guest caches", toast = "Freed cache"),
+                Maint(NbIcons.RestartAlt, "Factory reset", "Erase everything in this machine", danger = true, toast = "Hold to confirm reset"),
+                Maint(NbIcons.Delete, "Delete machine", "Remove it and free its storage", danger = true, toast = ""),
+            ),
+            title = "Maintenance",
+        ) { m, shape ->
+            val c = if (m.danger) Nb.Red else Nb.Text
+            SegmentedRow(
+                shape = shape,
+                leading = { NbIcon(m.icon, 20.dp, if (m.danger) Nb.Red else Nb.Text3) },
+                title = m.k,
+                subtitle = m.sub,
+                titleColor = c,
+                titleWeight = 400,
+                onClick = {
+                    when (m.k) {
+                        "Delete machine" -> confirmDelete = true
+                        "Export diagnostics zip" -> vm.exportDiagnostics()
+                        else -> vm.showToast(m.toast)
+                    }
+                },
+            )
+        }
+    }
+
+    if (renameOpen) {
+        Dialog(onDismissRequest = { renameOpen = false }) {
+            Column(
+                Modifier.widthIn(max = 420.dp).fillMaxWidth().clip(RoundedCornerShape(Nb.R28)).background(Nb.Bg).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("Rename machine", style = ui(Nb.T16, 600))
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Nb.R16)).background(Nb.Surface)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    BasicTextField(
+                        value = renameText,
+                        onValueChange = { if (it.length <= 40) renameText = it },
+                        singleLine = true,
+                        textStyle = ui(Nb.T15, 500, Nb.Text),
+                        cursorBrush = SolidColor(Nb.Accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PrimaryButton("Save", Modifier.weight(1f)) {
+                        vm.renameMachine(v.id, renameText)
+                        renameOpen = false
+                    }
+                    PillButton("Cancel") { renameOpen = false }
+                }
             }
         }
     }
@@ -352,7 +526,7 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DisplayDialog(
+internal fun DisplayDialog(
     initialRes: String,
     initialRefreshHz: Int?,
     presetFps: Int,
@@ -496,7 +670,7 @@ private fun NumericDialogField(hint: String, value: String, modifier: Modifier, 
 }
 
 @Composable
-private fun ResourceDialog(
+internal fun ResourceDialog(
     initialCores: Int,
     initialRamGb: Int,
     maxCores: Int,
@@ -564,7 +738,7 @@ private fun ResourceSlider(label: String, valueText: String, value: Float, maxVa
 }
 
 @Composable
-private fun ChoiceDialog(
+internal fun ChoiceDialog(
     title: String,
     options: List<Triple<String, String, String>>,
     selected: String,

@@ -85,7 +85,22 @@ object VmProtocol {
         putInt("temp", h.tempC)
         putLong("ram", h.ramBytes)
         putBoolean("throttled", h.throttled)
+        putFloat("cpuPct", h.cpuPct)
+        putInt("socTemp", h.socTempC)
+        putFloat("watts", h.watts)
+        putLong("downBps", h.downBps)
+        putLong("upBps", h.upBps)
     }
 
-    fun bundleToHealth(b: Bundle) = Health(b.getInt("fps"), b.getInt("temp"), b.getLong("ram"), b.getBoolean("throttled"))
+    fun bundleToHealth(b: Bundle) = Health(
+        fps = b.getInt("fps"),
+        tempC = b.getInt("temp"),
+        ramBytes = b.getLong("ram"),
+        throttled = b.getBoolean("throttled"),
+        cpuPct = b.getFloat("cpuPct", -1f),
+        socTempC = b.getInt("socTemp", 0),
+        watts = b.getFloat("watts", 0f),
+        downBps = b.getLong("downBps", 0L),
+        upBps = b.getLong("upBps", 0L),
+    )
 }

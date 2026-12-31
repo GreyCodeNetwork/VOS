@@ -131,9 +131,6 @@ proguard/
 nbproject/
 nbandroid/
 
-# tawcroot test dep, cloned by scripts/lib/deps.sh
-deps/cleat/
-# GPU deps, cloned by scripts/lib/deps.sh
+# GPU deps cloned by scripts/lib/deps.sh (rutabaga_gfx and cleat are vendored in-repo)
 deps/mesa/
 deps/gfxstream/
-deps/rutabaga_gfx/
