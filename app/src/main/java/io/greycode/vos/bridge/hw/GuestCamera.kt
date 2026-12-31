@@ -229,25 +229,34 @@ class GuestCamera(private val context: Context, data: File, private val profile:
         }
 
         private fun rows(from: ByteBuffer, stride: Int, w: Int, h: Int, at: Int) {
+            val limit = from.limit()
             if (stride == w) {
                 from.position(0)
                 // The interleaved plane's last byte belongs to the other one and may be missing
-                from.get(buffer, at, minOf(w * h, from.remaining()))
+                val n = minOf(w * h, from.remaining(), (buffer.size - at).coerceAtLeast(0))
+                if (n > 0) from.get(buffer, at, n)
                 return
             }
             for (r in 0 until h) {
-                from.position(r * stride)
-                from.get(buffer, at + r * w, minOf(w, from.remaining()))
+                val pos = r * stride
+                if (pos >= limit) break
+                val dst = at + r * w
+                if (dst >= buffer.size) break
+                from.position(pos)
+                val n = minOf(w, from.remaining(), buffer.size - dst)
+                if (n > 0) from.get(buffer, dst, n)
             }
         }
 
         /** The two planes overlap by one byte: true when Cr comes first, null when this picture can't tell. */
         private fun order(u: ByteBuffer, v: ByteBuffer): Boolean? {
+            val n = minOf(u.limit(), v.limit()) - 2
+            if (n <= 2) return null
             var cb = true
             var cr = true
-            val n = minOf(u.limit(), v.limit()) - 2
             for (k in 0 until 200) {
                 val i = (n.toLong() * k / 200).toInt() and 1.inv()
+                if (i + 1 >= u.limit() || i + 1 >= v.limit()) continue
                 if (u.get(i + 1) != v.get(i)) cb = false
                 if (v.get(i + 1) != u.get(i)) cr = false
             }
@@ -337,18 +346,26 @@ class GuestCamera(private val context: Context, data: File, private val profile:
             }
         }
 
-        private fun newSession() {
+        private var sessionFallbackTried = false
+
+        private fun newSession(previewOnlyFallback: Boolean = false) {
             val c = device ?: return ensureOpen()
             dropSession()
+            if (!previewOnlyFallback) sessionFallbackTried = false
             val f: ImageReader
             val s: ImageReader?
             synchronized(lock) {
                 // The sizes are those of the lens the machine started with, which may be another by now
-                val map = manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                val fs = nearest(frameSize, map?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty())
+                val map = runCatching {
+                    manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                }.getOrNull()
+                val yuvSizes = map?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
+                val wantFrame = if (previewOnlyFallback) Size(640, 480) else frameSize
+                val fs = nearest(wantFrame, yuvSizes)
                 f = ImageReader.newInstance(fs.width, fs.height, ImageFormat.YUV_420_888, 3)
-                s = stillSize?.let { nearest(it, map?.getOutputSizes(ImageFormat.JPEG).orEmpty()) }
-                    ?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 2) }
+                s = if (previewOnlyFallback) null else stillSize?.let {
+                    nearest(it, map?.getOutputSizes(ImageFormat.JPEG).orEmpty())
+                }?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.JPEG, 2) }
                 frames = f
                 stills = s
             }
@@ -382,7 +399,11 @@ class GuestCamera(private val context: Context, data: File, private val profile:
                     }
 
                     override fun onConfigureFailed(cs: CameraCaptureSession) {
-                        android.util.Log.w(TAG, "camera $id refused $frameSize and $stillSize")
+                        android.util.Log.w(TAG, "camera $id refused $frameSize and $stillSize (fallback=$sessionFallbackTried)")
+                        if (!closed && !sessionFallbackTried) {
+                            sessionFallbackTried = true
+                            handler.post { newSession(previewOnlyFallback = true) }
+                        }
                     }
                 }, handler)
             } catch (e: Exception) {
@@ -405,10 +426,10 @@ class GuestCamera(private val context: Context, data: File, private val profile:
                     set(CaptureRequest.FLASH_MODE, if (flash == 1) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
                 }
                 info.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.takeIf { zoom > 1000 }?.let { a ->
-                    val w = (a.width() * 1000L / zoom).toInt()
-                    val h = (a.height() * 1000L / zoom).toInt()
-                    val x = (a.width() - w) / 2
-                    val y = (a.height() - h) / 2
+                    val w = (a.width() * 1000L / zoom).toInt().coerceAtLeast(1)
+                    val h = (a.height() * 1000L / zoom).toInt().coerceAtLeast(1)
+                    val x = a.left + (a.width() - w) / 2
+                    val y = a.top + (a.height() - h) / 2
                     set(CaptureRequest.SCALER_CROP_REGION, Rect(x, y, x + w, y + h))
                 }
             }
@@ -481,9 +502,25 @@ class GuestCamera(private val context: Context, data: File, private val profile:
             return (sizes.filter { it.width.toLong() * want.height == it.height.toLong() * want.width }.ifEmpty { sizes.toList() }).minBy(::off)
         }
 
-        /** Null when the phone has no such lens, or its camera service is off. */
+        /**
+         * Prefers a logical multi-camera matching [facing] that supports the richest YUV output
+         * set (inspired by Droidmony), falling back to the first matching lens.
+         */
         private fun lens(m: CameraManager, facing: Int): String? = runCatching {
-            m.cameraIdList.firstOrNull { m.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == facing }
+            val matches = m.cameraIdList.filter { id ->
+                runCatching { m.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == facing }
+                    .getOrDefault(false)
+            }
+            if (matches.size <= 1) return@runCatching matches.firstOrNull()
+            matches.maxByOrNull { id ->
+                runCatching {
+                    val c = m.getCameraCharacteristics(id)
+                    val phys = if (android.os.Build.VERSION.SDK_INT >= 28) c.physicalCameraIds.size else 0
+                    val yuv = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                        ?.getOutputSizes(ImageFormat.YUV_420_888)?.size ?: 0
+                    phys * 1000 + yuv
+                }.getOrDefault(0)
+            }
         }.getOrNull()
 
         /**

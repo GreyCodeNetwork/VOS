@@ -1125,7 +1125,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun registerWithGoogle(id: String) {
         viewModelScope.launch {
-            val gsf = withContext(Dispatchers.IO) { runCatching { googleId(id) }.getOrNull() }
+            val gsf = withContext(Dispatchers.IO) {
+                runCatching { googleIdFromDb(id) }.getOrNull()
+                    ?: runCatching { googleIdViaGuest(id) }.getOrNull()
+            }
             if (gsf == null) return@launch showToast("Start the machine and give Google services a minute first")
             app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Google services ID", gsf))
             showToast("ID $gsf copied: paste it on Google's page")
@@ -1134,20 +1137,58 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun googleId(id: String): String? {
-        val db = File(app.filesDir, "vms/$id/guest/rootless/data/data/com.google.android.gsf/databases/gservices.db")
-        if (!db.isFile) return null
-        // A copy: the machine may be writing to it
-        val copy = File(app.cacheDir, "gservices.db")
-        val parts = listOf("", "-wal")
+    /**
+     * Reads the GSF Android ID from SQLite across all Android 10–17 database paths,
+     * copying the main DB plus `-wal` and `-shm` files so WAL transactions are preserved.
+     */
+    private fun googleIdFromDb(id: String): String? {
+        val root = File(app.filesDir, "vms/$id/guest/rootless")
+        val candidates = listOf(
+            File(root, "data/data/com.google.android.gsf/databases/gservices.db"),
+            File(root, "data/user/0/com.google.android.gsf/databases/gservices.db"),
+            File(root, "data/user_de/0/com.google.android.gsf/databases/gservices.db"),
+        )
+        val tmpDir = File(app.cacheDir, "gsf_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
-            for (p in parts) File(db.path + p).takeIf { it.isFile }?.copyTo(File(copy.path + p), overwrite = true)
-            return android.database.sqlite.SQLiteDatabase.openDatabase(copy.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { d ->
-                d.rawQuery("SELECT value FROM main WHERE name='android_id'", null).use { c -> if (c.moveToFirst()) c.getString(0) else null }
-            }?.takeIf { it.isNotBlank() && it != "0" }
+            for (db in candidates) {
+                if (!db.isFile) continue
+                val copy = File(tmpDir, "gservices.db")
+                for (suffix in listOf("", "-wal", "-shm")) {
+                    val src = File(db.path + suffix)
+                    if (src.isFile) runCatching { src.copyTo(File(copy.path + suffix), overwrite = true) }
+                }
+                val found = runCatching {
+                    android.database.sqlite.SQLiteDatabase.openDatabase(
+                        copy.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+                    ).use { d ->
+                        d.rawQuery("SELECT value FROM main WHERE name='android_id'", null).use { c ->
+                            if (c.moveToFirst()) c.getString(0) else null
+                        }
+                    }
+                }.getOrNull()
+                if (!found.isNullOrBlank() && found != "0" && found.all(Char::isDigit)) return found
+            }
+            return null
         } finally {
-            android.database.sqlite.SQLiteDatabase.deleteDatabase(copy)
+            tmpDir.deleteRecursively()
         }
+    }
+
+    /** Live fallback for Android 14–17 guests via content provider query over GuestAdb. */
+    private suspend fun googleIdViaGuest(id: String): String? {
+        val vm = repo.get(id) ?: return null
+        if (status(vm) != VmStatus.Running) return null
+        val res = runGuestShell(id, "content query --uri content://com.google.android.gsf.gservices --where \"name='android_id'\"")
+        val out = res.getOrNull().orEmpty()
+        return Regex("""value=(\d{5,})""").find(out)?.groupValues?.get(1)
+    }
+
+    /** Pre-fills the New Machine wizard with the Google-Services ROM matching [sdk]. */
+    fun startGappsWizardFor(sdk: Int): Boolean {
+        val match = Catalog.gappsRomFor(sdk) ?: return false
+        resetWizard()
+        editDraft { it.copy(rom = match.id, gms = true) }
+        return true
     }
 
     private fun reason(e: Throwable) = e.message?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()

@@ -491,3 +491,92 @@ fun PerfHud(
         }
     }
 }
+
+/**
+ * Droidmony-inspired draggable quick-menu button (`Knob.kt`) for phones where three-finger swipe
+ * triggers the phone's screenshot gesture. Stays translucent at rest, remembers its dragged position,
+ * and opens a compact menu with Minimize, Back, Home, Recents, HUD toggle, and Power off.
+ */
+@Composable
+fun FloatingMenuKnob(
+    hudEnabled: Boolean,
+    onMinimize: () -> Unit,
+    onBack: () -> Unit,
+    onHome: () -> Unit,
+    onRecents: () -> Unit,
+    onToggleHud: () -> Unit,
+    onPowerOff: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var open by remember { mutableStateOf(false) }
+    var offX by remember { mutableFloatStateOf(0f) }
+    var offY by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .offset { IntOffset(offX.roundToInt(), offY.roundToInt()) }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { dragging = true },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false },
+                ) { change, drag ->
+                    change.consume()
+                    offX += drag.x
+                    offY += drag.y
+                }
+            },
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (open) {
+            Column(
+                Modifier
+                    .width(178.dp)
+                    .clip(RoundedCornerShape(Nb.R20))
+                    .background(Color(0xEB161A22))
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                KnobMenuItem(NbIcons.Back, "Minimize VM", Nb.Accent) { open = false; onMinimize() }
+                KnobMenuItem(NbIcons.NavBack, "Back") { open = false; onBack() }
+                KnobMenuItem(NbIcons.Home, "Home") { open = false; onHome() }
+                KnobMenuItem(NbIcons.NavRecents, "Recents") { open = false; onRecents() }
+                KnobMenuItem(NbIcons.Speed, if (hudEnabled) "Hide HUD" else "Show HUD") { open = false; onToggleHud() }
+                KnobMenuItem(NbIcons.Power, "Power off", Nb.Red) { open = false; onPowerOff() }
+            }
+        }
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(if (open || dragging) Nb.Accent else Nb.Accent.copy(alpha = 0.72f))
+                .clickable { open = !open },
+            contentAlignment = Alignment.Center,
+        ) {
+            NbIcon(if (open) NbIcons.Close else NbIcons.Widgets, 22.dp, Nb.OnAccent)
+        }
+    }
+}
+
+@Composable
+private fun KnobMenuItem(
+    icon: ImageVector,
+    label: String,
+    tint: Color = Nb.Text,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Nb.R12))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        NbIcon(icon, 18.dp, tint)
+        Text(label, style = ui(Nb.T13, 500, tint))
+    }
+}

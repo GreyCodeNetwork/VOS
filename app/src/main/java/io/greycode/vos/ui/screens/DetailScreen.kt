@@ -91,7 +91,7 @@ private data class SysToggle(val key: String, val icon: ImageVector, val label: 
 
 private val sysToggles = listOf(
     SysToggle("root", NbIcons.Root, "Root (Container su)", "User-space su inside this machine only") { it.root },
-    SysToggle("xposed", NbIcons.Extension, "LSPosed", "Load Xposed modules in the guest") { it.xposed },
+    SysToggle("xposed", NbIcons.Extension, "Vector (Xposed)", "Load Xposed modules via Vector v2.2 (all Android versions)") { it.xposed },
     SysToggle("gms", NbIcons.Shop, "Google services", "Play Store and Play Services") { it.gms },
     SysToggle("keepAlive", NbIcons.ScreenOff, "Run with screen off", "For AFK games · uses more battery") { it.keepAlive },
 )
@@ -294,18 +294,37 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             SegmentedPageRow(shape, meta.first, meta.second, meta.third, onClick = action)
         }
 
-        // Group 3: System toggles
-        val filteredToggles = sysToggles.filter { it.key != "xposed" || Catalog.rom(v.romId).sdk == 33 }
+        // Group 3: System toggles (Vector enabled across ALL Android versions!)
+        val romInfo = Catalog.rom(v.romId)
+        val hasGappsRom = romInfo.gms
+        val matchingGapps = Catalog.gappsRomFor(romInfo.sdk)
+        val settingsState by vm.settings.collectAsStateWithLifecycle()
         SegmentedGroup(
             items = buildList {
-                filteredToggles.forEach { t -> add(t as Any) }
+                sysToggles.forEach { t ->
+                    if (t.key == "gms" && !hasGappsRom) return@forEach
+                    add(t as Any)
+                }
                 add("notif")
-                if (v.gms) add("register")
+                if (hasGappsRom && v.gms) add("register")
+                if (!hasGappsRom && matchingGapps != null) add("install_gms")
             },
             title = "System & Google",
         ) { item, shape ->
             when (item) {
-                is SysToggle -> SegmentedSwitchRow(shape, item.icon, item.label, item.sub, item.on(v)) { vm.toggle(v.id, item.key) }
+                is SysToggle -> SegmentedSwitchRow(
+                    shape,
+                    item.icon,
+                    item.label,
+                    if (item.key == "xposed" && !settingsState.enableVector) "Disabled globally in App Settings" else item.sub,
+                    if (item.key == "xposed") item.on(v) && settingsState.enableVector else item.on(v),
+                ) {
+                    if (item.key == "xposed" && !settingsState.enableVector) {
+                        vm.showToast("Enable Vector in App Settings first")
+                    } else {
+                        vm.toggle(v.id, item.key)
+                    }
+                }
                 "notif" -> SegmentedSwitchRow(
                     shape,
                     NbIcons.Notifications,
@@ -313,11 +332,21 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                     "Forward alerts from selected VM apps",
                     v.hardware.notificationForwarding,
                 ) { vm.toggleNotificationForwarding(v.id) }
+                "install_gms" -> SegmentedRow(
+                    shape = shape,
+                    leading = { NbIcon(NbIcons.Shop, 20.dp, Nb.Accent) },
+                    title = "Install Google services (Android ${io.greycode.vos.engine.modern.GuestProps.release(romInfo.sdk)})",
+                    subtitle = "Create a ${matchingGapps!!.name} machine matching this Android version",
+                    onClick = {
+                        if (vm.startGappsWizardFor(romInfo.sdk)) nav.navigate(Routes.Wizard)
+                    },
+                    trailing = { NbIcon(NbIcons.ChevronRight, 20.dp, Nb.Text3) },
+                )
                 else -> SegmentedRow(
                     shape = shape,
                     leading = { NbIcon(NbIcons.Shop, 20.dp, Nb.Accent) },
                     title = "Register with Google",
-                    subtitle = "Fixes \"device is not certified\" · copies this machine's ID",
+                    subtitle = "Fixes \"device is not certified\" · copies this machine's GSF ID",
                     onClick = { vm.registerWithGoogle(v.id) },
                     trailing = { NbIcon(NbIcons.ChevronRight, 20.dp, Nb.Text3) },
                 )

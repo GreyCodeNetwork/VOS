@@ -134,8 +134,10 @@ object GuestProps {
     ) {
         guest.mkdirs()
         val xposed = vm.xposed
-        val xposedLegacy = xposed && rom.sdk == 33 // LSPosed v1.9.2 (API 33)
-        val xposedVector = xposed && rom.sdk != 33 && vectorDir != null // Vector v2.2 (API 29, 36, 37)
+        // Prefer Vector v2.2 on ALL Android versions (10, 13, 16, 17). Fall back to legacy
+        // LSPosed only on API 33 if Vector could not be downloaded/cached.
+        val xposedVector = xposed && vectorDir != null
+        val xposedLegacy = xposed && !xposedVector && rom.sdk == 33
         val extra = if (skiaVulkan) {
             listOf("debug.hwui.renderer=skiavk")
         } else {
@@ -222,7 +224,7 @@ object GuestProps {
         ensureSimApn(File(files, "system/etc/apns-conf.xml"), Spoof.resolvedSim(vm.spoof, hostSim))
         stageGuestAdbFiles(files, adbPort, adbPublicKeyLine)
         if (xposedLegacy) stageGuestLsposedFiles(assets, libDir, files)
-        if (xposed && rom.sdk != 33 && vectorDir != null) stageGuestVectorFiles(vectorDir, libDir, files, rom.sdk)
+        if (xposedVector && vectorDir != null) stageGuestVectorFiles(vectorDir, libDir, files, rom.sdk)
         // Force TelephonyProvider.onCreate() to verify apns-conf.xml checksum against telephony.db on boot.
         File(guest, "rootless/data/user_de/0/com.android.providers.telephony/shared_prefs/build-id.xml").delete()
         if (!vm.root) File(files, ROOT_APP.removePrefix("/")).deleteRecursively()

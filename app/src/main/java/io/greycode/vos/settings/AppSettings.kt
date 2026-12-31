@@ -24,22 +24,34 @@ enum class ScreenFit(val label: String, val description: String) {
     KeepAspect("Keep the machine's shape", "No stretching: black bars appear when the machine's resolution has another shape than your phone."),
 }
 
+/** How to minimize or open quick actions from the full-screen guest view. */
+@Serializable
+enum class MinimizeMode(val label: String, val description: String) {
+    Both("Button + Swipe", "Show a draggable quick-menu button AND accept three-finger swipe (best for phones with three-finger screenshots)."),
+    Button("Floating button only", "Recommended if your phone uses three-finger swipe for screenshots."),
+    Swipe("Three-finger swipe only", "Swipe down from the top (or right from the left edge in landscape)."),
+}
+
 /**
- * App-wide settings: Wayondroid's settings merged with VOS's own.
+ * App-wide settings: VOS defaults and global options.
  * Per-machine options (root, preset, resolution, spoof) stay on each machine.
  */
 @Serializable
 data class AppSettings(
     val defaultPreset: String = "balanced",
     val keepScreenOn: Boolean = true,
-    // Hidden: the guest gets the whole screen (VMOS-style). Three-finger tap minimizes.
+    // Hidden: the guest gets the whole screen (VMOS-style).
     val navButtons: NavButtons = NavButtons.Hidden,
     val screenFit: ScreenFit = ScreenFit.Fill,
     val avoidCutout: Boolean = true,
+    /** How the user minimizes or accesses quick controls inside a running machine. */
+    val minimizeMode: MinimizeMode = MinimizeMode.Both,
     /** Floating overlay button shown while a guest machine is running. */
     val hoverButton: Boolean = true,
     /** Draggable performance HUD pill (CPU, RAM, temp, power, net) shown over running guests. */
     val perfHud: Boolean = false,
+    /** Global master switch to enable/disable Vector (Xposed) across all Android guest versions. */
+    val enableVector: Boolean = true,
     /** Check GitHub releases once at app startup (sends no device or user data). */
     val checkUpdates: Boolean = true,
     val guestInternet: Boolean = true,

@@ -28,6 +28,7 @@ import androidx.navigation.NavHostController
 import io.greycode.vos.BuildConfig
 import io.greycode.vos.host.HostInfo
 import io.greycode.vos.settings.AppSettings
+import io.greycode.vos.settings.MinimizeMode
 import io.greycode.vos.settings.NavButtons
 import io.greycode.vos.settings.ScreenFit
 import io.greycode.vos.ui.AppViewModel
@@ -88,6 +89,11 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 { a, k -> a.copy(screenFit = ScreenFit.valueOf(k)) },
             ),
             Item.Switch(NbIcons.Phone, "Avoid camera cutout", "Keep the guest screen below the camera hole", { it.avoidCutout }) { it.copy(avoidCutout = !it.avoidCutout) },
+            Item.Choice(
+                NbIcons.Touch, "Minimize gesture",
+                MinimizeMode.entries.map { Option(it.name, it.label, it.description) }, { it.minimizeMode.name },
+                { a, k -> a.copy(minimizeMode = MinimizeMode.valueOf(k)) },
+            ),
             Item.Switch(
                 NbIcons.Touch, "Floating hover button",
                 "Show a sleek edge sidebar handle with system info, ADB app install and file copy while a guest runs",
@@ -141,6 +147,11 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 "Emulate both front and back cameras with animated virtual feeds instead of physical host cameras",
                 { it.simulateBothCameras },
             ) { it.copy(simulateBothCameras = !it.simulateBothCameras) },
+            Item.Switch(
+                NbIcons.Extension, "Vector (Xposed framework)",
+                "Enable Vector v2.2 on all Android versions (10, 13, 16, 17). Off disables Xposed globally. Applies on next start",
+                { it.enableVector },
+            ) { it.copy(enableVector = !it.enableVector) },
             Item.Switch(
                 NbIcons.Memory, "Low memory mode",
                 "Android Go settings, smaller app heaps and fewer cached apps in Modern machines. Applies from the next start",

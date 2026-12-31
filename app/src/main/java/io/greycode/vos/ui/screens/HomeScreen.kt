@@ -91,7 +91,7 @@ fun agoText(ms: Long?): String {
 
 fun chipsFor(v: VmConfig) = listOfNotNull(
     "ROOT".takeIf { v.root },
-    "LSPOSED".takeIf { v.xposed },
+    "VECTOR".takeIf { v.xposed },
     "GMS".takeIf { v.gms },
     v.spoof.region.takeIf { it != "Off" },
     Catalog.preset(v.preset).name.uppercase(),
@@ -358,6 +358,7 @@ private fun MachineHeroCard(
                         .background(Nb.Bg.copy(alpha = 0.45f))
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
+                    HeroMetric("FPS", if (h.fps >= 0) "${h.fps}" else "—")
                     HeroMetric("CPU", h.cpuPct.takeIf { it >= 0f }?.let { "${it.toInt()}%" } ?: "—")
                     HeroMetric("Memory", Telemetry.formatBytes(h.ramBytes))
                     HeroMetric("Temp", if (h.socTempC > 0) "${h.socTempC}°C" else "${h.tempC}°C")

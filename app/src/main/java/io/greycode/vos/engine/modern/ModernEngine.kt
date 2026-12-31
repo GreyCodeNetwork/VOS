@@ -305,14 +305,16 @@ class ModernEngine(
         ).also { it.start() }
         // Android ID changed: drop settings_ssaid.xml before boot so apps receive fresh per-app IDs.
         forgetAppIds(vm)
-        val vectorDir = if (vm.xposed && rom.sdk != 33) {
+        val useVector = settings.enableVector && vm.xposed
+        val vectorDir = if (useVector) {
             VectorStore.ensureReady(context) { msg -> line("[vos] $msg", 0.45f) }
         } else null
-        if (vm.xposed && rom.sdk != 33 && vectorDir == null) {
-            line("[vos] Vector v2.2 unavailable (offline or checksum mismatch); starting without LSPosed", 0.45f)
+        if (useVector && vectorDir == null) {
+            line("[vos] Vector v2.2 unavailable (offline or checksum mismatch)" + if (rom.sdk == 33) "; using fallback" else "; starting without Xposed", 0.45f)
         }
+        val effectiveVm = if (settings.enableVector) vm else vm.copy(xposed = false)
         GuestProps.writeOverlay(
-            guestDir(vm.id), rom, settings.lowMemory, vm, context.applicationInfo.nativeLibraryDir,
+            guestDir(vm.id), rom, settings.lowMemory, effectiveVm, context.applicationInfo.nativeLibraryDir,
             context.assets, vkHwui, host.hostSim(), adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
             cameras = GuestCamera.describe(context, vm.hardware), vectorDir = vectorDir,
         )
@@ -653,7 +655,7 @@ class ModernEngine(
                 guestDir(vmId), rom, settings.lowMemory, vm!!, context.applicationInfo.nativeLibraryDir,
                 context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
                 cameras = GuestCamera.describe(context, vm!!.hardware),
-                vectorDir = if (vm!!.xposed && rom.sdk != 33) VectorStore.cachedDir(context) else null,
+                vectorDir = if (settings.enableVector && vm!!.xposed) VectorStore.cachedDir(context) else null,
             )
             hwBridge?.updateConfig(vm!!)
             if (state.value !is VmState.Running) return@runCatching
@@ -711,7 +713,7 @@ class ModernEngine(
                 guestDir(vmId), rom, settings.lowMemory, updated, context.applicationInfo.nativeLibraryDir,
                 context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
                 cameras = GuestCamera.describe(context, updated.hardware),
-                vectorDir = if (updated.xposed && rom.sdk != 33) VectorStore.cachedDir(context) else null,
+                vectorDir = if (settings.enableVector && updated.xposed) VectorStore.cachedDir(context) else null,
             )
             hwBridge?.updateConfig(updated)
             if (state.value is VmState.Running) {
@@ -1120,6 +1122,7 @@ class ModernEngine(
     override fun health(vmId: String): Flow<Health> = flow {
         var prevTicks = emptyMap<Int, Long>()
         var prevNet = 0L to 0L
+        var prevFrames = -1L
         var prevAtMs = 0L
         var cachedSoc = 0
         var lastSocAtMs = 0L
@@ -1133,6 +1136,20 @@ class ModernEngine(
             val cpuPct = if (elapsed in 1..15_000L && prevTicks.isNotEmpty()) {
                 io.greycode.vos.host.Telemetry.cpuLoadPercent(prevTicks, curTicks, elapsed, cores)
             } else -1f
+            // Real internal FPS from VineRuntime.displayInfo: {open, rendering, w, h, guest_frames, frames_drawn}
+            val curFrames = if (display != 0L && VineRuntime.isLoaded) {
+                runCatching {
+                    val info = VineRuntime.displayInfo(display)
+                    when {
+                        info.size >= 5 && info[4] > 0L -> info[4]
+                        info.size >= 6 && info[5] > 0L -> info[5]
+                        else -> -1L
+                    }
+                }.getOrDefault(-1L)
+            } else -1L
+            val fps = if (elapsed in 1..15_000L && curFrames >= 0L && prevFrames >= 0L && curFrames >= prevFrames) {
+                (((curFrames - prevFrames) * 1000L) / elapsed).toInt().coerceIn(0, 240)
+            } else -1
             val curNet = host.uidNetBytes()
             val downBps = if (elapsed in 1..15_000L && curNet.first >= prevNet.first) {
                 ((curNet.first - prevNet.first) * 1000L) / elapsed
@@ -1148,10 +1165,11 @@ class ModernEngine(
             val watts = host.powerWatts()
             prevTicks = curTicks
             prevNet = curNet
+            prevFrames = curFrames
             prevAtMs = nowMs
             emit(
                 Health(
-                    fps = -1,
+                    fps = fps,
                     tempC = batTemp,
                     ramBytes = ram,
                     throttled = batTemp >= 42,

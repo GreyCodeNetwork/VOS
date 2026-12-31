@@ -355,6 +355,9 @@ object Catalog {
     /** Systems that no longer exist (Classic 8.1, the Pixel Experience port) map onto Android 13. */
     fun rom(id: String) = roms.firstOrNull { it.id == id } ?: roms.first()
 
+    /** Matching Google-services ROM for a given guest Android SDK level, or null if none exists. */
+    fun gappsRomFor(sdk: Int): Rom? = roms.firstOrNull { it.gms && it.sdk == sdk && it.source != Source.Import }
+
     fun romsFor(engine: String) = roms.filter { it.engine == engine }
     fun mode(id: String) = modes.firstOrNull { it.id == id } ?: modes.first()
     fun preset(id: String) = presets.firstOrNull { it.id == id } ?: presets[1]

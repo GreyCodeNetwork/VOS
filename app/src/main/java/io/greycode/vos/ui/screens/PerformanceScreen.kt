@@ -86,11 +86,19 @@ fun PerformanceScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 subtitle = "Start ${v.name} to see live CPU, memory, network and temperature curves.",
             )
         } else {
+            val fpsSamples = history.map { it.fps.coerceAtLeast(0).toFloat() }
             val cpuSamples = history.map { it.cpuPct.coerceAtLeast(0f) }
             val ramSamplesMb = history.map { it.ramBytes / (1024f * 1024f) }
             val netSamplesKb = history.map { (it.downBps + it.upBps) / 1024f }
             val tempSamples = history.map { (if (it.socTempC > 0) it.socTempC else it.tempC).toFloat() }
 
+            SparklineCard(
+                title = "Frame rate (internal)",
+                valueText = latest?.fps?.takeIf { it >= 0 }?.let { "$it FPS" } ?: "—",
+                values = fpsSamples,
+                minMax = 60f,
+                color = Nb.Accent,
+            )
             SparklineCard(
                 title = "Guest CPU",
                 valueText = latest?.cpuPct?.takeIf { it >= 0f }?.let { "${it.toInt()}%" } ?: "—",

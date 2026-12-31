@@ -66,11 +66,13 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import io.greycode.vos.engine.VmState
+import io.greycode.vos.settings.MinimizeMode
 import io.greycode.vos.settings.NavButtons
 import io.greycode.vos.settings.ScreenFit
 import io.greycode.vos.ui.AppViewModel
 import io.greycode.vos.ui.MinimizeGesture
 import io.greycode.vos.ui.components.Bar
+import io.greycode.vos.ui.components.FloatingMenuKnob
 import io.greycode.vos.ui.components.IconBadge
 import io.greycode.vos.ui.components.NbIcon
 import io.greycode.vos.ui.components.NbIcons
@@ -125,8 +127,16 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     BackHandler {
         if (running) vm.sendKey(id, KeyEvent.KEYCODE_BACK) else minimize()
     }
+    val swipeEnabled = settings.minimizeMode != MinimizeMode.Button
+    val buttonEnabled = settings.minimizeMode != MinimizeMode.Swipe
+
     LaunchedEffect(running) {
-        if (running && vm.firstFullScreen()) vm.showToast("Swipe down with three fingers to minimize")
+        if (running && vm.firstFullScreen()) {
+            vm.showToast(
+                if (buttonEnabled && !swipeEnabled) "Tap the floating button to minimize"
+                else "Swipe down with three fingers or use the floating button to minimize",
+            )
+        }
     }
 
     val targetFps = v.effectiveRefreshHz(vm.host.maxRefreshHz).toFloat()
@@ -142,7 +152,7 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             val fit = if (shape == null) Modifier.fillMaxSize() else {
                 Modifier.align(Alignment.Center).aspectRatio(shape.first.toFloat() / shape.second)
             }
-            GuestSurface(vm, id, running, targetFps, fit, onView = { surfaceView = it }, onThreeFingerTap = minimize)
+            GuestSurface(vm, id, running, targetFps, swipeEnabled, fit, onView = { surfaceView = it }, onThreeFingerTap = minimize)
         }
         if (!running) BootConsole(state, v.res, vm.hasGuestDisplay, onMinimize = minimize)
         if (running && !vm.hasGuestDisplay) DemoScreen(v.res)
@@ -153,6 +163,21 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 health = latestMap[id],
                 cpuHistory = histMap[id].orEmpty().map { it.cpuPct.coerceAtLeast(0f) },
                 modifier = Modifier.align(Alignment.TopStart),
+            )
+        }
+        if (running && buttonEnabled) {
+            FloatingMenuKnob(
+                hudEnabled = settings.perfHud,
+                onMinimize = minimize,
+                onBack = { vm.sendKey(id, KeyEvent.KEYCODE_BACK) },
+                onHome = { vm.sendKey(id, KeyEvent.KEYCODE_HOME) },
+                onRecents = { vm.sendKey(id, KeyEvent.KEYCODE_APP_SWITCH) },
+                onToggleHud = { vm.updateSettings { it.copy(perfHud = !it.perfHud) } },
+                onPowerOff = {
+                    vm.stop(id)
+                    minimize()
+                },
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 14.dp),
             )
         }
         if (running && settings.navButtons != NavButtons.Hidden) {
@@ -202,10 +227,20 @@ private fun applySurfaceFrameRate(surface: Surface, fps: Float) {
 
 @SuppressLint("ClickableViewAccessibility")
 @Composable
-private fun GuestSurface(vm: AppViewModel, id: String, running: Boolean, targetFps: Float, modifier: Modifier, onView: (SurfaceView) -> Unit, onThreeFingerTap: () -> Unit) {
+private fun GuestSurface(
+    vm: AppViewModel,
+    id: String,
+    running: Boolean,
+    targetFps: Float,
+    swipeEnabled: Boolean,
+    modifier: Modifier,
+    onView: (SurfaceView) -> Unit,
+    onThreeFingerTap: () -> Unit,
+) {
     val live by rememberUpdatedState(running)
     val tap by rememberUpdatedState(onThreeFingerTap)
     val fps by rememberUpdatedState(targetFps)
+    val useSwipe by rememberUpdatedState(swipeEnabled)
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -253,6 +288,10 @@ private fun GuestSurface(vm: AppViewModel, id: String, running: Boolean, targetF
                     forwardedToGuest = false
                 }
                 setOnTouchListener { v, ev ->
+                    if (!useSwipe) {
+                        if (live) vm.sendInput(id, ev)
+                        return@setOnTouchListener true
+                    }
                     val n = ev.pointerCount
                     val px = FloatArray(n) { ev.getX(it) }
                     val py = FloatArray(n) { ev.getY(it) }
