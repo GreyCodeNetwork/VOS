@@ -88,6 +88,8 @@ class ModernEngine(
     private var fallbackJob: Job? = null
     /** Software rendering replaced the GPU during this start; remembered once the guest is up. */
     private var retriedWithoutGpu = false
+    /** True once the guest compositor has presented at least one frame during the current boot. */
+    @Volatile private var bootHasFrame = false
     /** One boot attempt. Failures reported by an attempt that was already replaced are ignored. */
     private val attempt = AtomicInteger()
 
@@ -98,7 +100,7 @@ class ModernEngine(
             log += text
             while (log.size > 200) log.removeAt(0)
         }
-        state.value = VmState.Booting(pct, text, synchronized(log) { log.toList() })
+        state.value = VmState.Booting(pct, text, synchronized(log) { log.toList() }, hasFrame = bootHasFrame)
     }
 
     override suspend fun prepare(vm: VmConfig, onProgress: (Float, String) -> Unit) = withContext(Dispatchers.IO) {
@@ -235,6 +237,7 @@ class ModernEngine(
         if (surface != null) this.surface = surface
         synchronized(log) { log.clear() }
         retriedWithoutGpu = false
+        bootHasFrame = false
         line("[vos] Starting ${vm.name}", 0f)
         try {
             // Before the download, not after it.
@@ -262,8 +265,10 @@ class ModernEngine(
     private suspend fun boot(vm: VmConfig, gpu: Boolean) {
         val current = attempt.incrementAndGet()
         gpuInUse = gpu
-        // The last boot's kernel log would count as this boot's crashes until the engine clears it.
+        bootHasFrame = false
+        // The last boot's kernel log or powerctl signal must not affect this boot.
         File(guestDir(vm.id), "rootless/rootfs/dev/kmsg").let { if (it.isFile) it.delete() }
+        File(guestDir(vm.id), "rootless/rootfs/dev/.vos_powerctl").let { if (it.isFile) it.delete() }
         line("[vos] starting rootless engine", 0.42f)
         val link = HelperLink(scope, listOf(nativeLib("libvine_helper.so"), "--rootless", "--base", base.path))
         helper = link
@@ -400,11 +405,58 @@ class ModernEngine(
                     }
                     "error" -> scope.launch { failAttempt(from, e.fields.getOrNull(2).orEmpty().ifBlank { "The machine stopped unexpectedly" }) }
                     "stopped" -> if (state.value !is VmState.Failed) state.value = VmState.Stopped
+                    "shutdown" -> scope.launch { handleGuestShutdown(from) }
+                    "reboot" -> scope.launch { handleGuestReboot(from, "Guest requested restart") }
                 }
             }
             "helper_exit" -> if (state.value is VmState.Booting || state.value is VmState.Running) {
                 scope.launch { failAttempt(from, e.fields.firstOrNull().orEmpty()) }
             }
+        }
+    }
+
+    private suspend fun handleGuestShutdown(from: Int) {
+        val v = synchronized(attempt) {
+            if (from != attempt.get()) return
+            attempt.incrementAndGet()
+            vm
+        } ?: return
+        watchdog?.cancel()
+        compileJob?.cancel()
+        locationJob?.cancel()
+        batteryJob?.cancel()
+        wifiSyncJob?.cancel()
+        hwBridge?.stop()
+        hwBridge = null
+        closeDisplay()
+        shutdownHelper(v.id)
+        if (state.value !is VmState.Failed) state.value = VmState.Stopped
+    }
+
+    private suspend fun handleGuestReboot(from: Int, reason: String) {
+        val v = synchronized(attempt) {
+            if (from != attempt.get()) return
+            attempt.incrementAndGet()
+            vm
+        } ?: return
+        watchdog?.cancel()
+        compileJob?.cancel()
+        locationJob?.cancel()
+        batteryJob?.cancel()
+        wifiSyncJob?.cancel()
+        hwBridge?.stop()
+        hwBridge = null
+        closeDisplay()
+        shutdownHelper(v.id)
+        synchronized(log) { log.clear() }
+        bootHasFrame = false
+        line("[vos] $reason — restarting…", 0.42f)
+        try {
+            boot(v, gpu = gpuInUse)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fail(e.message ?: e.javaClass.simpleName)
         }
     }
 
@@ -938,13 +990,27 @@ class ModernEngine(
         var shown = 0
         var lastSize = -1L
         var lastChange = started
+        var lastKmsgCheck = 0L
         while (scope.isActive && from == attempt.get() && state.value is VmState.Booting) {
-            delay(2000)
+            delay(if (bootHasFrame) 1500L else 500L)
+            // Attach display as soon as vine_wl publishes vinefb so the guest's original boot animation shows live.
+            if (display == 0L) openDisplay()
+            if (!bootHasFrame && display != 0L && VineRuntime.isLoaded) {
+                val info = runCatching { VineRuntime.displayInfo(display) }.getOrNull()
+                if (info != null && ((info.size >= 5 && info[4] > 0L) || (info.size >= 6 && info[5] > 0L))) {
+                    bootHasFrame = true
+                    val cur = state.value as? VmState.Booting
+                    if (cur != null) state.value = cur.copy(hasFrame = true)
+                }
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastKmsgCheck < 2000L) continue
+            lastKmsgCheck = now
             val size = kmsg.length()
             if (size != lastSize) {
                 lastSize = size
-                lastChange = System.currentTimeMillis()
-            } else if (System.currentTimeMillis() - lastChange > 5 * 60_000) {
+                lastChange = now
+            } else if (now - lastChange > 5 * 60_000) {
                 return failAttempt(from, "The guest stopped making progress (no new boot messages for 5 minutes)")
             }
             val lines = BootLogs.tail(kmsg, 400)
@@ -952,11 +1018,11 @@ class ModernEngine(
             val fresh = lines.takeLast(6).filter { it.isNotBlank() }
             if (fresh.isNotEmpty() && lines.size != shown) {
                 shown = lines.size
-                val elapsed = (System.currentTimeMillis() - started) / 1000f
+                val elapsed = (now - started) / 1000f
                 fresh.takeLast(2).forEach { line(it.substringAfter("> ").take(160), (0.5f + elapsed / 600f).coerceAtMost(0.95f)) }
             }
             if (zygoteStarts >= 8) return failAttempt(from, "The guest keeps restarting (zygote crashed $zygoteStarts times)")
-            if (System.currentTimeMillis() - started > limitS * 1000L) {
+            if (now - started > limitS * 1000L) {
                 return failAttempt(from, "The guest did not finish booting in ${limitS / 60} minutes")
             }
         }
@@ -1060,6 +1126,11 @@ class ModernEngine(
         val h = helper ?: return
         h.send("agent_send", vmId, "key $keycode 1")
         h.send("agent_send", vmId, "key $keycode 0")
+    }
+
+    override suspend fun restart(vmId: String) {
+        val current = attempt.get()
+        handleGuestReboot(current, "Restarting machine")
     }
 
     override suspend fun stop(vmId: String) {

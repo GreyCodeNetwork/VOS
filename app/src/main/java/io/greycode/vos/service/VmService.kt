@@ -71,6 +71,7 @@ abstract class VmService : Service() {
                 }
                 VmProtocol.MSG_UNREGISTER -> msg.replyTo?.let { clients -= it }
                 VmProtocol.MSG_STOP -> stopMachine()
+                VmProtocol.MSG_RESTART -> restartMachine()
                 VmProtocol.MSG_SURFACE -> if (id != null) {
                     val d = msg.data.apply { classLoader = Surface::class.java.classLoader }
                     val s = BundleCompat.getParcelable(d, "surface", Surface::class.java)
@@ -279,6 +280,17 @@ abstract class VmService : Service() {
                     finish()
                 }
             }
+            VmState.Stopped -> if (!stopping) {
+                // Guest-initiated shutdown / poweroff: cleanly tear down the service process.
+                stopping = true
+                val uiDetached = clients.isEmpty()
+                scope.launch {
+                    if (uiDetached) {
+                        runCatching { HostStubManager.syncOnVmStopped(this@VmService, config) }
+                    }
+                    finish()
+                }
+            }
             else -> Unit
         }
     }
@@ -290,6 +302,15 @@ abstract class VmService : Service() {
             else -> Heartbeat.STOPPED
         }
         Heartbeat.write(this, vmId, Heartbeat(st, System.currentTimeMillis(), slot, Process.myPid()))
+    }
+
+    private fun restartMachine() {
+        val config = vm ?: return
+        val e = engine ?: return
+        stopping = false
+        scope.launch {
+            runCatching { e.restart(config.id) }
+        }
     }
 
     private fun stopMachine() {

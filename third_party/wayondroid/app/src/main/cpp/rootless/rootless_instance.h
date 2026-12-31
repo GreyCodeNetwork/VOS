@@ -39,7 +39,7 @@ struct ExecResult {
 // stopping the instance kills exactly its own processes.
 class Instance {
 public:
-    enum class State { Stopped, Booting, Running, Error, Paused };
+    enum class State { Stopped, Booting, Running, Error, Paused, Shutdown, Reboot };
 
     explicit Instance(InstanceConfig cfg);
     ~Instance();

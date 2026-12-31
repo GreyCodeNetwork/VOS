@@ -255,6 +255,14 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
         stateFlow(vmId).value = VmState.Stopped
     }
 
+    override suspend fun restart(vmId: String) {
+        val l = links[vmId] ?: return
+        if (l.remote != null) {
+            stateFlow(vmId).value = VmState.Booting(0.42f, "Restarting…", listOf("[vos] restarting machine…"))
+            l.send(VmProtocol.MSG_RESTART)
+        }
+    }
+
     override fun state(vmId: String): StateFlow<VmState> = stateFlow(vmId)
 
     override fun health(vmId: String): Flow<Health> = healthFlow(vmId)

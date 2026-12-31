@@ -28,7 +28,7 @@ namespace vine::rootless {
 
 namespace {
 
-const char* const kStateNames[] = {"stopped", "booting", "running", "error", "paused"};
+const char* const kStateNames[] = {"stopped", "booting", "running", "error", "paused", "shutdown", "reboot"};
 const int64_t kBinderdStartMs = 10000;
 
 // Android's default PATH (init sets it, init.environ.rc does not)
@@ -462,6 +462,7 @@ bool Instance::launch_init(std::string* error) {
         return false;
     }
     const int log = open_log(layout_.logs + "/init.log", true);
+    unlink((layout_.rootfs + "/dev/.vos_powerctl").c_str());
     keeper_pid_ = fork();
     if (keeper_pid_ == 0) {
         close(report[0]);
@@ -522,6 +523,25 @@ void Instance::poll() {
     }
     if (exited(keeper_pid_, &code)) {
         keeper_pid_ = -1;
+        int pwr_code = code;
+        const std::string pctl_path = layout_.rootfs + "/dev/.vos_powerctl";
+        if (const auto pctl = read_file(pctl_path)) {
+            unlink(pctl_path.c_str());
+            if (pctl->find("shutdown") != std::string::npos) pwr_code = 43;
+            else if (pctl->find("reboot") != std::string::npos) pwr_code = 42;
+        }
+        if (pwr_code == 43) {
+            teardown();
+            error_.clear();
+            state_ = State::Shutdown;
+            return;
+        }
+        if (pwr_code == 42) {
+            teardown();
+            error_.clear();
+            state_ = State::Reboot;
+            return;
+        }
         return fail("Android stopped (init exited with " + std::to_string(code) + ")");
     }
     if (exited(binderd_pid_, &code)) {

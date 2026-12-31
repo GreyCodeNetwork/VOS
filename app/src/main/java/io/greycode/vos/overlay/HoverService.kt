@@ -1037,7 +1037,7 @@ class HoverService : Service() {
             }
 
             when (tab) {
-                HoverTab.Info -> InfoPanel(vm, health, settings.gpuAcceleration, settings.skiaVulkan, scopeUi, onCollapse) { statusMsg = it }
+                HoverTab.Info -> InfoPanel(vm, health, settings.gpuAcceleration, settings.skiaVulkan, settings.perfHud, scopeUi, onCollapse) { statusMsg = it }
                 HoverTab.Location -> LocationPanel(vm, scopeUi) { statusMsg = it }
                 HoverTab.Apps -> AppsPanel(vm, busy, onBusy = onBusy, onStatus = { statusMsg = it })
                 HoverTab.Files -> FilesPanel(vm, busy, onBusy = onBusy, onStatus = { statusMsg = it })
@@ -1064,6 +1064,7 @@ class HoverService : Service() {
         health: Health?,
         gpuAccel: Boolean,
         skiaVulkan: Boolean,
+        hudEnabled: Boolean,
         scopeUi: CoroutineScope,
         onCollapse: () -> Unit,
         onStatus: (String) -> Unit,
@@ -1131,24 +1132,57 @@ class HoverService : Service() {
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                ActionChip("Enter", Nb.Accent, Nb.OnAccent, Modifier.weight(1f)) {
-                    startActivity(
-                        Intent(this@HoverService, MainActivity::class.java)
-                            .putExtra(Notifications.EXTRA_OPEN_VM, vm.id)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                    )
-                    onCollapse()
+            // Quick actions integrated into the OnePlus-style floating sidebar (replaces standalone floating knob).
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    ActionChip("Enter", Nb.Accent, Nb.OnAccent, Modifier.weight(1f)) {
+                        startActivity(
+                            Intent(this@HoverService, MainActivity::class.java)
+                                .putExtra(Notifications.EXTRA_OPEN_VM, vm.id)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                        )
+                        onCollapse()
+                    }
+                    ActionChip("Minimize", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
+                        startActivity(
+                            Intent(this@HoverService, MainActivity::class.java)
+                                .putExtra(Notifications.EXTRA_OPEN_VM, vm.id)
+                                .putExtra(Notifications.EXTRA_MINIMIZE_VM, true)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                        )
+                        onCollapse()
+                    }
+                    ActionChip(
+                        if (hudEnabled) "HUD On" else "HUD Off",
+                        if (hudEnabled) Nb.AccentContainer else Nb.Surface2,
+                        if (hudEnabled) Nb.Accent else Nb.Text,
+                        Modifier.weight(1f),
+                    ) {
+                        app.settings.update { it.copy(perfHud = !it.perfHud) }
+                        onStatus(if (!hudEnabled) "Performance HUD shown" else "Performance HUD hidden")
+                    }
                 }
-                ActionChip("Home", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
-                    app.engine.sendKey(vm.id, KeyEvent.KEYCODE_HOME)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    ActionChip("Back", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
+                        app.engine.sendKey(vm.id, KeyEvent.KEYCODE_BACK)
+                    }
+                    ActionChip("Home", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
+                        app.engine.sendKey(vm.id, KeyEvent.KEYCODE_HOME)
+                    }
+                    ActionChip("Recents", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
+                        app.engine.sendKey(vm.id, KeyEvent.KEYCODE_APP_SWITCH)
+                    }
                 }
-                ActionChip("Back", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
-                    app.engine.sendKey(vm.id, KeyEvent.KEYCODE_BACK)
-                }
-                ActionChip("Stop", Nb.Surface2, Nb.Red, Modifier.weight(1f)) {
-                    onStatus("Stopping ${vm.name}…")
-                    scopeUi.launch { app.engine.stop(vm.id) }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    ActionChip("Restart", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
+                        onStatus("Restarting ${vm.name}…")
+                        scopeUi.launch { app.engine.restart(vm.id) }
+                        onCollapse()
+                    }
+                    ActionChip("Power off", Nb.Surface2, Nb.Red, Modifier.weight(1f)) {
+                        onStatus("Stopping ${vm.name}…")
+                        scopeUi.launch { app.engine.stop(vm.id) }
+                    }
                 }
             }
         }

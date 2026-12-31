@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PixelCopy
@@ -14,7 +15,6 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -22,7 +22,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -51,8 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -73,7 +70,6 @@ import io.greycode.vos.ui.AppViewModel
 import io.greycode.vos.ui.MinimizeGesture
 import io.greycode.vos.ui.components.Bar
 import io.greycode.vos.ui.components.FloatingMenuKnob
-import io.greycode.vos.ui.components.IconBadge
 import io.greycode.vos.ui.components.NbIcon
 import io.greycode.vos.ui.components.NbIcons
 import io.greycode.vos.ui.components.PerfHud
@@ -100,6 +96,9 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     val running = state == VmState.Running
     var surfaceView by remember { mutableStateOf<SurfaceView?>(null) }
     var leaving by remember { mutableStateOf(false) }
+    var wasRunning by remember { mutableStateOf(running) }
+    val ctx = LocalContext.current
+    val minimizeReq by vm.minimizeVm.collectAsStateWithLifecycle()
 
     // Minimize: keep the last frame for the machine card, then show the card.
     val minimize = minimize@{
@@ -108,6 +107,26 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         // Copy first: the display surface goes away as soon as this screen leaves.
         captureFrame(surfaceView) { bmp ->
             vm.minimized(id, bmp)
+            nav.toDetail(id)
+        }
+    }
+
+    // Handle Minimize button tapped inside the OnePlus-style floating sidebar.
+    LaunchedEffect(minimizeReq) {
+        if (minimizeReq == id) {
+            vm.minimizeVm.value = null
+            minimize()
+        }
+    }
+
+    // Guest-initiated power off / shutdown: return cleanly to the machine card.
+    LaunchedEffect(state) {
+        if (state == VmState.Running) {
+            wasRunning = true
+        } else if (wasRunning && state == VmState.Stopped && !leaving) {
+            leaving = true
+            wasRunning = false
+            vm.showToast("${v.name} powered off")
             nav.toDetail(id)
         }
     }
@@ -129,12 +148,18 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
     }
     val swipeEnabled = settings.minimizeMode != MinimizeMode.Button
     val buttonEnabled = settings.minimizeMode != MinimizeMode.Swipe
+    // When the OnePlus-style floating sidebar is active, all quick controls live inside it
+    // (no duplicate standalone floating knob on screen).
+    val sidebarActive = settings.hoverButton && Settings.canDrawOverlays(ctx)
 
     LaunchedEffect(running) {
         if (running && vm.firstFullScreen()) {
             vm.showToast(
-                if (buttonEnabled && !swipeEnabled) "Tap the floating button to minimize"
-                else "Swipe down with three fingers or use the floating button to minimize",
+                when {
+                    sidebarActive -> "Swipe the edge sidebar for Minimize, nav keys, HUD and power controls"
+                    buttonEnabled && !swipeEnabled -> "Tap the floating button to minimize"
+                    else -> "Swipe down with three fingers or use the floating button to minimize"
+                },
             )
         }
     }
@@ -165,7 +190,7 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 modifier = Modifier.align(Alignment.TopStart),
             )
         }
-        if (running && buttonEnabled) {
+        if (running && buttonEnabled && !sidebarActive) {
             FloatingMenuKnob(
                 hudEnabled = settings.perfHud,
                 onMinimize = minimize,
@@ -357,36 +382,47 @@ private fun BootConsole(state: VmState, res: String, overSurface: Boolean, onMin
     val targetPct = booting?.pct ?: if (failed != null) 1f else 0f
     val pct by animateFloatAsState(targetPct.coerceIn(0f, 1f), tween(280), label = "bootPct")
     val lines = booting?.log ?: failed?.log.orEmpty()
+    val hasGuestFrame = overSurface && booting?.hasFrame == true && failed == null
     var showLog by remember { mutableStateOf(false) }
     val effectiveShowLog = showLog || failed != null
 
-    val infinite = rememberInfiniteTransition(label = "bootAnim")
-    val spin by infinite.animateFloat(
-        0f, 360f,
-        infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
-        label = "spin",
-    )
-    val pulse by infinite.animateFloat(
-        0.9f, 1.12f,
-        infiniteRepeatable(tween(1200), RepeatMode.Reverse),
-        label = "pulse",
-    )
+    val infinite = rememberInfiniteTransition(label = "bootBlink")
     val blink by infinite.animateFloat(
         1f, 0.25f,
         infiniteRepeatable(keyframes { durationMillis = 1000; 1f at 0; 0.25f at 500 }, RepeatMode.Restart),
         label = "blink",
     )
 
+    // Keep the overlay transparent once the guest presents frames so the original boot animation
+    // renders full-screen on the underlying SurfaceView; cover it only when "See log" is toggled or on failure.
+    val bgColor = when {
+        effectiveShowLog -> Nb.Console.copy(alpha = 0.94f)
+        hasGuestFrame -> Color.Transparent
+        else -> Color.Black
+    }
+
     Column(
         Modifier
             .fillMaxSize()
-            .background(if (overSurface) Nb.BgDeep else Nb.Console)
+            .background(bgColor)
             .systemBarsPadding()
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         // Top bar
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (hasGuestFrame && !effectiveShowLog) {
+                        Modifier
+                            .clip(RoundedCornerShape(Nb.RPill))
+                            .background(Color.Black.copy(alpha = 0.42f))
+                            .padding(end = 6.dp)
+                    } else Modifier
+                ),
+        ) {
             Box(
                 Modifier.size(Nb.Touch).clip(RoundedCornerShape(Nb.RPill)).clickable(onClick = onMinimize),
                 contentAlignment = Alignment.Center,
@@ -395,19 +431,19 @@ private fun BootConsole(state: VmState, res: String, overSurface: Boolean, onMin
             }
             Text(
                 if (failed != null) "Could not start" else "Starting · $res",
-                style = mono(Nb.T12, 400, Nb.Text3),
+                style = mono(Nb.T12, 400, Nb.Text2),
                 modifier = Modifier.weight(1f),
             )
             if (failed == null) {
                 PillButton(
-                    text = if (showLog) "Hide log" else "Show log",
-                    bg = if (showLog) Nb.AccentContainer else Nb.Surface2,
-                    fg = if (showLog) Nb.Accent else Nb.Text2,
+                    text = if (showLog) "Hide log" else "See log",
+                    bg = if (showLog) Nb.AccentContainer else Nb.Surface2.copy(alpha = 0.9f),
+                    fg = if (showLog) Nb.Accent else Nb.Text,
                 ) { showLog = !showLog }
             }
         }
 
-        // Center: sleek boot animation (or console log when toggled / failed)
+        // Center: leave completely clear for the guest's original boot animation unless the user taps "See log".
         if (effectiveShowLog) {
             val style = mono(Nb.T11, 400, Nb.ConsoleText).copy(lineHeight = Nb.T11 * 1.5)
             Column(
@@ -424,54 +460,33 @@ private fun BootConsole(state: VmState, res: String, overSurface: Boolean, onMin
                 if (failed == null) Text("▌", style = style, modifier = Modifier.alpha(if (blink > 0.6f) 1f else 0.25f))
             }
         } else {
-            Column(
-                Modifier.weight(1f).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterVertically),
-            ) {
-                Box(Modifier.size(136.dp), contentAlignment = Alignment.Center) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        val ringRadius = size.minDimension * 0.44f * pulse
-                        drawCircle(
-                            color = Nb.Accent.copy(alpha = 0.08f),
-                            radius = ringRadius,
-                        )
-                        drawCircle(
-                            color = Nb.Accent.copy(alpha = 0.16f),
-                            radius = size.minDimension * 0.41f,
-                            style = Stroke(width = 3.dp.toPx()),
-                        )
-                        drawArc(
-                            color = Nb.Accent,
-                            startAngle = spin,
-                            sweepAngle = 92f,
-                            useCenter = false,
-                            style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round),
-                        )
-                    }
-                    IconBadge(NbIcons.Phone, active = true, size = 64.dp)
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${(pct * 100).toInt()}%", style = mono(Nb.T28, 700, Nb.Text))
-                    Text(
-                        booting?.logLine?.takeIf { it.isNotBlank() && !it.startsWith("[vos]") } ?: "Starting Android container…",
-                        style = ui(Nb.T13, 400, Nb.Text2),
-                    )
-                }
-            }
+            Box(Modifier.weight(1f).fillMaxWidth())
         }
 
-        // Bottom status / progress bar
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Bottom status / subtle progress bar
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = if (hasGuestFrame && !effectiveShowLog) {
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Nb.R12))
+                    .background(Color.Black.copy(alpha = 0.36f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            } else Modifier.fillMaxWidth(),
+        ) {
             if (failed != null) {
                 Text(failed.message, style = ui(Nb.T13, 500, Nb.Red))
                 failed.logsDir?.let { Text("Logs saved to $it", style = mono(Nb.T11, 400, Nb.Text3)) }
             } else {
                 Row {
-                    Text("Boot progress", style = mono(Nb.T11, 400, Nb.Text3), modifier = Modifier.weight(1f))
-                    Text("${(pct * 100).toInt()}%", style = mono(Nb.T11, 500, Nb.Text2))
+                    Text(
+                        if (hasGuestFrame) "Starting Android…" else "Preparing display…",
+                        style = mono(Nb.T11, 400, Nb.Text2),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${(pct * 100).toInt()}%", style = mono(Nb.T11, 500, Nb.Text))
                 }
-                Bar(pct, Nb.ConsoleTrack, Nb.Accent, 5.dp, 3.dp)
+                Bar(pct, Nb.ConsoleTrack, Nb.Accent, 4.dp, 2.dp)
             }
         }
     }

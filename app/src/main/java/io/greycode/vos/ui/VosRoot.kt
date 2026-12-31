@@ -63,6 +63,7 @@ fun VosRoot(vm: AppViewModel = viewModel()) {
     val nav = rememberNavController()
     val toast by vm.toast.collectAsStateWithLifecycle()
     val openVm by vm.openVm.collectAsStateWithLifecycle()
+    val minimizeVm by vm.minimizeVm.collectAsStateWithLifecycle()
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val askMultiple = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     LaunchedEffect(Unit) {
@@ -80,6 +81,15 @@ fun VosRoot(vm: AppViewModel = viewModel()) {
         vm.openVm.value = null
         if (nav.currentDestination?.route != "run/{id}" || nav.currentBackStackEntry?.arguments?.getString("id") != id) {
             nav.navigate(Routes.run(id)) { popUpTo(Routes.Home) }
+        }
+    }
+    LaunchedEffect(minimizeVm) {
+        val id = minimizeVm ?: return@LaunchedEffect
+        val onRun = nav.currentDestination?.route == "run/{id}" &&
+            nav.currentBackStackEntry?.arguments?.getString("id") == id
+        if (!onRun) {
+            vm.minimizeVm.value = null
+            nav.toDetail(id)
         }
     }
     Box(Modifier.fillMaxSize().background(Nb.Bg)) {

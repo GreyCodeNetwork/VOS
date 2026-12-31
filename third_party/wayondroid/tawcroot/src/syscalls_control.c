@@ -507,6 +507,67 @@ static long handle_sched_setscheduler(const tawcroot_syscall_args *args, ucontex
 	return rv;
 }
 
+/* Droidmony-inspired: turn guest reboot(2) into exit codes 42 (restart)
+ * and 43 (shutdown/poweroff/halt) so the host app cleanly stops or reboots
+ * the container instead of treating guest power actions as a crash. */
+#define VOS_REBOOT_MAGIC1        0xfee1deadUL
+#define VOS_REBOOT_MAGIC2        672274793UL
+#define VOS_REBOOT_MAGIC2A       85072278UL
+#define VOS_REBOOT_MAGIC2B       369367448UL
+#define VOS_REBOOT_MAGIC2C       537993216UL
+#define VOS_REBOOT_CMD_RESTART   0x01234567U
+#define VOS_REBOOT_CMD_HALT      0xcdef0123U
+#define VOS_REBOOT_CMD_CAD_ON    0x89abcdefU
+#define VOS_REBOOT_CMD_CAD_OFF   0x00000000U
+#define VOS_REBOOT_CMD_POWER_OFF 0x4321fedcU
+#define VOS_REBOOT_CMD_RESTART2  0xa1b2c3d4U
+#define VOS_EXIT_REBOOT          42
+#define VOS_EXIT_SHUTDOWN        43
+
+static long handle_reboot(const tawcroot_syscall_args *args, ucontext_t *uc)
+{
+	(void)uc;
+	if (!(tawcroot_namespace.session & TAWC_NS_INIT_SESSION))
+		return TAWC_EPERM;
+	if (tawcroot_identity_euid() != 0)
+		return TAWC_EPERM;
+	unsigned long magic1 = (unsigned long)(uint32_t)args->a;
+	unsigned long magic2 = (unsigned long)(uint32_t)args->b;
+	unsigned int cmd = (unsigned int)args->c;
+	if (magic1 != VOS_REBOOT_MAGIC1 ||
+	    (magic2 != VOS_REBOOT_MAGIC2 && magic2 != VOS_REBOOT_MAGIC2A &&
+	     magic2 != VOS_REBOOT_MAGIC2B && magic2 != VOS_REBOOT_MAGIC2C))
+		return TAWC_EINVAL;
+	if (cmd == VOS_REBOOT_CMD_CAD_ON || cmd == VOS_REBOOT_CMD_CAD_OFF)
+		return 0;
+	int exit_code = 0;
+	if (cmd == VOS_REBOOT_CMD_POWER_OFF || cmd == VOS_REBOOT_CMD_HALT)
+		exit_code = VOS_EXIT_SHUTDOWN;
+	else if (cmd == VOS_REBOOT_CMD_RESTART || cmd == VOS_REBOOT_CMD_RESTART2)
+		exit_code = VOS_EXIT_REBOOT;
+	else
+		return TAWC_EINVAL;
+	if (tawcroot_namespace.init_pid > 0) {
+		long me = TAWC_RAW(TAWC_SYS_getpid, 0, 0, 0, 0, 0, 0);
+		if (me == (long)tawcroot_namespace.init_pid)
+			TAWC_RAW(TAWC_SYS_exit_group, exit_code, 0, 0, 0, 0, 0);
+		TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+		tawcroot_path_result r = tawcroot_path_translate("/dev/.vos_powerctl", scratch->buf[0], 4096,
+			TAWCROOT_PATH_PARENT_CREATE, TAWCROOT_PATH_INTENT_CREATE);
+		if (!r.err) {
+			const char *leaf = *scratch->buf[0] ? scratch->buf[0] : ".vos_powerctl";
+			long fd = tawc_openat(r.base_fd, leaf, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+			if (fd >= 0) {
+				const char *msg = exit_code == VOS_EXIT_SHUTDOWN ? "shutdown\n" : "reboot\n";
+				(void)tawc_write((int)fd, msg, exit_code == VOS_EXIT_SHUTDOWN ? 9 : 7);
+				tawc_close((int)fd);
+			}
+		}
+		(void)TAWC_RAW(TAWC_SYS_kill, (long)tawcroot_namespace.init_pid, 9 /* SIGKILL */, 0, 0, 0, 0);
+	}
+	return 0;
+}
+
 void tawcroot_control_register(void)
 {
 	tawcroot_dispatch_install(TAWC_SYS_set_robust_list, handle_set_robust_list);
@@ -592,4 +653,5 @@ void tawcroot_control_register(void)
 	tawcroot_dispatch_install(TAWC_SYS_setns,           handle_setns);
 	tawcroot_dispatch_install(TAWC_SYS_setpriority,     handle_setpriority);
 	tawcroot_dispatch_install(TAWC_SYS_sched_setscheduler, handle_sched_setscheduler);
+	tawcroot_dispatch_install(TAWC_SYS_reboot,             handle_reboot);
 }

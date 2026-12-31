@@ -19,6 +19,7 @@ object Notifications {
     const val CHANNEL_GUEST_APPS = "guest_apps"
     const val EXTRA_OPEN_VM = "openVm"
     const val EXTRA_LAUNCH_PKG = "launchPkg"
+    const val EXTRA_MINIMIZE_VM = "minimizeVm"
     private const val GUEST_NOTIF_BASE = 10_000
 
     fun ensureChannels(context: Context) {

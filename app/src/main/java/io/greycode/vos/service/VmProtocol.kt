@@ -16,6 +16,7 @@ object VmProtocol {
     const val MSG_VISIBLE = 7   // arg1: 1 shown, 0 minimized
     /** A request with an answer: data "call" (id), "op" (OP_*), "files" (paths), "spoof" (JSON). */
     const val MSG_CALL = 8
+    const val MSG_RESTART = 9
 
     // service → UI
     const val MSG_STATE = 10
@@ -65,6 +66,7 @@ object VmProtocol {
                 putString("kind", "booting")
                 putFloat("pct", s.pct)
                 putStringArrayList("log", ArrayList(s.log.takeLast(60)))
+                putBoolean("hasFrame", s.hasFrame)
             }
         }
     }
@@ -73,7 +75,7 @@ object VmProtocol {
         "running" -> VmState.Running
         "booting" -> {
             val log = b.getStringArrayList("log").orEmpty()
-            VmState.Booting(b.getFloat("pct"), log.lastOrNull().orEmpty(), log)
+            VmState.Booting(b.getFloat("pct"), log.lastOrNull().orEmpty(), log, b.getBoolean("hasFrame", false))
         }
         "killed" -> VmState.Killed(null)
         "failed" -> VmState.Failed(b.getString("message").orEmpty(), b.getString("logs"), b.getStringArrayList("log").orEmpty())

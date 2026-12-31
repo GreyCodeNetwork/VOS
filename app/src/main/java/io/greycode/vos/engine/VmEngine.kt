@@ -15,8 +15,8 @@ import java.io.File
 
 sealed interface VmState {
     data object Stopped : VmState
-    /** [log] holds every boot log line so far; [logLine] is the newest. */
-    data class Booting(val pct: Float, val logLine: String, val log: List<String>) : VmState
+    /** [log] holds every boot log line so far; [logLine] is the newest; [hasFrame] is true once the guest presents its boot animation. */
+    data class Booting(val pct: Float, val logLine: String, val log: List<String>, val hasFrame: Boolean = false) : VmState
     data object Running : VmState
     /** The system stopped the machine. [lastSeenMs] is when it was last known alive. */
     data class Killed(val lastSeenMs: Long?) : VmState
@@ -36,6 +36,8 @@ interface VmEngine {
     /** The machine's screen is shown (true) or minimized (false). The Battery preset pauses while hidden. */
     fun setVisible(vmId: String, visible: Boolean) = Unit
     suspend fun stop(vmId: String)
+    /** Cleanly restarts a running guest without closing its host service slot. */
+    suspend fun restart(vmId: String) = Unit
     fun state(vmId: String): StateFlow<VmState>
     fun health(vmId: String): Flow<Health>
     /** Installs an app in the running guest. [apks] is the base APK followed by its split APKs.

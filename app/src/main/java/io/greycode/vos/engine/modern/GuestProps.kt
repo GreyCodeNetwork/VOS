@@ -224,7 +224,7 @@ object GuestProps {
         ensureSimApn(File(files, "system/etc/apns-conf.xml"), Spoof.resolvedSim(vm.spoof, hostSim))
         stageGuestAdbFiles(files, adbPort, adbPublicKeyLine)
         if (xposedLegacy) stageGuestLsposedFiles(assets, libDir, files)
-        if (xposedVector && vectorDir != null) stageGuestVectorFiles(vectorDir, libDir, files, rom.sdk)
+        if (xposedVector) stageGuestVectorFiles(vectorDir!!, libDir, files, rom.sdk)
         // Force TelephonyProvider.onCreate() to verify apns-conf.xml checksum against telephony.db on boot.
         File(guest, "rootless/data/user_de/0/com.android.providers.telephony/shared_prefs/build-id.xml").delete()
         if (!vm.root) File(files, ROOT_APP.removePrefix("/")).deleteRecursively()

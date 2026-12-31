@@ -141,6 +141,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Machine whose display should open, set by a notification tap or pinned shortcut. */
     val openVm = MutableStateFlow<String?>(null)
+    /** Machine requested to minimize back to its DetailScreen card (from the floating sidebar). */
+    val minimizeVm = MutableStateFlow<String?>(null)
     private var launchJob: Job? = null
 
     // Guest apps & notifications
@@ -290,6 +292,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     VmState.Running -> {
                         repo.update(id) { it.copy(lastStatus = VmStatus.Running, lastSeenMs = null) }
                         syncHostClipboard()
+                    }
+                    VmState.Stopped -> {
+                        val prev = repo.get(id)?.lastStatus
+                        if (prev == VmStatus.Running || prev == VmStatus.Booting) {
+                            repo.update(id) { it.copy(lastStatus = VmStatus.Stopped, lastSeenMs = null) }
+                        }
                     }
                     is VmState.Killed -> repo.update(id) {
                         it.copy(lastStatus = VmStatus.Killed, lastSeenMs = st.lastSeenMs ?: it.lastSeenMs ?: System.currentTimeMillis())
@@ -528,6 +536,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             engine.stop(id)
             repo.update(id) { it.copy(lastStatus = VmStatus.Stopped) }
         }
+    }
+
+    fun restart(id: String) {
+        viewModelScope.launch {
+            engine.restart(id)
+            showToast("Restarting machine…")
+        }
+    }
+
+    fun requestMinimize(vmId: String) {
+        minimizeVm.value = vmId
     }
 
     /** The engine's failure for this machine, if its last start failed. */

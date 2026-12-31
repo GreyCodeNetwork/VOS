@@ -6,6 +6,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Android
@@ -155,7 +156,7 @@ object NbIcons {
     val Storage = Icons.Rounded.Storage
     val Download = Icons.Rounded.Download
     val Send = Icons.AutoMirrored.Rounded.Send
-    val Chart = Icons.Rounded.ShowChart
+    val Chart = Icons.AutoMirrored.Rounded.ShowChart
     val Folder = Icons.Rounded.Folder
 
     fun rom(id: String) = when (id) {

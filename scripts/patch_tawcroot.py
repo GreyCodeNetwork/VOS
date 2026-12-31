@@ -271,3 +271,88 @@ replace_once(
     "\tenum tawcroot_entry entry = classify_entry(argc, argv);\n\tif (entry == ENTRY_EXEC_CHILD) {\n\t\ttawcroot_stats_main_entered();\n\t} else {\n\t\tunsigned long vos_all_cpus[16];\n\t\tfor (size_t i = 0; i < 16; i++) vos_all_cpus[i] = ~0UL;\n\t\t(void)TAWC_RAW(TAWC_SYS_sched_setaffinity, 0, sizeof vos_all_cpus, (long)vos_all_cpus, 0, 0, 0);\n\t}",
     "vos_all_cpus",
 )
+
+# 5. Guest reboot(2) / poweroff / halt signal handling (Droidmony runtime/sys.cc).
+#    Exit codes: 42 = restart, 43 = shutdown/poweroff/halt.
+replace_once(
+    "include/sysnr.h",
+    "# define TAWC_SYS_sched_setaffinity 122",
+    "# define TAWC_SYS_sched_setaffinity 122\n# define TAWC_SYS_kill              129\n# define TAWC_SYS_reboot            142",
+    "TAWC_SYS_reboot            142",
+)
+replace_once(
+    "include/sysnr.h",
+    "# define TAWC_SYS_sched_setaffinity 203",
+    "# define TAWC_SYS_sched_setaffinity 203\n# define TAWC_SYS_kill               62\n# define TAWC_SYS_reboot            169",
+    "TAWC_SYS_reboot            169",
+)
+replace_once(
+    "src/syscalls_control.c",
+    "void tawcroot_control_register(void)\n{",
+    "/* Droidmony-inspired: turn guest reboot(2) into exit codes 42 (restart)\n"
+    " * and 43 (shutdown/poweroff/halt) so the host app cleanly stops or reboots\n"
+    " * the container instead of treating guest power actions as a crash. */\n"
+    "#define VOS_REBOOT_MAGIC1        0xfee1deadUL\n"
+    "#define VOS_REBOOT_MAGIC2        672274793UL\n"
+    "#define VOS_REBOOT_MAGIC2A       85072278UL\n"
+    "#define VOS_REBOOT_MAGIC2B       369367448UL\n"
+    "#define VOS_REBOOT_MAGIC2C       537993216UL\n"
+    "#define VOS_REBOOT_CMD_RESTART   0x01234567U\n"
+    "#define VOS_REBOOT_CMD_HALT      0xcdef0123U\n"
+    "#define VOS_REBOOT_CMD_CAD_ON    0x89abcdefU\n"
+    "#define VOS_REBOOT_CMD_CAD_OFF   0x00000000U\n"
+    "#define VOS_REBOOT_CMD_POWER_OFF 0x4321fedcU\n"
+    "#define VOS_REBOOT_CMD_RESTART2  0xa1b2c3d4U\n"
+    "#define VOS_EXIT_REBOOT          42\n"
+    "#define VOS_EXIT_SHUTDOWN        43\n\n"
+    "static long handle_reboot(const tawcroot_syscall_args *args, ucontext_t *uc)\n"
+    "{\n"
+    "\t(void)uc;\n"
+    "\tif (!(tawcroot_namespace.session & TAWC_NS_INIT_SESSION))\n"
+    "\t\treturn TAWC_EPERM;\n"
+    "\tif (tawcroot_identity_euid() != 0)\n"
+    "\t\treturn TAWC_EPERM;\n"
+    "\tunsigned long magic1 = (unsigned long)(uint32_t)args->a;\n"
+    "\tunsigned long magic2 = (unsigned long)(uint32_t)args->b;\n"
+    "\tunsigned int cmd = (unsigned int)args->c;\n"
+    "\tif (magic1 != VOS_REBOOT_MAGIC1 ||\n"
+    "\t    (magic2 != VOS_REBOOT_MAGIC2 && magic2 != VOS_REBOOT_MAGIC2A &&\n"
+    "\t     magic2 != VOS_REBOOT_MAGIC2B && magic2 != VOS_REBOOT_MAGIC2C))\n"
+    "\t\treturn TAWC_EINVAL;\n"
+    "\tif (cmd == VOS_REBOOT_CMD_CAD_ON || cmd == VOS_REBOOT_CMD_CAD_OFF)\n"
+    "\t\treturn 0;\n"
+    "\tint exit_code = 0;\n"
+    "\tif (cmd == VOS_REBOOT_CMD_POWER_OFF || cmd == VOS_REBOOT_CMD_HALT)\n"
+    "\t\texit_code = VOS_EXIT_SHUTDOWN;\n"
+    "\telse if (cmd == VOS_REBOOT_CMD_RESTART || cmd == VOS_REBOOT_CMD_RESTART2)\n"
+    "\t\texit_code = VOS_EXIT_REBOOT;\n"
+    "\telse\n"
+    "\t\treturn TAWC_EINVAL;\n"
+    "\tif (tawcroot_namespace.init_pid > 0) {\n"
+    "\t\tlong me = TAWC_RAW(TAWC_SYS_getpid, 0, 0, 0, 0, 0, 0);\n"
+    "\t\tif (me == (long)tawcroot_namespace.init_pid)\n"
+    "\t\t\tTAWC_RAW(TAWC_SYS_exit_group, exit_code, 0, 0, 0, 0, 0);\n"
+    "\t\tTAWCROOT_PATH_SCRATCH_AUTO(scratch);\n"
+    "\t\ttawcroot_path_result r = tawcroot_path_translate(\"/dev/.vos_powerctl\", scratch->buf[0], 4096,\n"
+    "\t\t\tTAWCROOT_PATH_PARENT_CREATE, TAWCROOT_PATH_INTENT_CREATE);\n"
+    "\t\tif (!r.err) {\n"
+    "\t\t\tconst char *leaf = *scratch->buf[0] ? scratch->buf[0] : \".vos_powerctl\";\n"
+    "\t\t\tlong fd = tawc_openat(r.base_fd, leaf, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);\n"
+    "\t\t\tif (fd >= 0) {\n"
+    "\t\t\t\tconst char *msg = exit_code == VOS_EXIT_SHUTDOWN ? \"shutdown\\n\" : \"reboot\\n\";\n"
+    "\t\t\t\t(void)tawc_write((int)fd, msg, exit_code == VOS_EXIT_SHUTDOWN ? 9 : 7);\n"
+    "\t\t\t\ttawc_close((int)fd);\n"
+    "\t\t\t}\n"
+    "\t\t}\n"
+    "\t\t(void)TAWC_RAW(TAWC_SYS_kill, (long)tawcroot_namespace.init_pid, 9 /* SIGKILL */, 0, 0, 0, 0);\n"
+    "\t}\n"
+    "\treturn 0;\n"
+    "}\n\nvoid tawcroot_control_register(void)\n{",
+    "handle_reboot(",
+)
+replace_once(
+    "src/syscalls_control.c",
+    "\ttawcroot_dispatch_install(TAWC_SYS_sched_setscheduler, handle_sched_setscheduler);\n}",
+    "\ttawcroot_dispatch_install(TAWC_SYS_sched_setscheduler, handle_sched_setscheduler);\n\ttawcroot_dispatch_install(TAWC_SYS_reboot,             handle_reboot);\n}",
+    "dispatch_install(TAWC_SYS_reboot",
+)

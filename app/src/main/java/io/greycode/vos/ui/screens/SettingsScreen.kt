@@ -95,8 +95,8 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 { a, k -> a.copy(minimizeMode = MinimizeMode.valueOf(k)) },
             ),
             Item.Switch(
-                NbIcons.Touch, "Floating hover button",
-                "Show a sleek edge sidebar handle with system info, ADB app install and file copy while a guest runs",
+                NbIcons.Touch, "Floating sidebar",
+                "Show the OnePlus-style edge sidebar with quick controls (Minimize, Back, Home, Recents, HUD, Restart, Power off), system info, app install and files",
                 { it.hoverButton },
             ) { it.copy(hoverButton = !it.hoverButton) },
             Item.Switch(
