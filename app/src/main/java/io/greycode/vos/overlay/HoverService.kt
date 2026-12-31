@@ -944,11 +944,11 @@ class HoverService : Service() {
 
         Column(
             Modifier
-                .width(324.dp)
-                .heightIn(max = 500.dp)
+                .width(332.dp)
+                .heightIn(max = 560.dp)
                 .clip(RoundedCornerShape(Nb.R24))
-                .background(Color(0xF2151922))
-                .border(1.dp, Nb.Surface3, RoundedCornerShape(Nb.R24))
+                .background(Color(0xEE11151E))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(Nb.R24))
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         while (true) {
@@ -964,10 +964,21 @@ class HoverService : Service() {
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Header (swipe toward docked edge or tap chevron to collapse)
+            val fpsVal = health?.fps ?: -1
+            val fpsColor = when {
+                fpsVal < 0 -> Nb.Text3
+                fpsVal >= 45 -> Nb.Accent
+                fpsVal >= 20 -> Nb.Amber
+                fpsVal > 0 -> Nb.Red
+                else -> Nb.Text3
+            }
+            val fpsLabel = if (fpsVal >= 0) "$fpsVal fps" else "— fps"
+            val sdkTag = "A${io.greycode.vos.engine.modern.GuestProps.release(Catalog.rom(vm.romId).sdk)}"
+
+            // Header: active VM name + Android badge + live FPS pill + collapse chevron
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .pointerInput(dockedRight) {
@@ -992,21 +1003,99 @@ class HoverService : Service() {
                     style = ui(Nb.T15, 600),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    sdkTag,
+                    style = mono(Nb.T10_5, 600, Nb.Text2),
                     modifier = Modifier
-                        .weight(1f)
-                        .let { m ->
-                            if (allRunning.size > 1) m.clickable {
-                                val idx = allRunning.indexOfFirst { it.id == vm.id }
-                                selectedVmId = allRunning[(idx + 1) % allRunning.size].id
-                            } else m
-                        },
+                        .clip(RoundedCornerShape(Nb.RPill))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+                Text(
+                    fpsLabel,
+                    style = mono(Nb.T10_5, 700, fpsColor),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Nb.RPill))
+                        .background(fpsColor.copy(alpha = 0.14f))
+                        .border(0.75.dp, fpsColor.copy(alpha = 0.30f), RoundedCornerShape(Nb.RPill))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
                 HeaderBadge(if (dockedRight) "›" else "‹") { onCollapse() }
             }
 
+            // Multi-OS switcher bar (shown automatically whenever 2+ machines are running)
+            if (allRunning.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Nb.R16))
+                        .background(Color.White.copy(alpha = 0.04f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(Nb.R16))
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${allRunning.size} OS",
+                        style = mono(Nb.T10_5, 600, Nb.Text3),
+                        modifier = Modifier.padding(start = 4.dp, end = 2.dp),
+                    )
+                    allRunning.forEach { entry ->
+                        val active = entry.id == vm.id
+                        val entryRel = "A${io.greycode.vos.engine.modern.GuestProps.release(Catalog.rom(entry.romId).sdk)}"
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Nb.RPill))
+                                .background(if (active) Nb.AccentContainer else Nb.Surface2.copy(alpha = 0.72f))
+                                .border(
+                                    width = 0.8.dp,
+                                    color = if (active) Nb.Accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.06f),
+                                    shape = RoundedCornerShape(Nb.RPill),
+                                )
+                                .clickable {
+                                    if (active) {
+                                        // Tapping the active OS opens it full-screen.
+                                        startActivity(
+                                            Intent(this@HoverService, MainActivity::class.java)
+                                                .putExtra(Notifications.EXTRA_OPEN_VM, entry.id)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                                        )
+                                        onCollapse()
+                                    } else {
+                                        selectedVmId = entry.id
+                                        onInteract()
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            StatusDot(if (active) Nb.Accent else Color(0xFF4ADE80), 6.dp)
+                            Text(
+                                entry.name,
+                                style = ui(Nb.T11_5, if (active) 600 else 500, if (active) Nb.Accent else Nb.Text),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                entryRel,
+                                style = mono(Nb.T10_5, 500, if (active) Nb.Accent.copy(alpha = 0.8f) else Nb.Text3),
+                            )
+                        }
+                    }
+                }
+            }
+
             // Segmented Tabs
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(Nb.RPill)).background(Nb.Surface).padding(3.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Nb.RPill))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 HoverTab.entries.forEach { t ->
@@ -1019,7 +1108,7 @@ class HoverService : Service() {
                     ) {
                         Text(
                             t.label,
-                            style = ui(Nb.T11_5, 500, if (on) Nb.Text else Nb.Text3),
+                            style = ui(Nb.T11_5, if (on) 600 else 500, if (on) Nb.Text else Nb.Text3),
                             maxLines = 1,
                         )
                     }
@@ -1081,61 +1170,65 @@ class HoverService : Service() {
             adbUp = GuestAdb.isReachable(this@HoverService, adbPort)
         }
 
+        val fpsCap = vm.effectiveRefreshHz(app.host.maxRefreshHz)
+        val liveFps = health?.fps ?: -1
+        val fpsTone = when {
+            liveFps < 0 -> Nb.Text2
+            liveFps >= 45 -> Nb.Accent
+            liveFps >= 20 -> Nb.Amber
+            liveFps > 0 -> Nb.Red
+            else -> Nb.Text2
+        }
+        val cpuPct = health?.cpuPct ?: -1f
+        val ramStr = health?.let { String.format(Locale.US, "%.2f", it.ramBytes / 1e9) } ?: "—"
+        val soc = health?.socTempC ?: 0
+        val batTemp = health?.tempC ?: app.host.tempC()
+        val tempTitle = if (soc > 0) "SOC TEMP" else "BAT TEMP"
+        val tempVal = if (soc > 0) "${soc}°C" else "${batTemp}°C"
+        val watts = health?.watts ?: 0f
+        val tempSub = when {
+            watts < 0f -> "Charging"
+            watts > 0f -> String.format(Locale.US, "%.1f W", watts)
+            else -> "Bat ${battery?.level ?: 85}%"
+        }
+
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(Nb.R16)).background(Nb.Surface).padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                InfoLine("System", "${Catalog.rom(vm.romId).short} · ${preset.name}")
-                InfoLine("Display", "${vm.res} @ ${vm.effectiveRefreshHz(app.host.maxRefreshHz)} fps")
-                InfoLine("Renderer", when {
-                    !gpuAccel -> "Software (CPU)"
-                    skiaVulkan -> "Skia (Vulkan) + gfxstream"
-                    else -> "Skia (OpenGL) + gfxstream"
-                })
-                InfoLine("CPU · RAM cap", "$cores cores · $ramCap GB")
-                InfoLine("Live FPS", health?.fps?.takeIf { it > 0 }?.let { "$it fps" } ?: "—")
-                InfoLine("Guest CPU · RAM", buildString {
-                    val cpu = health?.cpuPct ?: -1f
-                    append(if (cpu >= 0f) "${cpu.toInt()}%" else "—")
-                    append(" · ")
-                    append(health?.let { String.format(Locale.US, "%.2f GB", it.ramBytes / 1e9) } ?: "—")
-                })
-                InfoLine("Temp · Power", buildString {
-                    val soc = health?.socTempC ?: 0
-                    val bat = health?.tempC ?: app.host.tempC()
-                    if (soc > 0) append("SoC ${soc}°C") else append("Bat ${bat}°C")
-                    append(" · ")
-                    val w = health?.watts ?: 0f
-                    append(when {
-                        w < 0f -> "Charging"
-                        w > 0f -> String.format(Locale.US, "%.1f W", w)
-                        else -> "${battery?.level ?: 85}%"
-                    })
-                })
-                InfoLine("Net · Bat", buildString {
-                    val down = health?.downBps ?: 0L
-                    val up = health?.upBps ?: 0L
-                    append("↓${io.greycode.vos.host.Telemetry.formatRate(down)} ↑${io.greycode.vos.host.Telemetry.formatRate(up)}")
-                    append(" · ${battery?.level ?: 85}%")
-                })
-                InfoLine("SIM carrier", sim?.let { "${it.carrier} (${it.mcc}/${it.mnc})" } ?: "Absent")
-                Box(Modifier.fillMaxWidth().clickable {
-                    adbUp = null
-                    scopeUi.launch { adbUp = GuestAdb.isReachable(this@HoverService, adbPort) }
-                }) {
-                    InfoLine("Guest ADB", when (adbUp) {
-                        true -> "Connected (${GuestAdb.HOST}:$adbPort)"
-                        false -> "Offline (${GuestAdb.HOST}:$adbPort) · tap to retry"
-                        null -> "Checking…"
-                    })
-                }
+            // 2×2 Hero Telemetry Grid (OxygenOS Smart Sidebar style)
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                StatTile(
+                    label = "LIVE FPS",
+                    value = if (liveFps >= 0) "$liveFps" else "—",
+                    sub = "cap $fpsCap Hz",
+                    valueColor = fpsTone,
+                    modifier = Modifier.weight(1f),
+                )
+                StatTile(
+                    label = "GUEST CPU",
+                    value = if (cpuPct >= 0f) "${cpuPct.toInt()}%" else "—",
+                    sub = "$cores cores",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                StatTile(
+                    label = "MEMORY",
+                    value = if (ramStr == "—") "—" else "$ramStr GB",
+                    sub = "cap $ramCap GB",
+                    modifier = Modifier.weight(1f),
+                )
+                StatTile(
+                    label = tempTitle,
+                    value = tempVal,
+                    sub = tempSub,
+                    valueColor = if ((if (soc > 0) soc else batTemp) >= 42) Nb.Amber else Nb.Text,
+                    modifier = Modifier.weight(1f),
+                )
             }
 
-            // Quick actions integrated into the OnePlus-style floating sidebar (replaces standalone floating knob).
+            // Quick actions integrated into the OnePlus-style floating sidebar
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    ActionChip("Enter", Nb.Accent, Nb.OnAccent, Modifier.weight(1f)) {
+                    ActionChip("Open", Nb.Accent, Nb.OnAccent, Modifier.weight(1f)) {
                         startActivity(
                             Intent(this@HoverService, MainActivity::class.java)
                                 .putExtra(Notifications.EXTRA_OPEN_VM, vm.id)
@@ -1179,12 +1272,69 @@ class HoverService : Service() {
                         scopeUi.launch { app.engine.restart(vm.id) }
                         onCollapse()
                     }
-                    ActionChip("Power off", Nb.Surface2, Nb.Red, Modifier.weight(1f)) {
+                    ActionChip("Power off", Nb.Red.copy(alpha = 0.14f), Nb.Red, Modifier.weight(1f)) {
                         onStatus("Stopping ${vm.name}…")
                         scopeUi.launch { app.engine.stop(vm.id) }
                     }
                 }
             }
+
+            // Compact system details card
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Nb.R16))
+                    .background(Color.White.copy(alpha = 0.04f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(Nb.R16))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                InfoLine("System", "${Catalog.rom(vm.romId).short} · ${preset.name}")
+                InfoLine("Display", "${vm.res} @ $fpsCap Hz")
+                InfoLine("Renderer", when {
+                    !gpuAccel -> "Software (CPU)"
+                    skiaVulkan -> "Skia (Vulkan) + gfxstream"
+                    else -> "Skia (OpenGL) + gfxstream"
+                })
+                InfoLine("Network", buildString {
+                    val down = health?.downBps ?: 0L
+                    val up = health?.upBps ?: 0L
+                    append("↓${io.greycode.vos.host.Telemetry.formatRate(down)} ↑${io.greycode.vos.host.Telemetry.formatRate(up)}")
+                })
+                InfoLine("SIM carrier", sim?.let { "${it.carrier} (${it.mcc}/${it.mnc})" } ?: "Absent")
+                Box(Modifier.fillMaxWidth().clickable {
+                    adbUp = null
+                    scopeUi.launch { adbUp = GuestAdb.isReachable(this@HoverService, adbPort) }
+                }) {
+                    InfoLine("Guest ADB", when (adbUp) {
+                        true -> "Connected (${GuestAdb.HOST}:$adbPort)"
+                        false -> "Offline (${GuestAdb.HOST}:$adbPort) · retry"
+                        null -> "Checking…"
+                    })
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun StatTile(
+        label: String,
+        value: String,
+        sub: String,
+        modifier: Modifier = Modifier,
+        valueColor: Color = Nb.Text,
+    ) {
+        Column(
+            modifier = modifier
+                .clip(RoundedCornerShape(Nb.R16))
+                .background(Color.White.copy(alpha = 0.05f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(Nb.R16))
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(label, style = mono(Nb.T10_5, 600, Nb.Text3), maxLines = 1)
+            Text(value, style = mono(Nb.T16, 700, valueColor), maxLines = 1)
+            Text(sub, style = mono(Nb.T10_5, 400, Nb.Text3), maxLines = 1)
         }
     }
 

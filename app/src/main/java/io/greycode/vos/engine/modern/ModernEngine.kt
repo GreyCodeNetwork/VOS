@@ -49,6 +49,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
@@ -1213,6 +1216,19 @@ class ModernEngine(
         GuestAdb.launchApp(context, pkg, adbPort)
     }
 
+    /** Reads the unsigned 32-bit guest frame counter directly from the vinefb header (works even with no surface attached). */
+    private fun readVineFbFrameCount(fb: File, buf: ByteArray): Long {
+        if (!fb.isFile) return -1L
+        return runCatching {
+            RandomAccessFile(fb, "r").use { raf ->
+                if (raf.read(buf, 0, 40) < 40) return -1L
+            }
+            val bb = ByteBuffer.wrap(buf, 0, 40).order(ByteOrder.LITTLE_ENDIAN)
+            if (bb.getInt(0) != 0x31424656 || bb.getInt(4) != 1) return -1L
+            bb.getInt(36).toLong() and 0xFFFF_FFFFL
+        }.getOrDefault(-1L)
+    }
+
     override fun health(vmId: String): Flow<Health> = flow {
         var prevTicks = emptyMap<Int, Long>()
         var prevNet = 0L to 0L
@@ -1220,6 +1236,8 @@ class ModernEngine(
         var prevAtMs = 0L
         var cachedSoc = 0
         var lastSocAtMs = 0L
+        val fbFile = File(guestDir(vmId), "shared/vinefb")
+        val fbHeader = ByteArray(40)
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         while (true) {
             val nowMs = android.os.SystemClock.elapsedRealtime()
@@ -1230,19 +1248,23 @@ class ModernEngine(
             val cpuPct = if (elapsed in 1..15_000L && prevTicks.isNotEmpty()) {
                 io.greycode.vos.host.Telemetry.cpuLoadPercent(prevTicks, curTicks, elapsed, cores)
             } else -1f
-            // Real internal FPS from VineRuntime.displayInfo: {open, rendering, w, h, guest_frames, frames_drawn}
-            val curFrames = if (display != 0L && VineRuntime.isLoaded) {
+            // Real internal FPS: VineRuntime.displayInfo ({open, rendering, w, h, guest_frames, frames_drawn})
+            // with direct vinefb header fallback so Live FPS works even when minimized or switching VMs.
+            val displayFrames = if (display != 0L && VineRuntime.isLoaded) {
                 runCatching {
                     val info = VineRuntime.displayInfo(display)
                     when {
-                        info.size >= 5 && info[4] > 0L -> info[4]
+                        info.size >= 5 && info[4] > 0L -> info[4] and 0xFFFF_FFFFL
                         info.size >= 6 && info[5] > 0L -> info[5]
                         else -> -1L
                     }
                 }.getOrDefault(-1L)
             } else -1L
-            val fps = if (elapsed in 1..15_000L && curFrames >= 0L && prevFrames >= 0L && curFrames >= prevFrames) {
-                (((curFrames - prevFrames) * 1000L) / elapsed).toInt().coerceIn(0, 240)
+            val curFrames = if (displayFrames >= 0L) displayFrames else readVineFbFrameCount(fbFile, fbHeader)
+            val fps = if (elapsed in 1..15_000L && curFrames >= 0L && prevFrames >= 0L) {
+                val delta = if (curFrames >= prevFrames) curFrames - prevFrames
+                else ((curFrames + 0x1_0000_0000L) - prevFrames)
+                ((delta * 1000L) / elapsed).toInt().coerceIn(0, 240)
             } else -1
             val curNet = host.uidNetBytes()
             val downBps = if (elapsed in 1..15_000L && curNet.first >= prevNet.first) {
@@ -1274,7 +1296,7 @@ class ModernEngine(
                     upBps = upBps,
                 )
             )
-            delay(3000)
+            delay(1000)
         }
     }
 
