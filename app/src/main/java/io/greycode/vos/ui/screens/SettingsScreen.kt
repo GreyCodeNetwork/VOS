@@ -158,6 +158,11 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 { it.simulateBothCameras },
             ) { it.copy(simulateBothCameras = !it.simulateBothCameras) },
             Item.Switch(
+                NbIcons.Lock, "Disable guest lock screen",
+                "Bypass Keyguard and screen timeout inside guests to prevent lock-screen freezes or black screens. Applies on next start",
+                { it.disableGuestLockscreen },
+            ) { it.copy(disableGuestLockscreen = !it.disableGuestLockscreen) },
+            Item.Switch(
                 NbIcons.Extension, "Vector (Xposed framework)",
                 "Enable Vector v2.2 on all Android versions (10, 13, 16, 17). Off disables Xposed globally. Applies on next start",
                 { it.enableVector },

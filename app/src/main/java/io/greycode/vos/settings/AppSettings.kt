@@ -56,6 +56,8 @@ data class AppSettings(
     val perfHud: Boolean = false,
     /** Global master switch to enable/disable Vector (Xposed) across all Android guest versions. */
     val enableVector: Boolean = true,
+    /** Disable the guest Android lock screen / Keyguard and keep the virtual display awake to avoid container lock-screen bugs. */
+    val disableGuestLockscreen: Boolean = true,
     /** Check GitHub releases once at app startup (sends no device or user data). */
     val checkUpdates: Boolean = true,
     val guestInternet: Boolean = true,

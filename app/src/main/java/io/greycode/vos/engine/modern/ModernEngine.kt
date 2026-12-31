@@ -325,6 +325,7 @@ class ModernEngine(
             guestDir(vm.id), rom, settings.lowMemory, effectiveVm, context.applicationInfo.nativeLibraryDir,
             context.assets, vkHwui, host.hostSim(), adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
             cameras = GuestCamera.describe(context, vm.hardware), vectorDir = vectorDir,
+            disableLockscreen = settings.disableGuestLockscreen,
         )
         if (vm.root) line("[vos] root on (su)", 0.46f)
         if (vm.shared) line("[vos] shared folder: /sdcard/VOS ↔ /sdcard/Host", 0.46f)
@@ -479,7 +480,9 @@ class ModernEngine(
         val h = helper ?: return
         val id = vm?.id ?: return
         val rom = vm?.let { Catalog.rom(it.romId) }
-        val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) + rom?.afterBoot.orEmpty()
+        val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) +
+            (if (settings.disableGuestLockscreen) GuestProps.LOCKSCREEN_OFF_COMMANDS else emptyList()) +
+            rom?.afterBoot.orEmpty()
         // Google services off: Play Services, GSF, Play Store and companion GApps are disabled (never removed).
         val gmsEnabled = vm?.gms != false
         val verb = if (gmsEnabled) "enable" else "disable-user --user 0"
@@ -708,6 +711,7 @@ class ModernEngine(
                 context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
                 cameras = GuestCamera.describe(context, vm!!.hardware),
                 vectorDir = if (settings.enableVector && vm!!.xposed) VectorStore.cachedDir(context) else null,
+                disableLockscreen = settings.disableGuestLockscreen,
             )
             hwBridge?.updateConfig(vm!!)
             if (state.value !is VmState.Running) return@runCatching
@@ -773,7 +777,9 @@ class ModernEngine(
             toggleGmsPackages(enabled)
             // Keep vos.applied cache aligned so the next boot does not re-enable/disable unnecessarily.
             val rom = Catalog.rom(v.romId)
-            val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) + rom.afterBoot
+            val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) +
+                (if (settings.disableGuestLockscreen) GuestProps.LOCKSCREEN_OFF_COMMANDS else emptyList()) +
+                rom.afterBoot
             val verb = if (enabled) "enable" else "disable-user --user 0"
             File(guestDir(vmId), APPLIED).writeText((cmds.map { it.joinToString(" ") } + "gms=$verb").joinToString("\n"))
         }
@@ -809,6 +815,7 @@ class ModernEngine(
                 context.assets, vkHwui, sim, adbPort = adbPort, adbPublicKeyLine = adbKeyLine,
                 cameras = GuestCamera.describe(context, updated.hardware),
                 vectorDir = if (settings.enableVector && updated.xposed) VectorStore.cachedDir(context) else null,
+                disableLockscreen = settings.disableGuestLockscreen,
             )
             hwBridge?.updateConfig(updated)
             if (state.value is VmState.Running) {

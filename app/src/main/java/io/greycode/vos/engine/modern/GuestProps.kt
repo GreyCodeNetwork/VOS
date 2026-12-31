@@ -55,6 +55,17 @@ object GuestProps {
         listOf("device_config", "put", "activity_manager", "max_cached_processes", "32"),
     ) + COMMON_RUNTIME_COMMANDS
 
+    /** Applied on every boot when lock-screen disabling is enabled (fixes Keyguard/lock-screen freezes & black screens across Android 10–17). */
+    val LOCKSCREEN_OFF_COMMANDS = listOf(
+        listOf("locksettings", "set-disabled", "true"),
+        listOf("settings", "put", "secure", "lockscreen.disabled", "1"),
+        listOf("settings", "put", "secure", "lock_screen_lock_after_timeout", "0"),
+        listOf("settings", "put", "system", "screen_off_timeout", "2147483647"),
+        listOf("settings", "put", "global", "stay_on_while_plugged_in", "7"),
+        listOf("svc", "power", "stayon", "true"),
+        listOf("wm", "dismiss-keyguard"),
+    )
+
     /** Google Services / GApps packages toggled by the machine's "Google services" switch (disabled, never removed). */
     val GMS_PACKAGES = listOf(
         "com.google.android.gms",
@@ -92,8 +103,7 @@ object GuestProps {
         // Default user name in Settings
         "case ${'$'}(getprop ro.build.version.sdk) in 29) service call user 12 i32 0 s16 VOS;; " +
             "33) service call user 13 i32 0 s16 VOS;; *) pm rename-user 0 VOS;; esac >/dev/null 2>&1",
-        // Straight to the home screen until the user sets a lock
-        "locksettings set-disabled true >/dev/null 2>&1",
+        // Straight to the home screen until the user sets a lock (controlled by disableGuestLockscreen in ModernEngine)
         // Mark setup complete so Home works immediately even on ROMs without a setup wizard
         "settings put secure user_setup_complete 1",
         "settings put global device_provisioned 1",
@@ -145,7 +155,7 @@ object GuestProps {
         guest: File, rom: io.greycode.vos.vm.Catalog.Rom, lowMemory: Boolean, vm: VmConfig, libDir: String,
         assets: android.content.res.AssetManager, skiaVulkan: Boolean = false, hostSim: Spoof.SimInfo? = null,
         adbPort: Int = 5556, adbPublicKeyLine: String? = null, cameras: String = "",
-        vectorDir: File? = null,
+        vectorDir: File? = null, disableLockscreen: Boolean = true,
     ) {
         guest.mkdirs()
         val xposed = vm.xposed
@@ -181,8 +191,9 @@ object GuestProps {
             "persist.vos.sensors.mode=${vm.hardware.sensorMode}",
         )
         val xposedProps = if (xposed) listOf("dalvik.vm.dex2oat-flags=--inline-max-code-units=0") else emptyList()
+        val lockscreenProps = if (disableLockscreen) listOf("ro.lockscreen.disable.default=true") else emptyList()
         val serialProps = Spoof.serial(vm.id, vm.spoof).let { listOf("ro.serialno=$it", "ro.boot.serialno=$it") }
-        val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + serialProps + hwProps + xposedProps + extra
+        val props = (if (lowMemory) LOW_MEMORY else FULL_MEMORY) + rom.props + Spoof.bootProps(vm.spoof, hostSim) + serialProps + hwProps + xposedProps + lockscreenProps + extra
         File(guest, "vos.prop").writeText(props.joinToString(NL, postfix = NL))
         val remove = rom.remove +
             LEGACY_NESTBOX_PATHS +
