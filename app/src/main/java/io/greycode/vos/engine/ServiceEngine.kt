@@ -125,14 +125,14 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
             pendingSurface.remove(vmId)?.let { post(VmProtocol.MSG_SURFACE, it) }
         }
 
-        fun post(what: Int, data: android.os.Bundle?, arg1: Int = 0) {
+        fun post(what: Int, data: android.os.Bundle?, arg1: Int = 0, arg2: Int = 0) {
             val r = remote
             if (r == null) {
                 if (what == VmProtocol.MSG_SURFACE && data != null) pendingSurface[vmId] = data
                 return
             }
             try {
-                r.send(Message.obtain(null, what).apply { this.data = data; this.arg1 = arg1 })
+                r.send(Message.obtain(null, what).apply { this.data = data; this.arg1 = arg1; this.arg2 = arg2 })
             } catch (_: RemoteException) {
             }
         }
@@ -234,7 +234,11 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
     }
 
     override fun sendKey(vmId: String, keycode: Int) {
-        links[vmId]?.post(VmProtocol.MSG_KEY, null, keycode)
+        links[vmId]?.post(VmProtocol.MSG_KEY, null, keycode, 0)
+    }
+
+    override fun sendKeyEvent(vmId: String, keycode: Int, down: Boolean) {
+        links[vmId]?.post(VmProtocol.MSG_KEY, null, keycode, if (down) 1 else 2)
     }
 
     override fun setVisible(vmId: String, visible: Boolean) {

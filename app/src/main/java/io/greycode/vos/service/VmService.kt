@@ -84,7 +84,13 @@ abstract class VmService : Service() {
                         ev.recycle()
                     }
                 }
-                VmProtocol.MSG_KEY -> if (id != null) engine?.sendKey(id, msg.arg1)
+                VmProtocol.MSG_KEY -> if (id != null) {
+                    when (msg.arg2) {
+                        1 -> engine?.sendKeyEvent(id, msg.arg1, true)
+                        2 -> engine?.sendKeyEvent(id, msg.arg1, false)
+                        else -> engine?.sendKey(id, msg.arg1)
+                    }
+                }
                 VmProtocol.MSG_VISIBLE -> if (id != null) engine?.setVisible(id, msg.arg1 == 1)
                 VmProtocol.MSG_CALL -> call(msg.data, msg.replyTo)
             }

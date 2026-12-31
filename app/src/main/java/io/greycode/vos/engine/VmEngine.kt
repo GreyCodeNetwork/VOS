@@ -31,8 +31,10 @@ interface VmEngine {
     /** Full ↔ floating window. [width]/[height] are the view's size in pixels (touch scaling). */
     fun attachSurface(vmId: String, surface: Surface?, width: Int = 0, height: Int = 0)
     fun sendInput(vmId: String, ev: MotionEvent)
-    /** Guest navigation keys (KeyEvent.KEYCODE_BACK, _HOME, _APP_SWITCH). */
+    /** Guest navigation keys (KeyEvent.KEYCODE_BACK, _HOME, _APP_SWITCH, _VOLUME_UP, _POWER, ...). */
     fun sendKey(vmId: String, keycode: Int) = Unit
+    /** Raw key press or release for physical host button forwarding (supports holds). */
+    fun sendKeyEvent(vmId: String, keycode: Int, down: Boolean) = if (down) sendKey(vmId, keycode) else Unit
     /** The machine's screen is shown (true) or minimized (false). The Battery preset pauses while hidden. */
     fun setVisible(vmId: String, visible: Boolean) = Unit
     suspend fun stop(vmId: String)

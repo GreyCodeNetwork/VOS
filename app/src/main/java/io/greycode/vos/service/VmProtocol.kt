@@ -12,7 +12,7 @@ object VmProtocol {
     const val MSG_STOP = 3
     const val MSG_SURFACE = 4   // data: "surface" (Surface or absent), "w", "h"
     const val MSG_INPUT = 5     // data: "ev" (MotionEvent)
-    const val MSG_KEY = 6       // arg1: keycode
+    const val MSG_KEY = 6       // arg1: keycode, arg2: 0=tap, 1=down, 2=up
     const val MSG_VISIBLE = 7   // arg1: 1 shown, 0 minimized
     /** A request with an answer: data "call" (id), "op" (OP_*), "files" (paths), "spoof" (JSON). */
     const val MSG_CALL = 8

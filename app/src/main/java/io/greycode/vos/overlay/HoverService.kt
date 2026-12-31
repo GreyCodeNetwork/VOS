@@ -1266,6 +1266,25 @@ class HoverService : Service() {
                         app.engine.sendKey(vm.id, KeyEvent.KEYCODE_APP_SWITCH)
                     }
                 }
+                // Hardware button emulation (volume, mute, power / Android power menu)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    ActionChip("Vol −", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
+                        app.engine.sendKey(vm.id, KeyEvent.KEYCODE_VOLUME_DOWN)
+                    }
+                    ActionChip("Vol +", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
+                        app.engine.sendKey(vm.id, KeyEvent.KEYCODE_VOLUME_UP)
+                    }
+                    ActionChip("Power", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
+                        app.engine.sendKey(vm.id, KeyEvent.KEYCODE_POWER)
+                    }
+                    ActionChip("Pwr Menu", Nb.Surface2, Nb.Accent, Modifier.weight(1.2f)) {
+                        scopeUi.launch {
+                            app.engine.sendKeyEvent(vm.id, KeyEvent.KEYCODE_POWER, true)
+                            delay(700)
+                            app.engine.sendKeyEvent(vm.id, KeyEvent.KEYCODE_POWER, false)
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     ActionChip("Restart", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
                         onStatus("Restarting ${vm.name}…")

@@ -322,7 +322,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun attachSurface(id: String, surface: android.view.Surface?, w: Int, h: Int) = engine.attachSurface(id, surface, w, h)
     fun sendInput(id: String, ev: android.view.MotionEvent) = engine.sendInput(id, ev)
+    /** VM currently shown full-screen so physical host buttons (volume, media, camera, etc.) forward into it. */
+    @Volatile var activeKeyVmId: String? = null
+
     fun sendKey(id: String, keycode: Int) = engine.sendKey(id, keycode)
+
+    /** Forwards physical host system/hardware keys to the running guest when enabled. */
+    fun handleHostKey(event: android.view.KeyEvent): Boolean {
+        val id = activeKeyVmId ?: return false
+        if (!settings.value.forwardHardwareKeys) return false
+        val code = event.keyCode
+        if (code !in FORWARDED_KEYS) return false
+        val action = event.action
+        if (action == android.view.KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) engine.sendKeyEvent(id, code, true)
+            return true
+        }
+        if (action == android.view.KeyEvent.ACTION_UP) {
+            engine.sendKeyEvent(id, code, false)
+            return true
+        }
+        return false
+    }
     fun setVisible(id: String, visible: Boolean) {
         if (visible) hideJob?.cancel()
         engine.setVisible(id, visible)
@@ -1671,5 +1692,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             app.startActivity(intent)
         }.onFailure { showToast("Could not open browser") }
+    }
+
+    companion object {
+        private val FORWARDED_KEYS = setOf(
+            android.view.KeyEvent.KEYCODE_VOLUME_UP,
+            android.view.KeyEvent.KEYCODE_VOLUME_DOWN,
+            android.view.KeyEvent.KEYCODE_VOLUME_MUTE,
+            android.view.KeyEvent.KEYCODE_CAMERA,
+            android.view.KeyEvent.KEYCODE_MENU,
+            android.view.KeyEvent.KEYCODE_SEARCH,
+            android.view.KeyEvent.KEYCODE_ESCAPE,
+            android.view.KeyEvent.KEYCODE_HEADSETHOOK,
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
+            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE,
+            android.view.KeyEvent.KEYCODE_MEDIA_STOP,
+            android.view.KeyEvent.KEYCODE_MEDIA_NEXT,
+            android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            android.view.KeyEvent.KEYCODE_DPAD_UP,
+            android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+            android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+            android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+            android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+            android.view.KeyEvent.KEYCODE_ENTER,
+            android.view.KeyEvent.KEYCODE_DEL,
+            android.view.KeyEvent.KEYCODE_FORWARD_DEL,
+            android.view.KeyEvent.KEYCODE_TAB,
+            android.view.KeyEvent.KEYCODE_SPACE,
+        )
     }
 }

@@ -139,6 +139,10 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         view.keepScreenOn = settings.keepScreenOn
         onDispose { view.keepScreenOn = false }
     }
+    DisposableEffect(id, running, settings.forwardHardwareKeys) {
+        vm.activeKeyVmId = if (running && settings.forwardHardwareKeys) id else null
+        onDispose { if (vm.activeKeyVmId == id) vm.activeKeyVmId = null }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         vm.setVisible(id, true)
         vm.syncHostClipboard()

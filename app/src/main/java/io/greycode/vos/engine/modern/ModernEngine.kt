@@ -1171,6 +1171,11 @@ class ModernEngine(
         h.send("agent_send", vmId, "key $keycode 0")
     }
 
+    override fun sendKeyEvent(vmId: String, keycode: Int, down: Boolean) {
+        val h = helper ?: return
+        h.send("agent_send", vmId, "key $keycode ${if (down) 1 else 0}")
+    }
+
     override suspend fun restart(vmId: String) {
         val current = attempt.get()
         handleGuestReboot(current, "Restarting machine")

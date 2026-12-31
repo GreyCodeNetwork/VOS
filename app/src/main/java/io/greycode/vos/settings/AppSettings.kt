@@ -46,6 +46,8 @@ data class AppSettings(
     val avoidCutout: Boolean = true,
     /** Exclude left, right and bottom edges so guest gesture navigation doesn't trigger host gestures. */
     val blockHostGestures: Boolean = true,
+    /** Forward host physical buttons (volume, mute, media, camera, menu, keyboard) into the active guest. */
+    val forwardHardwareKeys: Boolean = true,
     /** How the user minimizes or accesses quick controls inside a running machine. */
     val minimizeMode: MinimizeMode = MinimizeMode.Both,
     /** Floating overlay button shown while a guest machine is running. */

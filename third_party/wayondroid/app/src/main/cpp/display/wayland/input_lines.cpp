@@ -25,8 +25,11 @@ const KeyMap kKeys[] = {
     {20, 108},  // DPAD_DOWN
     {21, 105},  // DPAD_LEFT
     {22, 106},  // DPAD_RIGHT
+    {23, 353},  // DPAD_CENTER (KEY_SELECT)
     {24, 115},  // VOLUME_UP
     {25, 114},  // VOLUME_DOWN
+    {26, 116},  // POWER
+    {27, 212},  // CAMERA
     {55, 51},   // COMMA
     {56, 52},   // PERIOD
     {59, 42},   // SHIFT_LEFT
@@ -43,11 +46,21 @@ const KeyMap kKeys[] = {
     {74, 39},   // SEMICOLON
     {75, 40},   // APOSTROPHE
     {76, 53},   // SLASH
+    {79, 226},  // HEADSETHOOK
     {82, 139},  // MENU
     {84, 217},  // SEARCH
+    {85, 164},  // MEDIA_PLAY_PAUSE
+    {86, 166},  // MEDIA_STOP
+    {87, 163},  // MEDIA_NEXT
+    {88, 165},  // MEDIA_PREVIOUS
     {111, 1},   // ESCAPE
     {112, 111}, // FORWARD_DEL
+    {120, 99},  // SYSRQ (screenshot)
+    {126, 207}, // MEDIA_PLAY
+    {127, 119}, // MEDIA_PAUSE
     {164, 113}, // VOLUME_MUTE
+    {223, 142}, // SLEEP
+    {224, 143}, // WAKEUP
 };
 
 // Rows of the evdev letter keys

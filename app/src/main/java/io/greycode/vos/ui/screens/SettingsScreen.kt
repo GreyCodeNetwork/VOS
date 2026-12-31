@@ -94,6 +94,11 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 "Prevent left, right and bottom swipes inside guest gesture navigation from triggering your phone's gestures",
                 { it.blockHostGestures },
             ) { it.copy(blockHostGestures = !it.blockHostGestures) },
+            Item.Switch(
+                NbIcons.Gamepad, "Forward hardware buttons",
+                "Emulate phone volume, mute, media, camera, menu and keyboard buttons inside the running guest",
+                { it.forwardHardwareKeys },
+            ) { it.copy(forwardHardwareKeys = !it.forwardHardwareKeys) },
             Item.Choice(
                 NbIcons.Touch, "Minimize gesture",
                 MinimizeMode.entries.map { Option(it.name, it.label, it.description) }, { it.minimizeMode.name },

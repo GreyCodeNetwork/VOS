@@ -51,6 +51,11 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) vm.syncHostClipboard()
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (vm.handleHostKey(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)
