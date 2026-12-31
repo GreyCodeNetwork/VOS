@@ -92,13 +92,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL submit2(VkQueue queue, uint32_t count, con
 
 	for (uint32_t i = 0; i < count; i++) {
 		const VkSubmitInfo2 *s = &in[i];
-		uint32_t nw = s->waitSemaphoreInfoCount, ns = s->signalSemaphoreInfoCount, nc = s->commandBufferInfoCount;
+		uint32_t nw = s->pWaitSemaphoreInfos ? s->waitSemaphoreInfoCount : 0;
+		uint32_t ns = s->pSignalSemaphoreInfos ? s->signalSemaphoreInfoCount : 0;
+		uint32_t nc = s->pCommandBufferInfos ? s->commandBufferInfoCount : 0;
 		uint64_t used = 0; /* a value other than 0: a timeline semaphore */
 		out[i] = (VkSubmitInfo){
 			.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = s->pNext,
-			.waitSemaphoreCount = nw, .pWaitSemaphores = sem, .pWaitDstStageMask = stage,
-			.commandBufferCount = nc, .pCommandBuffers = cb,
-			.signalSemaphoreCount = ns, .pSignalSemaphores = sem + nw,
+			.waitSemaphoreCount = nw, .pWaitSemaphores = nw ? sem : NULL, .pWaitDstStageMask = nw ? stage : NULL,
+			.commandBufferCount = nc, .pCommandBuffers = nc ? cb : NULL,
+			.signalSemaphoreCount = ns, .pSignalSemaphores = ns ? sem + nw : NULL,
 		};
 		for (uint32_t k = 0; k < nw; k++) {
 			sem[k] = s->pWaitSemaphoreInfos[k].semaphore;
@@ -271,6 +273,7 @@ static Fn find(VkInstance i, VkDevice d, const char *name)
 API Fn VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char *name)
 {
 	pthread_once(&once, load);
+	if (!name) return NULL;
 	if (!strcmp(name, "vkGetDeviceProcAddr")) return (Fn)vkGetDeviceProcAddr;
 	return find(NULL, device, name);
 }
@@ -278,6 +281,7 @@ API Fn VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char *name)
 API Fn VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char *name)
 {
 	pthread_once(&once, load);
+	if (!name) return NULL;
 	if (!strcmp(name, "vkGetInstanceProcAddr")) return (Fn)vkGetInstanceProcAddr;
 	if (!strcmp(name, "vkGetDeviceProcAddr")) return (Fn)vkGetDeviceProcAddr;
 	return find(instance, NULL, name);

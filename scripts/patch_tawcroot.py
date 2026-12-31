@@ -249,3 +249,25 @@ replace_once(
     "\ttawcroot_dispatch_install(TAWC_SYS_setns,           handle_setns);\n\ttawcroot_dispatch_install(TAWC_SYS_setpriority,     handle_setpriority);\n\ttawcroot_dispatch_install(TAWC_SYS_sched_setscheduler, handle_sched_setscheduler);\n}",
     "dispatch_install(TAWC_SYS_setpriority",
 )
+replace_once(
+    "include/sysnr.h",
+    "# define TAWC_SYS_sched_setscheduler 119",
+    "# define TAWC_SYS_sched_setscheduler 119\n# define TAWC_SYS_sched_setaffinity 122",
+    "TAWC_SYS_sched_setaffinity",
+)
+replace_once(
+    "include/sysnr.h",
+    "# define TAWC_SYS_sched_setscheduler 144",
+    "# define TAWC_SYS_sched_setscheduler 144\n# define TAWC_SYS_sched_setaffinity 203",
+    "TAWC_SYS_sched_setaffinity 203",
+)
+
+# 4. Un-pin CPU affinity at top-level container start (Droidmony how-it-works.md).
+#    Some Android OEMs pin newly launched app processes to a subset of cores,
+#    slowing boot and forcing every guest child to stay restricted.
+replace_once(
+    "src/main.c",
+    "\tenum tawcroot_entry entry = classify_entry(argc, argv);\n\tif (entry == ENTRY_EXEC_CHILD) tawcroot_stats_main_entered();",
+    "\tenum tawcroot_entry entry = classify_entry(argc, argv);\n\tif (entry == ENTRY_EXEC_CHILD) {\n\t\ttawcroot_stats_main_entered();\n\t} else {\n\t\tunsigned long vos_all_cpus[16];\n\t\tfor (size_t i = 0; i < 16; i++) vos_all_cpus[i] = ~0UL;\n\t\t(void)TAWC_RAW(TAWC_SYS_sched_setaffinity, 0, sizeof vos_all_cpus, (long)vos_all_cpus, 0, 0, 0);\n\t}",
+    "vos_all_cpus",
+)

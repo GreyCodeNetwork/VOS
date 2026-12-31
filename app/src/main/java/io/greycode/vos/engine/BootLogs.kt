@@ -64,7 +64,7 @@ object BootLogs {
                         appendLine("Time: $stamp")
                         appendLine("Device: ${host.deviceName} (${Build.MANUFACTURER} ${Build.MODEL})")
                         appendLine("SoC: ${host.socName} (${host.socModel})")
-                        appendLine("GPU: ${host.gpu}")
+                        appendLine("GPU: ${host.gpu} (${io.greycode.vos.host.DeviceCompat.gpuFamily(host.gpu).label})")
                         appendLine("RAM: ${host.ramGb} GB · Cores: ${host.cpuCores}")
                         appendLine("OS: ${host.osVersion} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${host.oem}")
                         appendLine("Vulkan 1.1: ${host.hasVulkan11} · SW safe: ${host.softwareRenderingSafe} · arm64: ${host.isArm64}")

@@ -87,4 +87,14 @@ class DeviceCompatTest {
         // The user's own choice is kept
         assertEquals(4, vm.copy(ramGb = 4).effectiveRamGb(6))
     }
+
+    @Test fun classifiesGpuFamilies() {
+        assertEquals(DeviceCompat.GpuFamily.ADRENO, DeviceCompat.gpuFamily("Adreno (TM) 740"))
+        assertEquals(DeviceCompat.GpuFamily.MALI_CSF, DeviceCompat.gpuFamily("Immortalis-G925 MC12"))
+        assertEquals(DeviceCompat.GpuFamily.MALI_CSF, DeviceCompat.gpuFamily("Mali-G715 MC7"))
+        assertEquals(DeviceCompat.GpuFamily.MALI_JM, DeviceCompat.gpuFamily("Mali-G76 MP16"))
+        assertEquals(DeviceCompat.GpuFamily.XCLIPSE, DeviceCompat.gpuFamily("Samsung Xclipse 940"))
+        assertEquals(DeviceCompat.GpuFamily.POWERVR, DeviceCompat.gpuFamily("PowerVR Rogue GE8320"))
+        assertEquals(DeviceCompat.GpuFamily.SOFTWARE, DeviceCompat.gpuFamily("SwiftShader"))
+    }
 }

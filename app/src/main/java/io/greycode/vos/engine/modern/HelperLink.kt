@@ -74,7 +74,7 @@ class HelperLink(private val scope: CoroutineScope, private val command: List<St
             } catch (_: IOException) {
             }
         }
-        withTimeoutOrNull(timeoutMs) { ready.await() } ?: throw IOException("The Modern engine did not start in time")
+        withTimeoutOrNull(timeoutMs) { ready.await() } ?: throw IOException("The engine did not start in time")
     }
 
     suspend fun request(cmd: String, vararg args: String, timeoutMs: Long = 20_000): HelperReply {
@@ -102,9 +102,9 @@ class HelperLink(private val scope: CoroutineScope, private val command: List<St
         val code = runCatching { p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS); if (p.isAlive) null else p.exitValue() }.getOrNull()
         val tail = synchronized(stderr) { stderr.takeLast(3).joinToString(" ").trim() }
         return when {
-            tail.isNotEmpty() -> "The Modern engine stopped: $tail"
-            code != null -> "The Modern engine stopped (exit code $code)"
-            else -> "The Modern engine stopped"
+            tail.isNotEmpty() -> "The engine stopped: $tail"
+            code != null -> "The engine stopped (exit code $code)"
+            else -> "The engine stopped"
         }
     }
 

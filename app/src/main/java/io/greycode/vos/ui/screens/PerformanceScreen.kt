@@ -141,6 +141,7 @@ fun PerformanceScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                 )
             )
             add(Triple(NbIcons.Memory, "Free phone RAM", Telemetry.formatBytes(vm.availableHostRamBytes())))
+            add(Triple(NbIcons.Speed, "GPU driver", io.greycode.vos.host.DeviceCompat.gpuFamily(vm.host.gpu).label))
             add(Triple(NbIcons.Warning, "Thermal guard", if (latest?.throttled == true) "Throttling (≥42°C)" else "Normal (limit 42°C)"))
         }
         SegmentedGroup(items = infoRows, title = "Hardware telemetry") { (icon, title, value), shape ->

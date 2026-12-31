@@ -175,7 +175,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
             Item.Info(NbIcons.Info, "VOS", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"),
             Item.Info(
                 NbIcons.Memory, "Engines",
-                if (HostInfo.realEngines) "Wayondroid (GPL-3.0) · tawcroot (MIT)" else "Demo engine (this device is not arm64)",
+                if (HostInfo.realEngines) "VOS Rootless Engine (GPL-3.0) · tawcroot (MIT)" else "Demo engine (this device is not arm64)",
             ),
         ),
     )

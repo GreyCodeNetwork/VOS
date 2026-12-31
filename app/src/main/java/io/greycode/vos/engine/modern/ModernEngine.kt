@@ -235,7 +235,7 @@ class ModernEngine(
         if (surface != null) this.surface = surface
         synchronized(log) { log.clear() }
         retriedWithoutGpu = false
-        line("[vos] Modern engine · Wayondroid · ${vm.name}", 0f)
+        line("[vos] Starting ${vm.name}", 0f)
         try {
             // Before the download, not after it.
             host.blocker?.let { return fail(it) }
@@ -985,7 +985,7 @@ class ModernEngine(
         val texts = LinkedHashMap<String, String>()
         texts["summary.txt"] = buildString {
             appendLine("VOS ${context.packageManager.getPackageInfo(context.packageName, 0).versionName}")
-            appendLine("Machine: ${v.name} (${v.id}) · Modern · ${v.romId} · ${v.preset} (${v.effectiveCores(host.cpuCores)}c ${v.effectiveRamGb(host.ramGb)}GB) · ${v.res}")
+            appendLine("Machine: ${v.name} (${v.id}) · ${v.romId} · ${v.preset} (${v.effectiveCores(host.cpuCores)}c ${v.effectiveRamGb(host.ramGb)}GB) · ${v.res}")
             appendLine("Phone: ${host.deviceName} · ${host.osVersion} · ${host.socName} · ${host.gpu}")
             appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}) · ${host.oem}")
             appendLine("GPU acceleration: ${settings.gpuAcceleration} · used: $gpuInUse · Vulkan 1.1: ${host.hasVulkan11} · software rendering safe: ${host.softwareRenderingSafe}")

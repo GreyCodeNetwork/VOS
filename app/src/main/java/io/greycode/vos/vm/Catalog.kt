@@ -45,7 +45,7 @@ object Catalog {
     data class Region(val code: String, val carrier: String, val mcc: String, val tz: String, val locale: String)
 
     val modes = listOf(
-        Mode(MODERN, "Modern", "Wayondroid engine · Android 10 to 17 · several machines at once"),
+        Mode(MODERN, "VOS", "Rootless engine · Android 10 to 17 · several machines at once"),
     )
 
     /**
@@ -214,7 +214,7 @@ object Catalog {
             ),
             gms = true, sdk = 29, remove = A10_SLIM,
         ),
-        Rom("a13imp", MODERN, "Import ROM", "FILE", "13 Custom", ".vrom file for Wayondroid", "local file", Source.Import),
+        Rom("a13imp", MODERN, "Import ROM", "FILE", "13 Custom", ".vrom file for VOS", "local file", Source.Import),
     )
 
     val presets = listOf(

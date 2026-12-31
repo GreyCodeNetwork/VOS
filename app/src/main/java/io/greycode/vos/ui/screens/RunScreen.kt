@@ -14,11 +14,15 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +51,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -63,10 +69,13 @@ import io.greycode.vos.engine.VmState
 import io.greycode.vos.settings.NavButtons
 import io.greycode.vos.settings.ScreenFit
 import io.greycode.vos.ui.AppViewModel
+import io.greycode.vos.ui.MinimizeGesture
 import io.greycode.vos.ui.components.Bar
+import io.greycode.vos.ui.components.IconBadge
 import io.greycode.vos.ui.components.NbIcon
 import io.greycode.vos.ui.components.NbIcons
 import io.greycode.vos.ui.components.PerfHud
+import io.greycode.vos.ui.components.PillButton
 import io.greycode.vos.ui.theme.Nb
 import io.greycode.vos.ui.theme.mono
 import io.greycode.vos.ui.theme.ui
@@ -117,7 +126,7 @@ fun RunScreen(vm: AppViewModel, nav: NavHostController, id: String) {
         if (running) vm.sendKey(id, KeyEvent.KEYCODE_BACK) else minimize()
     }
     LaunchedEffect(running) {
-        if (running && vm.firstFullScreen()) vm.showToast("Tap with three fingers to minimize")
+        if (running && vm.firstFullScreen()) vm.showToast("Swipe down with three fingers to minimize")
     }
 
     val targetFps = v.effectiveRefreshHz(vm.host.maxRefreshHz).toFloat()
@@ -213,10 +222,88 @@ private fun GuestSurface(vm: AppViewModel, id: String, running: Boolean, targetF
                     }
                     override fun surfaceDestroyed(h: SurfaceHolder) = vm.attachSurface(id, null, 0, 0)
                 })
-                val gesture = ThreeFingerTap { tap() }
-                setOnTouchListener { _, ev ->
-                    gesture.onTouch(ev)
-                    if (live) vm.sendInput(id, ev)
+                val handler = Handler(Looper.getMainLooper())
+                val gesture = MinimizeGesture(ctx.resources.displayMetrics.density)
+                val buffered = ArrayList<MotionEvent>(8)
+                var forwardedToGuest = false
+                fun clearBuffer() {
+                    buffered.forEach { it.recycle() }
+                    buffered.clear()
+                }
+                fun flushBuffer() {
+                    handler.removeCallbacksAndMessages(null)
+                    if (live) {
+                        buffered.forEach {
+                            vm.sendInput(id, it)
+                            it.recycle()
+                        }
+                        forwardedToGuest = true
+                    } else {
+                        buffered.forEach { it.recycle() }
+                    }
+                    buffered.clear()
+                }
+                val lateFlush = Runnable { if (gesture.late()) flushBuffer() }
+                val stillFlush = Runnable { if (gesture.still()) flushBuffer() }
+                fun sendCancel(ev: MotionEvent) {
+                    if (!forwardedToGuest) return
+                    val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                    vm.sendInput(id, cancel)
+                    cancel.recycle()
+                    forwardedToGuest = false
+                }
+                setOnTouchListener { v, ev ->
+                    val n = ev.pointerCount
+                    val px = FloatArray(n) { ev.getX(it) }
+                    val py = FloatArray(n) { ev.getY(it) }
+                    val act = ev.actionMasked
+                    val fresh = act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN || act == MotionEvent.ACTION_POINTER_UP
+                    val lifted = act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL
+                    when (gesture.see(px, py, v.width.coerceAtLeast(1), v.height.coerceAtLeast(1), fresh, lifted)) {
+                        MinimizeGesture.Turn.PASS -> {
+                            if (live) {
+                                vm.sendInput(id, ev)
+                                forwardedToGuest = !lifted
+                            }
+                        }
+                        MinimizeGesture.Turn.WAIT -> {
+                            buffered.add(MotionEvent.obtain(ev))
+                            handler.removeCallbacks(lateFlush)
+                            handler.postDelayed(lateFlush, MinimizeGesture.PATIENCE_MS)
+                        }
+                        MinimizeGesture.Turn.GIVE -> {
+                            flushBuffer()
+                            if (live) {
+                                vm.sendInput(id, ev)
+                                forwardedToGuest = !lifted
+                            }
+                        }
+                        MinimizeGesture.Turn.TAKE -> {
+                            buffered.add(MotionEvent.obtain(ev))
+                            handler.removeCallbacks(lateFlush)
+                            handler.postDelayed(stillFlush, 220L)
+                        }
+                        MinimizeGesture.Turn.HOLD -> {
+                            if (lifted) {
+                                handler.removeCallbacksAndMessages(null)
+                                clearBuffer()
+                                forwardedToGuest = false
+                            }
+                        }
+                        MinimizeGesture.Turn.OPEN -> {
+                            handler.removeCallbacksAndMessages(null)
+                            clearBuffer()
+                            sendCancel(ev)
+                            tap()
+                        }
+                        MinimizeGesture.Turn.BACK -> {
+                            flushBuffer()
+                            if (live) {
+                                vm.sendInput(id, ev)
+                                forwardedToGuest = !lifted
+                            }
+                        }
+                    }
                     true
                 }
             }
@@ -224,68 +311,129 @@ private fun GuestSurface(vm: AppViewModel, id: String, running: Boolean, targetF
     )
 }
 
-/** Three fingers down and up quickly without moving: VOS's minimize gesture. */
-private class ThreeFingerTap(private val onTap: () -> Unit) {
-    private var start = 0L
-    private var armed = false
-    private val x = FloatArray(3)
-    private val y = FloatArray(3)
-
-    fun onTouch(ev: MotionEvent) {
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> armed = false
-            MotionEvent.ACTION_POINTER_DOWN -> if (ev.pointerCount == 3) {
-                armed = true
-                start = ev.eventTime
-                for (i in 0 until 3) { x[i] = ev.getX(i); y[i] = ev.getY(i) }
-            } else if (ev.pointerCount > 3) armed = false
-            MotionEvent.ACTION_MOVE -> if (armed) {
-                for (i in 0 until minOf(3, ev.pointerCount)) {
-                    if (kotlin.math.abs(ev.getX(i) - x[i]) > 60 || kotlin.math.abs(ev.getY(i) - y[i]) > 60) armed = false
-                }
-            }
-            MotionEvent.ACTION_UP -> {
-                if (armed && ev.eventTime - start < 400) onTap()
-                armed = false
-            }
-            MotionEvent.ACTION_CANCEL -> armed = false
-        }
-    }
-}
-
 @Composable
 private fun BootConsole(state: VmState, res: String, overSurface: Boolean, onMinimize: () -> Unit) {
     val failed = state as? VmState.Failed
-    val pct = (state as? VmState.Booting)?.pct ?: if (failed != null) 1f else 0f
-    val lines = (state as? VmState.Booting)?.log ?: failed?.log.orEmpty()
-    val blink by rememberInfiniteTransition(label = "cursor").animateFloat(
-        1f, 0.25f, infiniteRepeatable(keyframes { durationMillis = 1000; 1f at 0; 0.25f at 500 }, RepeatMode.Restart),
+    val booting = state as? VmState.Booting
+    val targetPct = booting?.pct ?: if (failed != null) 1f else 0f
+    val pct by animateFloatAsState(targetPct.coerceIn(0f, 1f), tween(280), label = "bootPct")
+    val lines = booting?.log ?: failed?.log.orEmpty()
+    var showLog by remember { mutableStateOf(false) }
+    val effectiveShowLog = showLog || failed != null
+
+    val infinite = rememberInfiniteTransition(label = "bootAnim")
+    val spin by infinite.animateFloat(
+        0f, 360f,
+        infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
+        label = "spin",
+    )
+    val pulse by infinite.animateFloat(
+        0.9f, 1.12f,
+        infiniteRepeatable(tween(1200), RepeatMode.Reverse),
+        label = "pulse",
+    )
+    val blink by infinite.animateFloat(
+        1f, 0.25f,
+        infiniteRepeatable(keyframes { durationMillis = 1000; 1f at 0; 0.25f at 500 }, RepeatMode.Restart),
         label = "blink",
     )
+
     Column(
-        Modifier.fillMaxSize().background(if (overSurface) Nb.Console else Nb.Console).systemBarsPadding().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier
+            .fillMaxSize()
+            .background(if (overSurface) Nb.BgDeep else Nb.Console)
+            .systemBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(Nb.Touch).clip(RoundedCornerShape(Nb.RPill)).clickable(onClick = onMinimize), contentAlignment = Alignment.Center) {
+        // Top bar
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.size(Nb.Touch).clip(RoundedCornerShape(Nb.RPill)).clickable(onClick = onMinimize),
+                contentAlignment = Alignment.Center,
+            ) {
                 NbIcon(NbIcons.Back, 22.dp, Nb.Text2)
             }
-            Text(if (failed != null) "Could not start" else "Starting · $res", style = mono(Nb.T12, 400, Nb.Text3))
-        }
-        val style = mono(Nb.T11, 400, Nb.ConsoleText).copy(lineHeight = Nb.T11 * 1.5)
-        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
-            lines.takeLast(34).forEach { Text(it, style = style) }
-            if (failed == null) Text("▌", style = style, modifier = Modifier.alpha(if (blink > 0.6f) 1f else 0.25f))
-        }
-        if (failed != null) {
-            Text(failed.message, style = ui(Nb.T13, 500, Nb.Red))
-            failed.logsDir?.let { Text("Logs saved to $it", style = mono(Nb.T11, 400, Nb.Text3)) }
-        } else {
-            Row {
-                Text("Starting container", style = mono(Nb.T11, 400, Nb.Text3), modifier = Modifier.weight(1f))
-                Text("${(pct * 100).toInt()}%", style = mono(Nb.T11, 400, Nb.Text3))
+            Text(
+                if (failed != null) "Could not start" else "Starting · $res",
+                style = mono(Nb.T12, 400, Nb.Text3),
+                modifier = Modifier.weight(1f),
+            )
+            if (failed == null) {
+                PillButton(
+                    text = if (showLog) "Hide log" else "Show log",
+                    bg = if (showLog) Nb.AccentContainer else Nb.Surface2,
+                    fg = if (showLog) Nb.Accent else Nb.Text2,
+                ) { showLog = !showLog }
             }
-            Bar(pct, Nb.ConsoleTrack, Nb.Accent, 4.dp, 2.dp)
+        }
+
+        // Center: sleek boot animation (or console log when toggled / failed)
+        if (effectiveShowLog) {
+            val style = mono(Nb.T11, 400, Nb.ConsoleText).copy(lineHeight = Nb.T11 * 1.5)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp)
+                    .clip(RoundedCornerShape(Nb.R20))
+                    .background(Nb.Console)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom),
+            ) {
+                lines.takeLast(32).forEach { Text(it, style = style) }
+                if (failed == null) Text("▌", style = style, modifier = Modifier.alpha(if (blink > 0.6f) 1f else 0.25f))
+            }
+        } else {
+            Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterVertically),
+            ) {
+                Box(Modifier.size(136.dp), contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val ringRadius = size.minDimension * 0.44f * pulse
+                        drawCircle(
+                            color = Nb.Accent.copy(alpha = 0.08f),
+                            radius = ringRadius,
+                        )
+                        drawCircle(
+                            color = Nb.Accent.copy(alpha = 0.16f),
+                            radius = size.minDimension * 0.41f,
+                            style = Stroke(width = 3.dp.toPx()),
+                        )
+                        drawArc(
+                            color = Nb.Accent,
+                            startAngle = spin,
+                            sweepAngle = 92f,
+                            useCenter = false,
+                            style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    }
+                    IconBadge(NbIcons.Phone, active = true, size = 64.dp)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${(pct * 100).toInt()}%", style = mono(Nb.T28, 700, Nb.Text))
+                    Text(
+                        booting?.logLine?.takeIf { it.isNotBlank() && !it.startsWith("[vos]") } ?: "Starting Android container…",
+                        style = ui(Nb.T13, 400, Nb.Text2),
+                    )
+                }
+            }
+        }
+
+        // Bottom status / progress bar
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (failed != null) {
+                Text(failed.message, style = ui(Nb.T13, 500, Nb.Red))
+                failed.logsDir?.let { Text("Logs saved to $it", style = mono(Nb.T11, 400, Nb.Text3)) }
+            } else {
+                Row {
+                    Text("Boot progress", style = mono(Nb.T11, 400, Nb.Text3), modifier = Modifier.weight(1f))
+                    Text("${(pct * 100).toInt()}%", style = mono(Nb.T11, 500, Nb.Text2))
+                }
+                Bar(pct, Nb.ConsoleTrack, Nb.Accent, 5.dp, 3.dp)
+            }
         }
     }
 }

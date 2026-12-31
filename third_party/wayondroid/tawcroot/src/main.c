@@ -578,7 +578,13 @@ void tawcroot_main(int argc, char **argv)
 	tawcroot_proctitle_stash(argc, argv);
 
 	enum tawcroot_entry entry = classify_entry(argc, argv);
-	if (entry == ENTRY_EXEC_CHILD) tawcroot_stats_main_entered();
+	if (entry == ENTRY_EXEC_CHILD) {
+		tawcroot_stats_main_entered();
+	} else {
+		unsigned long vos_all_cpus[16];
+		for (size_t i = 0; i < 16; i++) vos_all_cpus[i] = ~0UL;
+		(void)TAWC_RAW(TAWC_SYS_sched_setaffinity, 0, sizeof vos_all_cpus, (long)vos_all_cpus, 0, 0, 0);
+	}
 
 	/* Top-level binding (PDEATHSIG + orphan-detect) is unsafe on the
 	 * --exec-child re-exec; see bind_top_level_to_parent's docstring

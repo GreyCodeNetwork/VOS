@@ -114,4 +114,32 @@ object DeviceCompat {
     fun mayBeGpuFailure(message: String): Boolean =
         message.startsWith("The GPU server exited") ||
             message.startsWith("The guest keeps restarting") || message.startsWith("The guest stopped making progress")
+
+    // ---- Multi-GPU family classification (inspired by Droidmony docs/mali.md)
+
+    enum class GpuFamily(val label: String, val note: String) {
+        ADRENO("Qualcomm Adreno", "Hardware GPU acceleration with AHB-import & queueSubmit2 shim"),
+        MALI_CSF("ARM Mali / Immortalis (CSF)", "Supported via host Vulkan + synchronization2/EXT polyfill"),
+        MALI_JM("ARM Mali (Bifrost / Valhall JM)", "Uses host Vulkan; falls back to software rendering if driver rejects export"),
+        XCLIPSE("Samsung Xclipse (RDNA)", "Uses host Vulkan + nb_vk compatibility layer; experimental"),
+        POWERVR("Imagination PowerVR", "Uses host Vulkan + nb_vk compatibility layer; experimental"),
+        SOFTWARE("Software (CPU)", "No hardware GPU detected"),
+        UNKNOWN("Other GPU", "Uses host Vulkan with automatic software fallback if boot fails"),
+    }
+
+    private val MALI_CSF_RE = Regex("""\b(g710|g610|g715|g615|g720|g620|g725|g625|g925|g1|immortalis)\b""", RegexOption.IGNORE_CASE)
+
+    fun gpuFamily(renderer: String): GpuFamily {
+        val r = renderer.trim().lowercase()
+        return when {
+            r.isEmpty() -> GpuFamily.UNKNOWN
+            "adreno" in r -> GpuFamily.ADRENO
+            "immortalis" in r || ("mali" in r && MALI_CSF_RE.containsMatchIn(r)) -> GpuFamily.MALI_CSF
+            "mali" in r -> GpuFamily.MALI_JM
+            "xclipse" in r || "amd" in r -> GpuFamily.XCLIPSE
+            "powervr" in r || "imgtec" in r || "rogue" in r -> GpuFamily.POWERVR
+            "swiftshader" in r || "llvmpipe" in r -> GpuFamily.SOFTWARE
+            else -> GpuFamily.UNKNOWN
+        }
+    }
 }
