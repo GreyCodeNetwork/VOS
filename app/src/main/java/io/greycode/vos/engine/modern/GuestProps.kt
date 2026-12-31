@@ -218,6 +218,7 @@ object GuestProps {
             "persist.vos.ethernet.enabled=${vm.hardware.ethernetEnabled}",
             "persist.vos.location.mode=${vm.hardware.locationMode}",
             "persist.vos.sensors.mode=${vm.hardware.sensorMode}",
+            "persist.vos.biometrics.mode=${vm.hardware.biometricsMode}",
         )
         val xposedProps = if (xposed) listOf("dalvik.vm.dex2oat-flags=--inline-max-code-units=0") else emptyList()
         val lockscreenProps = if (disableLockscreen) listOf("ro.lockscreen.disable.default=true") else emptyList()
@@ -497,12 +498,15 @@ object GuestProps {
     private val CAMERA_DRIVER = listOf("system/bin/vos-camera", "system/etc/init/vos-camera.rc")
     private val AIDL_ONLY_HALS = listOf(
         "vendor/bin/vos-gnss",
+        "vendor/bin/vos-fingerprint",
         "vendor/bin/vos-supplicant",
         "vendor/bin/vos-sensors",
         "vendor/etc/vintf/manifest/vos-gnss.xml",
+        "vendor/etc/vintf/manifest/vos-fingerprint.xml",
         "vendor/etc/vintf/manifest/vos-wifi.xml",
         "vendor/etc/vintf/manifest/vos-sensors.xml",
         "vendor/etc/vintf/manifest/vos-camera.xml",
+        "vendor/etc/permissions/android.hardware.fingerprint.xml",
         "vendor/etc/init/android.hardware.sensors@1.0-service.waydroid.rc",
     )
     private const val LEGACY_HALS_RC = """# VOS Hardware Bridge Guest Services (Android 10 HIDL)

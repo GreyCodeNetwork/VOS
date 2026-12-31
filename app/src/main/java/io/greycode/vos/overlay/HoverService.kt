@@ -1286,6 +1286,13 @@ class HoverService : Service() {
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    ActionChip("Touch FP", Nb.AccentContainer, Nb.Accent, Modifier.weight(1f)) {
+                        scopeUi.launch {
+                            app.engine.touchFingerprint(vm.id, 1, match = true)
+                                .onSuccess { onStatus("Virtual fingerprint touched") }
+                                .onFailure { onStatus(it.message ?: "Fingerprint HAL offline") }
+                        }
+                    }
                     ActionChip("Restart", Nb.Surface2, Nb.Text, Modifier.weight(1f)) {
                         onStatus("Restarting ${vm.name}…")
                         scopeUi.launch { app.engine.restart(vm.id) }

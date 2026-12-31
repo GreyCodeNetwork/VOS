@@ -20,6 +20,12 @@ service vos-gnss /vendor/bin/vos-gnss
     group system gps inet
     onrestart restart vos-gnss
 
+service vos-fingerprint /vendor/bin/vos-fingerprint
+    class late_start
+    user system
+    group system input inet
+    onrestart restart vos-fingerprint
+
 service wpa_supplicant /vendor/bin/vos-supplicant
     class main
     user wifi

@@ -28,6 +28,7 @@ object HwProtocol {
     const val CH_GNSS = 4
     const val CH_SENSORS = 5
     const val CH_BT = 6
+    const val CH_BIOMETRICS = 7
 
     const val OP_SYS_HELLO = 1
     const val OP_SYS_CONFIG = 2
@@ -58,6 +59,9 @@ object HwProtocol {
 
     const val OP_BT_GET_STATE = 1
     const val OP_BT_HCI_PACKET = 2
+
+    const val OP_BIO_TOUCH = 1
+    const val OP_BIO_FAIL = 2
 
     data class Frame(
         val channel: Int,

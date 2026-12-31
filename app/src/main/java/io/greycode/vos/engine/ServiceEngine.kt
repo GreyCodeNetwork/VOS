@@ -311,6 +311,12 @@ class ServiceEngine(private val context: Context, private val settings: () -> Ap
     override suspend fun clearGmsData(vmId: String): Result<Unit> =
         request(vmId, VmProtocol.OP_CLEAR_GMS, 30_000) { }.map { }
 
+    override suspend fun touchFingerprint(vmId: String, fingerId: Int, match: Boolean): Result<Unit> =
+        request(vmId, VmProtocol.OP_TOUCH_FP, 5_000) {
+            putInt("fingerId", fingerId)
+            putBoolean("match", match)
+        }.map { }
+
     override suspend fun syncShared(vmId: String): Result<Unit> = request(vmId, VmProtocol.OP_SYNC, 300_000) { }.map { }
 
     override suspend fun pushClipboard(vmId: String, text: String): Result<Unit> =

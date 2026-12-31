@@ -67,6 +67,8 @@ interface VmEngine {
     suspend fun applyGms(vmId: String, enabled: Boolean): Result<Unit> = Result.success(Unit)
     /** Force-stops and clears app data for Google Play Services, GSF and Play Store inside a running guest. */
     suspend fun clearGmsData(vmId: String): Result<Unit> = Result.success(Unit)
+    /** Sends a virtual fingerprint sensor touch (or mismatch) to the guest biometrics HAL. */
+    suspend fun touchFingerprint(vmId: String, fingerId: Int = 1, match: Boolean = true): Result<Unit> = Result.success(Unit)
     /** Brings the shared folder up to date (the engine shares it live, so nothing to copy). */
     suspend fun syncShared(vmId: String): Result<Unit> = Result.success(Unit)
     /** Pushes host clipboard text into the running guest. */

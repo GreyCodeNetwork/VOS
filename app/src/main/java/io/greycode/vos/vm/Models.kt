@@ -61,6 +61,8 @@ data class HardwareProfile(
     val locationMode: String = "auto",
     /** "host" | "simulated" | "off" */
     val sensorMode: String = "host",
+    /** "simulated" | "off" — virtual software fingerprint sensor (Class 2, no hardware TEE). */
+    val biometricsMode: String = "simulated",
     val bluetoothEnabled: Boolean = false,
     val bluetoothName: String = "VOS",
     val clipboardSync: Boolean = true,

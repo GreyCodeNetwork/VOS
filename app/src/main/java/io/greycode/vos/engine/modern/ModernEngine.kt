@@ -802,6 +802,16 @@ class ModernEngine(
         }
     }
 
+    override suspend fun touchFingerprint(vmId: String, fingerId: Int, match: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bridge = hwBridge ?: throw IOException("Guest bridge is not running")
+            if (!bridge.pushFingerprintTouch(fingerId, match)) {
+                throw IOException("Virtual fingerprint sensor is not connected")
+            }
+            Unit
+        }
+    }
+
     override suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val v = vm ?: throw IOException("The machine is not running")

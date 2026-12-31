@@ -313,7 +313,32 @@ class HwBridgeServer(
                     put("name", cur.hardware.bluetoothName)
                 }.toString(),
             )
+
+            HwProtocol.CH_BIOMETRICS -> replyJson(
+                session, f,
+                buildJsonObject {
+                    put("mode", cur.hardware.biometricsMode)
+                }.toString(),
+            )
         }
+    }
+
+    /** Sends a virtual fingerprint touch (or mismatch) to the guest `vos-fingerprint` daemon. */
+    fun pushFingerprintTouch(fingerId: Int = 1, match: Boolean = true): Boolean {
+        if (vm.hardware.biometricsMode == "off") return false
+        val op = if (match) HwProtocol.OP_BIO_TOUCH else HwProtocol.OP_BIO_FAIL
+        val payload = buildJsonObject { put("fingerId", fingerId) }.toString().encodeToByteArray()
+        var sent = false
+        for (c in clients) {
+            if (c.role != "biometrics") continue
+            runCatching {
+                synchronized(c.out) {
+                    HwProtocol.writeFrame(c.out, HwProtocol.CH_BIOMETRICS, op, HwProtocol.FLAG_PUSH, 0, payload)
+                }
+                sent = true
+            }
+        }
+        return sent
     }
 
     private fun ensureGnssPushLoop() {

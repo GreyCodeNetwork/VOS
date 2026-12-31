@@ -159,6 +159,11 @@ abstract class VmService : Service() {
                     e.applyGms(id, enabled).map { "" }
                 }
                 op == VmProtocol.OP_CLEAR_GMS -> e.clearGmsData(id).map { "" }
+                op == VmProtocol.OP_TOUCH_FP -> e.touchFingerprint(
+                    id,
+                    data.getInt("fingerId", 1),
+                    data.getBoolean("match", true),
+                ).map { "" }
                 else -> Result.failure(IllegalArgumentException("Unknown request $op"))
             }
             val reply = android.os.Bundle().apply {

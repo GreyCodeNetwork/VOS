@@ -43,8 +43,9 @@ enum NbHwChannel {
     NB_CH_CAMERA  = 2,
     NB_CH_WIFI    = 3,
     NB_CH_GNSS    = 4,
-    NB_CH_SENSORS = 5,
-    NB_CH_BT      = 6,
+    NB_CH_SENSORS    = 5,
+    NB_CH_BT         = 6,
+    NB_CH_BIOMETRICS = 7,
 };
 
 /* NB_CH_SYSTEM ops */
@@ -103,6 +104,12 @@ enum NbSensorOp {
 enum NbBtOp {
     NB_OP_BT_GET_STATE   = 1,
     NB_OP_BT_HCI_PACKET  = 2, /* raw H4 HCI packet passthrough */
+};
+
+/* NB_CH_BIOMETRICS ops (virtual software fingerprint sensor for testing) */
+enum NbBioOp {
+    NB_OP_BIO_TOUCH      = 1, /* host -> guest push: {"fingerId":1} */
+    NB_OP_BIO_FAIL       = 2, /* host -> guest push: simulate non-matching touch */
 };
 
 enum NbCamPixelFormat {
