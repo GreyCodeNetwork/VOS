@@ -294,19 +294,16 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
             SegmentedPageRow(shape, meta.first, meta.second, meta.third, onClick = action)
         }
 
-        // Group 3: System toggles (Vector enabled across ALL Android versions!)
+        // Group 3: System toggles (Vector enabled across ALL Android versions; GMS toggle shown for all ROMs)
         val romInfo = Catalog.rom(v.romId)
         val hasGappsRom = romInfo.gms
         val matchingGapps = Catalog.gappsRomFor(romInfo.sdk)
         val settingsState by vm.settings.collectAsStateWithLifecycle()
         SegmentedGroup(
             items = buildList {
-                sysToggles.forEach { t ->
-                    if (t.key == "gms" && !hasGappsRom) return@forEach
-                    add(t as Any)
-                }
+                sysToggles.forEach { t -> add(t as Any) }
                 add("notif")
-                if (hasGappsRom && v.gms) add("register")
+                if (v.gms) add("register")
                 if (!hasGappsRom && matchingGapps != null) add("install_gms")
             },
             title = "System & Google",
@@ -316,7 +313,12 @@ fun DetailScreen(vm: AppViewModel, nav: NavHostController, id: String) {
                     shape,
                     item.icon,
                     item.label,
-                    if (item.key == "xposed" && !settingsState.enableVector) "Disabled globally in App Settings" else item.sub,
+                    when {
+                        item.key == "xposed" && !settingsState.enableVector -> "Disabled globally in App Settings"
+                        item.key == "gms" && !hasGappsRom && v.gms -> "Enabled · applies if Google apps or microG are installed"
+                        item.key == "gms" && !hasGappsRom -> "Off · turn on if Google apps or microG are installed"
+                        else -> item.sub
+                    },
                     if (item.key == "xposed") item.on(v) && settingsState.enableVector else item.on(v),
                 ) {
                     if (item.key == "xposed" && !settingsState.enableVector) {

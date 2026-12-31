@@ -488,11 +488,12 @@ class ModernEngine(
             for (cmd in cmds) {
                 ok = runCatching { h.request("exec", id, "8000", *cmd.toTypedArray(), timeoutMs = 10_000).ok }.getOrDefault(false) && ok
             }
-            // Only enable packages that are actually disabled so running Play Services aren't restarted mid-boot.
+            // Only toggle packages that are actually present/disabled (safe on ROMs without GApps too).
+            val listFlag = if (verb == "enable") "-d" else "-e"
             val google = GuestProps.GMS_PACKAGES.joinToString("; ") { p ->
-                (if (verb == "enable") "echo \"${'$'}off\" | grep -qx package:$p && " else "") + "pm $verb $p >/dev/null 2>&1"
+                "echo \"${'$'}pkgs\" | grep -qx package:$p && pm $verb $p >/dev/null 2>&1"
             }
-            ok = runCatching { sh((if (verb == "enable") "off=\"${'$'}(pm list packages -d)\"; " else "") + google, 30_000) }.isSuccess && ok
+            ok = runCatching { sh("pkgs=\"${'$'}(pm list packages $listFlag)\"; $google; true", 30_000) }.isSuccess && ok
             if (ok) applied.writeText(key)
         }
         val tuned = File(guestDir(id), TUNED)
