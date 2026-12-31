@@ -1,16 +1,14 @@
 #!/bin/bash
-# Builds Wayondroid's tawcroot (MIT) for arm64 with VOS's patch and stages it as
-# app/src/main/jniLibs/arm64-v8a/libtawcroot.so. Same flags as Wayondroid's tawcroot/build.sh.
+# Builds tawcroot (MIT) and binderd (MIT) for arm64 directly from in-repo sources
+# (third_party/wayondroid/tawcroot) with VOS patches, and stages them as
+# app/src/main/jniLibs/arm64-v8a/libtawcroot.so and libbinderd.so.
 #
-# Usage: scripts/build_tawcroot.sh <wayondroid-source-dir> <ndk-dir>
-#   source: https://codeload.github.com/yoro1836/wayondroid/tar.gz/a45f80b (the bundled build)
-#   patch:  scripts/patch_tawcroot.py is applied to tawcroot/src/syscalls_fd.c first
-# It also builds binderd, the binder server (MIT too), as libbinderd.so.
+# Usage: scripts/build_tawcroot.sh [source-root] [ndk-dir]
 set -euo pipefail
 
-SRC="$1/tawcroot"
-NDK="$2"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+SRC="${1:-$HERE/../third_party/wayondroid}/tawcroot"
+NDK="${2:-${ANDROID_HOME:-$HOME/Android/Sdk}/ndk/28.2.13676358}"
 OUT_DIR="$HERE/../build/tawcroot-aarch64"
 JNI="$HERE/../app/src/main/jniLibs/arm64-v8a"
 

@@ -1,16 +1,16 @@
 #!/bin/bash
-# Builds Wayondroid's rootless helper (GPL-3.0) for arm64 with VOS's patch and stages it as
-# app/src/main/jniLibs/arm64-v8a/libvine_helper.so. Same CMake settings as Wayondroid's debug build.
+# Builds the entire rootless helper & runtime suite (GPL-3.0) for arm64 directly from
+# in-repo sources (third_party/wayondroid/app/src/main/cpp) and stages all .so files
+# into app/src/main/jniLibs/arm64-v8a/.
 #
-# Usage: scripts/build_helper.sh <wayondroid-a45f80b-source> <android-sdk-dir>
+# Usage: scripts/build_helper.sh [source-root] [android-sdk-dir]
 #   needs the SDK's cmake;3.22.1 and ndk;28.2.13676358 packages
-#   patch: scripts/patch_helper.py (Android 10 GSIs, overlay hooks, shared folder)
-#   also builds scripts/nbsu.c (the guest su) as jniLibs/arm64-v8a/libnbsu.so
+#   also stages libc++_shared.so from the NDK and compiles nbsu, vk_ahb_shim, and nb_vk.
 set -euo pipefail
 
-SRC="$1/app/src/main/cpp"
-SDK="$2"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+SRC="${1:-$HERE/../third_party/wayondroid}/app/src/main/cpp"
+SDK="${2:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
 NDK="$SDK/ndk/28.2.13676358"
 OUT="$HERE/../build/helper"
 JNI="$HERE/../app/src/main/jniLibs/arm64-v8a"
@@ -20,10 +20,13 @@ NINJA="$SDK/cmake/3.22.1/bin/ninja"
 [ -x "$NINJA" ] || NINJA="$SDK/cmake/3.22.1/bin/ninja.exe"
 BIN="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin"
 [ -d "$BIN" ] || BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+SYSROOT_LIB="$NDK/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android"
+[ -d "$SYSROOT_LIB" ] || SYSROOT_LIB="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android"
 PY="$(command -v python3 || command -v python)"
 
-# vine_hal_service and the *_shim ones run inside Android (hwc and apexd: 16 and 17, vold_q: 10).
+# Build every engine binary & shim directly from in-repo source.
 LIBS=(vine_helper vine_gralloc vine_pulse vine_runtime vine_wl
+  vine_lmkd vine_mediascan
   vine_hal_service vine_vold_shim vine_vold_q_shim vine_apexd_shim vine_hwc_shim)
 
 "$PY" -I "$HERE/patch_helper.py" "$SRC/rootless"
@@ -36,6 +39,8 @@ for lib in "${LIBS[@]}"; do
   "$BIN/llvm-strip" -o "$JNI/lib$lib.so" "$OUT/lib$lib.so"
   echo "staged $(stat -c %s "$JNI/lib$lib.so") bytes at jniLibs/arm64-v8a/lib$lib.so"
 done
+"$BIN/llvm-strip" -o "$JNI/libc++_shared.so" "$SYSROOT_LIB/libc++_shared.so"
+echo "staged $(stat -c %s "$JNI/libc++_shared.so") bytes at jniLibs/arm64-v8a/libc++_shared.so"
 "$BIN/clang" --target=aarch64-linux-android29 -O2 -fPIE -pie -Wall -o "$OUT/nbsu" "$HERE/nbsu.c"
 "$BIN/llvm-strip" -o "$JNI/libnbsu.so" "$OUT/nbsu"
 echo "staged $(stat -c %s "$JNI/libnbsu.so") bytes at jniLibs/arm64-v8a/libnbsu.so"
