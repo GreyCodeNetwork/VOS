@@ -55,7 +55,24 @@ object GuestProps {
         listOf("device_config", "put", "activity_manager", "max_cached_processes", "32"),
     ) + COMMON_RUNTIME_COMMANDS
 
-    /** Applied on every boot when lock-screen disabling is enabled (fixes Keyguard/lock-screen freezes & black screens across Android 10–17). */
+    /**
+     * Applied on every boot when the guest lock screen is ON (default): keeps the real lock screen
+     * enabled while turning off container-broken AOD, ambient Doze and virtual-sensor wake loops
+     * that cause black screens or frozen Keyguard on Android 10–17 guests.
+     */
+    val LOCKSCREEN_STABILITY_COMMANDS = listOf(
+        listOf("settings", "put", "secure", "doze_always_on", "0"),
+        listOf("settings", "put", "secure", "doze_enabled", "0"),
+        listOf("settings", "put", "secure", "doze_pulse_on_pick_up", "0"),
+        listOf("settings", "put", "secure", "doze_pulse_on_double_tap", "0"),
+        listOf("settings", "put", "secure", "doze_pulse_on_long_press", "0"),
+        listOf("settings", "put", "secure", "wake_gesture_enabled", "0"),
+        listOf("settings", "put", "secure", "lock_screen_show_notifications", "1"),
+        listOf("locksettings", "set-disabled", "false"),
+        listOf("settings", "put", "secure", "lockscreen.disabled", "0"),
+    )
+
+    /** Applied on every boot only if the user explicitly turns on "Disable guest lock screen" in Settings. */
     val LOCKSCREEN_OFF_COMMANDS = listOf(
         listOf("locksettings", "set-disabled", "true"),
         listOf("settings", "put", "secure", "lockscreen.disabled", "1"),
@@ -155,7 +172,7 @@ object GuestProps {
         guest: File, rom: io.greycode.vos.vm.Catalog.Rom, lowMemory: Boolean, vm: VmConfig, libDir: String,
         assets: android.content.res.AssetManager, skiaVulkan: Boolean = false, hostSim: Spoof.SimInfo? = null,
         adbPort: Int = 5556, adbPublicKeyLine: String? = null, cameras: String = "",
-        vectorDir: File? = null, disableLockscreen: Boolean = true,
+        vectorDir: File? = null, disableLockscreen: Boolean = false,
     ) {
         guest.mkdirs()
         val xposed = vm.xposed

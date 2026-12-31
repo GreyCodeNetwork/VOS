@@ -481,7 +481,7 @@ class ModernEngine(
         val id = vm?.id ?: return
         val rom = vm?.let { Catalog.rom(it.romId) }
         val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) +
-            (if (settings.disableGuestLockscreen) GuestProps.LOCKSCREEN_OFF_COMMANDS else emptyList()) +
+            (if (settings.disableGuestLockscreen) GuestProps.LOCKSCREEN_OFF_COMMANDS else GuestProps.LOCKSCREEN_STABILITY_COMMANDS) +
             rom?.afterBoot.orEmpty()
         // Google services off: Play Services, GSF, Play Store and companion GApps are disabled (never removed).
         val gmsEnabled = vm?.gms != false
@@ -778,7 +778,7 @@ class ModernEngine(
             // Keep vos.applied cache aligned so the next boot does not re-enable/disable unnecessarily.
             val rom = Catalog.rom(v.romId)
             val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) +
-                (if (settings.disableGuestLockscreen) GuestProps.LOCKSCREEN_OFF_COMMANDS else emptyList()) +
+                (if (settings.disableGuestLockscreen) GuestProps.LOCKSCREEN_OFF_COMMANDS else GuestProps.LOCKSCREEN_STABILITY_COMMANDS) +
                 rom.afterBoot
             val verb = if (enabled) "enable" else "disable-user --user 0"
             File(guestDir(vmId), APPLIED).writeText((cmds.map { it.joinToString(" ") } + "gms=$verb").joinToString("\n"))

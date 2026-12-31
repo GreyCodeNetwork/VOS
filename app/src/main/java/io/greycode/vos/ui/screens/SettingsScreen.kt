@@ -159,7 +159,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
             ) { it.copy(simulateBothCameras = !it.simulateBothCameras) },
             Item.Switch(
                 NbIcons.Lock, "Disable guest lock screen",
-                "Bypass Keyguard and screen timeout inside guests to prevent lock-screen freezes or black screens. Applies on next start",
+                "Off by default so the lock screen stays enabled (with AOD/Doze stability fixes applied automatically). Applies on next start",
                 { it.disableGuestLockscreen },
             ) { it.copy(disableGuestLockscreen = !it.disableGuestLockscreen) },
             Item.Switch(
