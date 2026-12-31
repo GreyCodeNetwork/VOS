@@ -844,13 +844,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggle(id: String, key: String) {
         val vm = repo.get(id) ?: return
+        val nextGms = if (key == "gms") !vm.gms else vm.gms
         repo.update(id) {
             when (key) {
                 "root" -> it.copy(root = !it.root)
                 "xposed" -> it.copy(xposed = !it.xposed)
-                "gms" -> it.copy(gms = !it.gms)
+                "gms" -> it.copy(gms = nextGms)
                 else -> it.copy(keepAlive = !it.keepAlive)
             }
+        }
+        if (key == "gms" && status(vm) == VmStatus.Running) {
+            showToast(if (nextGms) "Enabling Google services…" else "Disabling Google services…")
+            viewModelScope.launch {
+                engine.applyGms(id, nextGms)
+                    .onSuccess { showToast(if (nextGms) "Google services enabled" else "Google services disabled") }
+                    .onFailure { showToast(it.message ?: "Applies on next restart") }
+            }
+            return
         }
         if (status(vm) == VmStatus.Running && key != "keepAlive") showToast("Applies on next restart")
     }

@@ -55,11 +55,26 @@ object GuestProps {
         listOf("device_config", "put", "activity_manager", "max_cached_processes", "32"),
     ) + COMMON_RUNTIME_COMMANDS
 
-    /** Google packages toggled by the machine's "Google services" switch (disabled, never removed). */
+    /** Google Services / GApps packages toggled by the machine's "Google services" switch (disabled, never removed). */
     val GMS_PACKAGES = listOf(
         "com.google.android.gms",
         "com.google.android.gsf",
+        "com.google.android.gsf.login",
         "com.android.vending",
+        "com.google.android.backuptransport",
+        "com.google.android.partnersetup",
+        "com.google.android.onetimeinitializer",
+        "com.google.android.feedback",
+        "com.google.android.configupdater",
+        "com.google.android.gms.location.history",
+        "com.google.android.syncadapters.contacts",
+        "com.google.android.syncadapters.calendar",
+        "com.google.android.googlequicksearchbox",
+        "com.google.android.setupwizard",
+        "com.google.android.apps.wellbeing",
+        "com.google.android.apps.restore",
+        "com.google.android.projection.gearhead",
+        "com.google.android.tts",
     )
 
     /**

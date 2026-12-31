@@ -61,6 +61,8 @@ interface VmEngine {
     suspend fun moveLocation(vmId: String, lat: Double, lng: Double): Result<Unit> = Result.success(Unit)
     /** Updates virtual hardware bridge settings (SIM share, Camera, Wi-Fi, GNSS, Sensors). */
     suspend fun applyHardware(vmId: String, hardware: HardwareProfile): Result<Unit> = Result.success(Unit)
+    /** Enables or disables installed Google services / GApps packages live inside a running guest. */
+    suspend fun applyGms(vmId: String, enabled: Boolean): Result<Unit> = Result.success(Unit)
     /** Brings the shared folder up to date (the engine shares it live, so nothing to copy). */
     suspend fun syncShared(vmId: String): Result<Unit> = Result.success(Unit)
     /** Pushes host clipboard text into the running guest. */

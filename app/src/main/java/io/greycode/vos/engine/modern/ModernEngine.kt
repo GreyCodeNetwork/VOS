@@ -477,8 +477,9 @@ class ModernEngine(
         val id = vm?.id ?: return
         val rom = vm?.let { Catalog.rom(it.romId) }
         val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) + rom?.afterBoot.orEmpty()
-        // Google services off: Play Services, its framework and the Play Store are disabled, not removed.
-        val verb = if (vm?.gms != false) "enable" else "disable-user --user 0"
+        // Google services off: Play Services, GSF, Play Store and companion GApps are disabled (never removed).
+        val gmsEnabled = vm?.gms != false
+        val verb = if (gmsEnabled) "enable" else "disable-user --user 0"
         // device_config and pm persist across boots and each pm spawns a Java process:
         // run them only when something changed instead of freezing the first 10-20s of every boot.
         val applied = File(guestDir(id), APPLIED)
@@ -488,12 +489,7 @@ class ModernEngine(
             for (cmd in cmds) {
                 ok = runCatching { h.request("exec", id, "8000", *cmd.toTypedArray(), timeoutMs = 10_000).ok }.getOrDefault(false) && ok
             }
-            // Only toggle packages that are actually present/disabled (safe on ROMs without GApps too).
-            val listFlag = if (verb == "enable") "-d" else "-e"
-            val google = GuestProps.GMS_PACKAGES.joinToString("; ") { p ->
-                "echo \"${'$'}pkgs\" | grep -qx package:$p && pm $verb $p >/dev/null 2>&1"
-            }
-            ok = runCatching { sh("pkgs=\"${'$'}(pm list packages $listFlag)\"; $google; true", 30_000) }.isSuccess && ok
+            ok = runCatching { toggleGmsPackages(gmsEnabled) }.isSuccess && ok
             if (ok) applied.writeText(key)
         }
         val tuned = File(guestDir(id), TUNED)
@@ -751,6 +747,32 @@ class ModernEngine(
             vm = moved
             hwBridge?.moveLocation(moved)
             Unit
+        }
+    }
+
+    /** Enables or disables installed Google Services / GApps packages (and force-stops them when disabling). */
+    private suspend fun toggleGmsPackages(enabled: Boolean) {
+        val verb = if (enabled) "enable" else "disable-user --user 0"
+        val listFlag = if (enabled) "-d" else "-e"
+        val stopSuffix = if (enabled) "" else " && am force-stop %s >/dev/null 2>&1"
+        val cmds = GuestProps.GMS_PACKAGES.joinToString("; ") { p ->
+            val stop = if (stopSuffix.isEmpty()) "" else String.format(Locale.ROOT, stopSuffix, p)
+            "echo \"${'$'}pkgs\" | grep -qx package:$p && { pm $verb $p >/dev/null 2>&1$stop; }"
+        }
+        sh("pkgs=\"${'$'}(pm list packages $listFlag)\"; $cmds; true", 30_000)
+    }
+
+    override suspend fun applyGms(vmId: String, enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val v = vm ?: throw IOException("The machine is not running")
+            vm = v.copy(gms = enabled)
+            if (state.value !is VmState.Running) return@runCatching
+            toggleGmsPackages(enabled)
+            // Keep vos.applied cache aligned so the next boot does not re-enable/disable unnecessarily.
+            val rom = Catalog.rom(v.romId)
+            val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) + rom.afterBoot
+            val verb = if (enabled) "enable" else "disable-user --user 0"
+            File(guestDir(vmId), APPLIED).writeText((cmds.map { it.joinToString(" ") } + "gms=$verb").joinToString("\n"))
         }
     }
 

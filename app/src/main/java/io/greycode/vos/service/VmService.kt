@@ -147,6 +147,11 @@ abstract class VmService : Service() {
                     java.io.File(data.getString("hostPath").orEmpty()),
                 ).map { it.path }
                 op == VmProtocol.OP_LAUNCH_APP -> e.launchGuestApp(id, data.getString("pkg").orEmpty()).map { "" }
+                op == VmProtocol.OP_GMS -> {
+                    val enabled = data.getBoolean("enabled", true)
+                    vm = vm?.copy(gms = enabled)
+                    e.applyGms(id, enabled).map { "" }
+                }
                 else -> Result.failure(IllegalArgumentException("Unknown request $op"))
             }
             val reply = android.os.Bundle().apply {
