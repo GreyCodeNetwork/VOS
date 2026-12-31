@@ -56,32 +56,44 @@ object GuestProps {
     ) + COMMON_RUNTIME_COMMANDS
 
     /**
-     * Applied on every boot when the guest lock screen is ON (default): keeps the real lock screen
-     * enabled while turning off container-broken AOD, ambient Doze and virtual-sensor wake loops
-     * that cause black screens or frozen Keyguard on Android 10–17 guests.
+     * Applied when the guest lock screen is ON (default): keeps the real lock screen enabled,
+     * turns off container-broken AOD/Doze/wake-gesture loops, clears stray policy_control flags
+     * that hide the status bar, and restarts SystemUI ONLY when provisioning or locksettings state
+     * actually changed so Keyguard and the status bar stay in sync (fixes the "locked but usable
+     * with hidden status bar" desync on Android 10–17 guests).
      */
-    val LOCKSCREEN_STABILITY_COMMANDS = listOf(
-        listOf("settings", "put", "secure", "doze_always_on", "0"),
-        listOf("settings", "put", "secure", "doze_enabled", "0"),
-        listOf("settings", "put", "secure", "doze_pulse_on_pick_up", "0"),
-        listOf("settings", "put", "secure", "doze_pulse_on_double_tap", "0"),
-        listOf("settings", "put", "secure", "doze_pulse_on_long_press", "0"),
-        listOf("settings", "put", "secure", "wake_gesture_enabled", "0"),
-        listOf("settings", "put", "secure", "lock_screen_show_notifications", "1"),
-        listOf("locksettings", "set-disabled", "false"),
-        listOf("settings", "put", "secure", "lockscreen.disabled", "0"),
-    )
+    const val LOCKSCREEN_STABILITY_SHELL =
+        "changed=0; " +
+            "if [ \"${'$'}(settings get global device_provisioned)\" != \"1\" ] || [ \"${'$'}(settings get secure user_setup_complete)\" != \"1\" ]; then " +
+            "settings put global device_provisioned 1; settings put secure user_setup_complete 1; changed=1; fi; " +
+            "if [ \"${'$'}(settings get secure lockscreen.disabled)\" != \"0\" ] || [ \"${'$'}(locksettings get-disabled 2>/dev/null)\" = \"true\" ]; then " +
+            "locksettings set-disabled false >/dev/null 2>&1; settings put secure lockscreen.disabled 0; changed=1; fi; " +
+            "settings delete global policy_control >/dev/null 2>&1; " +
+            "settings put secure doze_always_on 0; " +
+            "settings put secure doze_enabled 0; " +
+            "settings put secure doze_pulse_on_pick_up 0; " +
+            "settings put secure doze_pulse_on_double_tap 0; " +
+            "settings put secure doze_pulse_on_long_press 0; " +
+            "settings put secure wake_gesture_enabled 0; " +
+            "settings put secure lock_screen_show_notifications 1; " +
+            "if [ \"${'$'}changed\" = \"1\" ]; then " +
+            "cmd statusbar collapse >/dev/null 2>&1; " +
+            "pkill -f com.android.systemui >/dev/null 2>&1; fi; true"
 
-    /** Applied on every boot only if the user explicitly turns on "Disable guest lock screen" in Settings. */
-    val LOCKSCREEN_OFF_COMMANDS = listOf(
-        listOf("locksettings", "set-disabled", "true"),
-        listOf("settings", "put", "secure", "lockscreen.disabled", "1"),
-        listOf("settings", "put", "secure", "lock_screen_lock_after_timeout", "0"),
-        listOf("settings", "put", "system", "screen_off_timeout", "2147483647"),
-        listOf("settings", "put", "global", "stay_on_while_plugged_in", "7"),
-        listOf("svc", "power", "stayon", "true"),
-        listOf("wm", "dismiss-keyguard"),
-    )
+    /** Applied only if the user explicitly turns on "Disable guest lock screen" in Settings. */
+    const val LOCKSCREEN_OFF_SHELL =
+        "changed=0; " +
+            "if [ \"${'$'}(settings get secure lockscreen.disabled)\" != \"1\" ] || [ \"${'$'}(locksettings get-disabled 2>/dev/null)\" != \"true\" ]; then " +
+            "locksettings set-disabled true >/dev/null 2>&1; settings put secure lockscreen.disabled 1; changed=1; fi; " +
+            "settings delete global policy_control >/dev/null 2>&1; " +
+            "settings put secure lock_screen_lock_after_timeout 0; " +
+            "settings put system screen_off_timeout 2147483647; " +
+            "settings put global stay_on_while_plugged_in 7; " +
+            "svc power stayon true >/dev/null 2>&1; " +
+            "wm dismiss-keyguard >/dev/null 2>&1; " +
+            "if [ \"${'$'}changed\" = \"1\" ]; then " +
+            "cmd statusbar collapse >/dev/null 2>&1; " +
+            "pkill -f com.android.systemui >/dev/null 2>&1; fi; true"
 
     /** Google Services / GApps packages toggled by the machine's "Google services" switch (disabled, never removed). */
     val GMS_PACKAGES = listOf(

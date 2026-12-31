@@ -480,21 +480,22 @@ class ModernEngine(
         val h = helper ?: return
         val id = vm?.id ?: return
         val rom = vm?.let { Catalog.rom(it.romId) }
-        val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) +
-            (if (settings.disableGuestLockscreen) GuestProps.LOCKSCREEN_OFF_COMMANDS else GuestProps.LOCKSCREEN_STABILITY_COMMANDS) +
-            rom?.afterBoot.orEmpty()
+        val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) + rom?.afterBoot.orEmpty()
+        val lockKey = if (settings.disableGuestLockscreen) "lock=off-v2" else "lock=on-v2"
         // Google services off: Play Services, GSF, Play Store and companion GApps are disabled (never removed).
         val gmsEnabled = vm?.gms != false
         val verb = if (gmsEnabled) "enable" else "disable-user --user 0"
         // device_config and pm persist across boots and each pm spawns a Java process:
         // run them only when something changed instead of freezing the first 10-20s of every boot.
         val applied = File(guestDir(id), APPLIED)
-        val key = (cmds.map { it.joinToString(" ") } + "gms=$verb").joinToString("\n")
+        val key = (cmds.map { it.joinToString(" ") } + lockKey + "gms=$verb").joinToString("\n")
         if (runCatching { applied.readText() }.getOrNull() != key) {
             var ok = true
             for (cmd in cmds) {
                 ok = runCatching { h.request("exec", id, "8000", *cmd.toTypedArray(), timeoutMs = 10_000).ok }.getOrDefault(false) && ok
             }
+            val lockShell = if (settings.disableGuestLockscreen) GuestProps.LOCKSCREEN_OFF_SHELL else GuestProps.LOCKSCREEN_STABILITY_SHELL
+            ok = runCatching { sh(lockShell, 20_000) }.isSuccess && ok
             ok = runCatching { toggleGmsPackages(gmsEnabled) }.isSuccess && ok
             if (ok) applied.writeText(key)
         }
@@ -777,11 +778,10 @@ class ModernEngine(
             toggleGmsPackages(enabled)
             // Keep vos.applied cache aligned so the next boot does not re-enable/disable unnecessarily.
             val rom = Catalog.rom(v.romId)
-            val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) +
-                (if (settings.disableGuestLockscreen) GuestProps.LOCKSCREEN_OFF_COMMANDS else GuestProps.LOCKSCREEN_STABILITY_COMMANDS) +
-                rom.afterBoot
+            val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) + rom.afterBoot
+            val lockKey = if (settings.disableGuestLockscreen) "lock=off-v2" else "lock=on-v2"
             val verb = if (enabled) "enable" else "disable-user --user 0"
-            File(guestDir(vmId), APPLIED).writeText((cmds.map { it.joinToString(" ") } + "gms=$verb").joinToString("\n"))
+            File(guestDir(vmId), APPLIED).writeText((cmds.map { it.joinToString(" ") } + lockKey + "gms=$verb").joinToString("\n"))
         }
     }
 
