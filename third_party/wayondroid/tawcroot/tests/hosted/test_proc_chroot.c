@@ -21,6 +21,7 @@
 
 #include "errno_neg.h"
 #include "fdtab.h"
+#include "namespace.h"
 #include "path.h"
 #include "proc_shadow.h"
 #include "sysnr.h"
@@ -130,6 +131,10 @@ static const struct { const char *path; int kind; } shadow_paths[] = {
 	{ "/proc/self/net/tcp6",             TAWCROOT_PROC_SHADOW_TCP6 },
 	{ "/sys/fs/selinux/status",          TAWCROOT_PROC_SHADOW_SELINUX_STATUS },
 	{ "/sys/fs/selinux/enforce",         TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE },
+	{ "/sys/fs/selinux/deny_unknown",    TAWCROOT_PROC_SHADOW_SELINUX_DENY_UNKNOWN },
+	{ "/sys/fs/selinux/policyvers",      TAWCROOT_PROC_SHADOW_SELINUX_POLICYVERS },
+	{ "/sys/fs/selinux/mls",             TAWCROOT_PROC_SHADOW_SELINUX_MLS },
+	{ "/sys/fs/selinux/checkreqprot",    TAWCROOT_PROC_SHADOW_SELINUX_CHECKREQPROT },
 };
 #define N_SHADOW_PATHS ((int)(sizeof shadow_paths / sizeof shadow_paths[0]))
 
@@ -249,6 +254,111 @@ test(hosted_proc_shadow_open_stat_lockstep)
 				   &st, 0, 0, 0), 0);
 	}
 
+	th_teardown(&v);
+}
+
+test(hosted_selinuxfs_class_and_tx_synthetic)
+{
+	th_view v;
+	th_setup(&v, "selinux-dyn");
+	uint32_t saved_session = tawcroot_namespace.session;
+	tawcroot_namespace.session |=
+		TAWC_NS_INIT_SESSION | TAWC_NS_CG_WRITE_TRAP | TAWC_NS_READ_TRAP;
+
+	/* Class index lookup for host-blocked Android classes. */
+	long ifd = th_sys(TAWC_SYS_openat, AT_FDCWD,
+			  "/sys/fs/selinux/class/property_service/index",
+			  O_RDONLY | O_CLOEXEC, 0, 0, 0);
+	test_true(ifd >= 0);
+	char buf[256];
+	ssize_t n = read((int)ifd, buf, sizeof buf - 1);
+	test_true(n > 0);
+	buf[n] = 0;
+	test_true(atoi(buf) > 0);
+	test_int_eq(close((int)ifd), 0);
+
+	/* Class perms directory listing + individual perm index read. */
+	long pfd = th_sys(TAWC_SYS_openat, AT_FDCWD,
+			  "/sys/fs/selinux/class/property_service/perms",
+			  O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+	test_true(pfd >= 0);
+	char dbuf[1024];
+	long dn = th_sys(TAWC_SYS_getdents64, pfd, dbuf, sizeof dbuf, 0, 0, 0);
+	test_true(dn > 0);
+	test_int_eq(close((int)pfd), 0);
+
+	long bitfd = th_sys(TAWC_SYS_openat, AT_FDCWD,
+			    "/sys/fs/selinux/class/property_service/perms/set",
+			    O_RDONLY | O_CLOEXEC, 0, 0, 0);
+	test_true(bitfd >= 0);
+	n = read((int)bitfd, buf, sizeof buf - 1);
+	test_true(n > 0);
+	buf[n] = 0;
+	test_true(atoi(buf) > 0);
+	test_int_eq(close((int)bitfd), 0);
+
+	/* libselinux discover_class opens `perms/.` and `perms/..` expecting S_ISDIR. */
+	for (int d = 0; d < 2; d++) {
+		const char *dp = d == 0
+			? "/sys/fs/selinux/class/service_manager/perms/."
+			: "/sys/fs/selinux/class/service_manager/perms/..";
+		long dfd = th_sys(TAWC_SYS_openat, AT_FDCWD, dp,
+				  O_RDONLY | O_CLOEXEC, 0, 0, 0);
+		test_true(dfd >= 0);
+		struct stat mst;
+		test_int_eq(fstat((int)dfd, &mst), 0);
+		test_true(S_ISDIR(mst.st_mode));
+		test_int_eq(close((int)dfd), 0);
+	}
+
+	/* Zygote selinux_android_setcontext writes /proc/thread-self/attr/current. */
+	long curfd = th_sys(TAWC_SYS_openat, AT_FDCWD,
+			    "/proc/thread-self/attr/current",
+			    O_RDWR | O_CLOEXEC, 0, 0, 0);
+	test_true(curfd >= 0);
+	test_int_eq(write((int)curfd, "u:r:system_server:s0", 20), 20);
+	test_int_eq(close((int)curfd), 0);
+
+	/* security_compute_create_raw workflow over /sys/fs/selinux/create. */
+	long cfd = th_sys(TAWC_SYS_openat, AT_FDCWD, "/sys/fs/selinux/create",
+			  O_RDWR | O_CLOEXEC, 0, 0, 0);
+	test_true(cfd >= TAWCROOT_RESERVED_FD_BASE);
+	const char *creq = "u:r:init:s0 u:object_r:apexd_exec:s0 2";
+	test_int_eq(th_sys(TAWC_SYS_write, cfd, creq, strlen(creq), 0, 0, 0),
+		    (long)strlen(creq));
+	n = th_sys(TAWC_SYS_read, cfd, buf, sizeof buf - 1, 0, 0, 0);
+	test_true(n > 0);
+	buf[n] = 0;
+	test_true(strcmp(buf, "u:r:apexd:s0") == 0);
+	test_int_eq(close((int)cfd), 0);
+
+	/* security_compute_av_flags_raw workflow over /sys/fs/selinux/access. */
+	long afd = th_sys(TAWC_SYS_openat, AT_FDCWD, "/sys/fs/selinux/access",
+			  O_RDWR | O_CLOEXEC, 0, 0, 0);
+	test_true(afd >= TAWCROOT_RESERVED_FD_BASE);
+	const char *areq = "u:r:init:s0 u:object_r:default_prop:s0 80";
+	test_int_eq(th_sys(TAWC_SYS_write, afd, areq, strlen(areq), 0, 0, 0),
+		    (long)strlen(areq));
+	n = th_sys(TAWC_SYS_read, afd, buf, sizeof buf - 1, 0, 0, 0);
+	test_true(n > 0);
+	buf[n] = 0;
+	test_true(strncmp(buf, "ffffffff ffffffff ", 18) == 0);
+	test_int_eq(close((int)afd), 0);
+
+	/* security_check_context_raw over /sys/fs/selinux/context. */
+	long xfd = th_sys(TAWC_SYS_openat, AT_FDCWD, "/sys/fs/selinux/context",
+			  O_RDWR | O_CLOEXEC, 0, 0, 0);
+	test_true(xfd >= TAWCROOT_RESERVED_FD_BASE);
+	const char *xreq = "u:r:servicemanager:s0";
+	test_int_eq(th_sys(TAWC_SYS_write, xfd, xreq, strlen(xreq), 0, 0, 0),
+		    (long)strlen(xreq));
+	n = th_sys(TAWC_SYS_read, xfd, buf, sizeof buf - 1, 0, 0, 0);
+	test_true(n == (ssize_t)strlen(xreq));
+	buf[n] = 0;
+	test_true(strcmp(buf, xreq) == 0);
+	test_int_eq(close((int)xfd), 0);
+
+	tawcroot_namespace.session = saved_session;
 	th_teardown(&v);
 }
 

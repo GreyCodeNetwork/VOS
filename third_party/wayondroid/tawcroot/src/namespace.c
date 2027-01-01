@@ -21,6 +21,7 @@
 #include "io.h"
 #include "linkstore.h"
 #include "path_scratch.h"
+#include "proc_shadow.h"
 #include "raw_sys.h"
 #include "tawc_string.h"
 #include "tawc_uapi.h"
@@ -644,6 +645,8 @@ static long namespace_write(const tawcroot_syscall_args *a, ucontext_t *uc)
     if (ne != TAWC_ENOSYS) return ne;
     long cg = tawcroot_cgroup_write((int)a->a, (const void *)a->b, (size_t)a->c);
     if (cg != TAWC_ENOSYS) return cg;
+    long sel = tawcroot_selinux_write((int)a->a, (const void *)a->b, (size_t)a->c);
+    if (sel != TAWC_ENOSYS) return sel;
     if (tawcroot_namespace.user) {
         struct stat st;
         if (!TAWC_RAW(TAWC_SYS_fstat, a->a, (long)&st, 0, 0, 0, 0))

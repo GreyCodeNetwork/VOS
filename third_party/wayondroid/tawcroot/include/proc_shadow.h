@@ -42,11 +42,25 @@ struct statx;
 #define TAWCROOT_PROC_SHADOW_LOADAVG     8  /* /proc/loadavg */
 #define TAWCROOT_PROC_SHADOW_TCP         9
 #define TAWCROOT_PROC_SHADOW_TCP6       10
-#define TAWCROOT_PROC_SHADOW_SELINUX_STATUS  11  /* /sys/fs/selinux/status */
-#define TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE 12  /* /sys/fs/selinux/enforce */
+#define TAWCROOT_PROC_SHADOW_SELINUX_STATUS       11  /* /sys/fs/selinux/status */
+#define TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE      12  /* /sys/fs/selinux/enforce */
 #define TAWCROOT_PROC_SHADOW_SELINUX_DENY_UNKNOWN 13  /* /sys/fs/selinux/deny_unknown */
-#define TAWCROOT_PROC_SHADOW_KIND_MAX   13
+#define TAWCROOT_PROC_SHADOW_SELINUX_POLICYVERS   14  /* /sys/fs/selinux/policyvers */
+#define TAWCROOT_PROC_SHADOW_SELINUX_MLS          15  /* /sys/fs/selinux/mls */
+#define TAWCROOT_PROC_SHADOW_SELINUX_CHECKREQPROT 16  /* /sys/fs/selinux/checkreqprot */
+#define TAWCROOT_PROC_SHADOW_KIND_MAX             16
 int tawcroot_proc_shadow_classify(const char *path);
+
+/* Dynamic /sys/fs/selinux/ paths in --init sessions (class/<c>/{index,perms}
+ * and rw transaction files create/access/context/user). Return TAWC_ENOSYS
+ * when `path` is not one of them. */
+long tawcroot_selinux_open(const char *path, int flags);
+long tawcroot_selinux_stat(const char *path, struct stat *out);
+long tawcroot_selinux_statx(const char *path, unsigned int mask,
+			    struct statx *out);
+long tawcroot_selinux_access(const char *path, int mode);
+long tawcroot_selinux_write(int fd, const void *buf, size_t len);
+long tawcroot_selinux_read(int fd, void *buf, size_t len);
 
 /* Synthesize the shadow fd for a classified kind. Returns the new fd or
  * a synthesizer -errno; TAWCROOT_PROC_SHADOW_NONE is a caller bug and

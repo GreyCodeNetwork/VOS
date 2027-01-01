@@ -28,6 +28,7 @@
 #include <linux/nl80211.h>
 #include <linux/xfrm.h>
 #include "cgroup.h"
+#include "proc_shadow.h"
 #include "errno_neg.h"
 #include "fdtab.h"
 #include "filter.h"
@@ -1579,6 +1580,9 @@ long tawcroot_netemu_call(const tawcroot_syscall_args *a, ucontext_t *uc)
 
 long tawcroot_netemu_read(const tawcroot_syscall_args *a, ucontext_t *uc)
 {
+	long sel = tawcroot_selinux_read((int)a->a, (void *)(uintptr_t)a->b,
+					 (size_t)a->c);
+	if (sel != TAWC_ENOSYS) return sel;
 	long r = tawcroot_netemu_call(a, uc);
 	if (r != TAWC_ENOSYS) return r;
 	if ((r = tawcroot_wait_fd((int)a->a, 1 /*POLLIN*/, uc))) return r;
@@ -1968,8 +1972,12 @@ long tawcroot_netemu_setup(void)
 
 	/* Stub reads and writes go by fd, above the floor; setsockopt
 	 * everywhere (SO_MARK). */
-	if ((e = tawcroot_install_fd_floor_filter(TAWC_SYS_read, 0)) < 0 ||
-	    (e = tawcroot_install_fd_floor_filter(__NR_writev, 0)) < 0) return e;
+	if (!(tawcroot_namespace.session & TAWC_NS_READ_TRAP)) {
+		if ((e = tawcroot_install_fd_floor_filter(TAWC_SYS_read, 0)) < 0)
+			return e;
+		tawcroot_namespace.session |= TAWC_NS_READ_TRAP;
+	}
+	if ((e = tawcroot_install_fd_floor_filter(__NR_writev, 0)) < 0) return e;
 	if (!(ns->session & TAWC_NS_CG_WRITE_TRAP)) {
 		if ((e = tawcroot_install_fd_floor_filter(TAWC_SYS_write, 0)) < 0) return e;
 		ns->session |= TAWC_NS_CG_WRITE_TRAP;

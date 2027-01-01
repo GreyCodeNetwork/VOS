@@ -6,9 +6,12 @@
 #include <sys/stat.h>
 
 #include "errno_neg.h"
+#include "fdtab.h"
+#include "filter.h"
 #include "io.h"
 #include "loader_map.h"
 #include "path.h"
+#include "path_scratch.h"
 #include "proc_rewrite.h"
 #include "namespace.h"
 #include "proc_shadow.h"
@@ -18,19 +21,26 @@
 #include "sysnr.h"
 #include "tawc_string.h"
 #include "tawc_uapi.h"
+#include "usercopy.h"
 
-/* Fast-out: can this fd-relative path compose into a /proc/<x> path we
- * shadow or reverse-translate? Every such path ends in one of a few
- * leaf names (or a numeric fd for /proc/<pid>/fd/<n>) whatever the
- * dirfd, so test the last component. Library names, dotfiles and the
- * rest of ordinary fd-relative traffic skip the readlinkat. */
+/* Fast-out: can this fd-relative path compose into a /proc/<x> or
+ * /sys/fs/selinux/<x> path we shadow or reverse-translate? Every such
+ * path ends in one of a few leaf names (or a numeric fd for
+ * /proc/<pid>/fd/<n>) whatever the dirfd, so test the last component.
+ * Library names, dotfiles and the rest of ordinary fd-relative traffic
+ * skip the readlinkat. */
 int tawcroot_could_be_proc_relative(const char *p)
 {
 	static const char *const leaves[] = {
 		"maps", "stat", "version", "uptime", "loadavg", "devices",
 		"tcp", "tcp6", "overflowuid", "overflowgid",
 		"exe", "cwd", "root",
+		"status", "enforce", "deny_unknown", "policyvers", "mls",
+		"checkreqprot", "class", "index", "perms", "create", "access",
+		"context", "user",
 	};
+	if (tawc_starts_with(p, "class/") || tawc_starts_with(p, "perms/"))
+		return 1;
 	const char *leaf = p;
 	for (const char *q = p; *q; q++)
 		if (*q == '/' && q[1]) leaf = q + 1;
@@ -363,15 +373,21 @@ int tawcroot_proc_shadow_classify(const char *path)
 	 * userspace (installd, libselinux's status page) gives up without
 	 * them. The guest's policy is enforced by nothing, so: permissive. */
 	if (tawc_starts_with(path, "/sys/fs/selinux/")) {
-		if (tawc_streq(path + 16, "status"))
+		const char *rel = path + 16;
+		if (tawc_streq(rel, "status"))
 			return TAWCROOT_PROC_SHADOW_SELINUX_STATUS;
-		if (tawc_streq(path + 16, "enforce"))
+		if (tawc_streq(rel, "enforce"))
 			return TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE;
-		/* Android 10 looks up the classes of its property
-		 * permissions here, and refuses every property without this. */
-		if (tawc_streq(path + 16, "deny_unknown") &&
-		    (tawcroot_namespace.session & TAWC_NS_INIT_SESSION))
+		/* Android 10+ looks up permissions here, and permissive
+		 * mode / missing classes depend on allow-unknown = 0. */
+		if (tawc_streq(rel, "deny_unknown"))
 			return TAWCROOT_PROC_SHADOW_SELINUX_DENY_UNKNOWN;
+		if (tawc_streq(rel, "policyvers"))
+			return TAWCROOT_PROC_SHADOW_SELINUX_POLICYVERS;
+		if (tawc_streq(rel, "mls"))
+			return TAWCROOT_PROC_SHADOW_SELINUX_MLS;
+		if (tawc_streq(rel, "checkreqprot"))
+			return TAWCROOT_PROC_SHADOW_SELINUX_CHECKREQPROT;
 		return TAWCROOT_PROC_SHADOW_NONE;
 	}
 	if (!tawc_starts_with(path, "/proc/"))
@@ -748,6 +764,12 @@ long tawcroot_proc_shadow_open(int kind)
 		return memfd_from_bytes("tawcroot-selinux-enforce", "0", 1);
 	case TAWCROOT_PROC_SHADOW_SELINUX_DENY_UNKNOWN:
 		return memfd_from_bytes("tawcroot-selinux-deny-unknown", "0", 1);
+	case TAWCROOT_PROC_SHADOW_SELINUX_POLICYVERS:
+		return memfd_from_bytes("tawcroot-selinux-policyvers", "33", 2);
+	case TAWCROOT_PROC_SHADOW_SELINUX_MLS:
+		return memfd_from_bytes("tawcroot-selinux-mls", "1", 1);
+	case TAWCROOT_PROC_SHADOW_SELINUX_CHECKREQPROT:
+		return memfd_from_bytes("tawcroot-selinux-checkreqprot", "0", 1);
 	default:
 		return TAWC_EINVAL;
 	}
@@ -867,4 +889,533 @@ long tawcroot_proc_shadow_access(int kind, int mode)
 	 * so there is no NOFOLLOW variant to consider. */
 	if (mode & (2 /*W_OK*/ | 1 /*X_OK*/)) return TAWC_EACCES;
 	return 0;
+}
+
+/* ---- dynamic selinuxfs (class/<name> and rw transactions) -----------
+ *
+ * Host SELinux on strict devices (e.g. ColorOS 17) denies untrusted_app
+ * access to /sys/fs/selinux/class/<c>/{index,perms} and the rw transaction
+ * nodes (/sys/fs/selinux/{create,access,context,user}). Without them,
+ * stock AOSP init logs "Unknown class property_service" and aborts in
+ * ComputeContextFromExecutable ("Could not get process context") before
+ * apexd-bootstrap or servicemanager can start.
+ */
+
+#define SELINUX_DYN_NONE            0
+#define SELINUX_DYN_TX_CREATE       1
+#define SELINUX_DYN_TX_ACCESS       2
+#define SELINUX_DYN_TX_CONTEXT      3
+#define SELINUX_DYN_TX_USER         4
+#define SELINUX_DYN_CLASS_ROOT      5
+#define SELINUX_DYN_CLASS_DIR       6
+#define SELINUX_DYN_CLASS_INDEX     7
+#define SELINUX_DYN_CLASS_PERMS     8
+#define SELINUX_DYN_CLASS_PERM_FILE 9
+
+static int selinux_eq_span(const char *a, size_t alen, const char *b)
+{
+	size_t i = 0;
+	while (i < alen && b[i] && a[i] == b[i]) i++;
+	return i == alen && b[i] == 0;
+}
+
+static unsigned int selinux_djb2(const char *s, size_t n)
+{
+	unsigned int h = 5381U;
+	for (size_t i = 0; i < n; i++)
+		h = ((h << 5) + h) + (unsigned char)s[i];
+	return h;
+}
+
+static int valid_seg(const char *s, size_t n)
+{
+	if (!n) return 0;
+	if (n == 1 && s[0] == '.') return 0;
+	if (n == 2 && s[0] == '.' && s[1] == '.') return 0;
+	return 1;
+}
+
+static int classify_selinux_dyn(const char *path,
+				const char **leaf_out, size_t *leaf_len)
+{
+	*leaf_out = NULL;
+	*leaf_len = 0;
+	if (!path || !tawc_starts_with(path, "/sys/fs/selinux/"))
+		return SELINUX_DYN_NONE;
+	const char *rel = path + 16;
+	if (tawc_streq(rel, "create"))  return SELINUX_DYN_TX_CREATE;
+	if (tawc_streq(rel, "access"))  return SELINUX_DYN_TX_ACCESS;
+	if (tawc_streq(rel, "context")) return SELINUX_DYN_TX_CONTEXT;
+	if (tawc_streq(rel, "user"))    return SELINUX_DYN_TX_USER;
+
+	if (!tawc_starts_with(rel, "class")) return SELINUX_DYN_NONE;
+	rel += 5;
+	if (*rel == 0 || (*rel == '/' && rel[1] == 0))
+		return SELINUX_DYN_CLASS_ROOT;
+	if (*rel != '/') return SELINUX_DYN_NONE;
+	rel++;
+
+	const char *cls = rel;
+	size_t clen = 0;
+	while (cls[clen] && cls[clen] != '/') clen++;
+	if (!valid_seg(cls, clen)) return SELINUX_DYN_NONE;
+	rel = cls + clen;
+	if (*rel == 0 || (*rel == '/' && rel[1] == 0)) {
+		*leaf_out = cls;
+		*leaf_len = clen;
+		return SELINUX_DYN_CLASS_DIR;
+	}
+	rel++;
+	if (tawc_streq(rel, "index")) {
+		*leaf_out = cls;
+		*leaf_len = clen;
+		return SELINUX_DYN_CLASS_INDEX;
+	}
+	if (tawc_streq(rel, "perms") || tawc_streq(rel, "perms/")) {
+		*leaf_out = cls;
+		*leaf_len = clen;
+		return SELINUX_DYN_CLASS_PERMS;
+	}
+	if (!tawc_starts_with(rel, "perms/")) return SELINUX_DYN_NONE;
+	rel += 6;
+	if (tawc_streq(rel, ".")) {
+		*leaf_out = cls;
+		*leaf_len = clen;
+		return SELINUX_DYN_CLASS_PERMS;
+	}
+	if (tawc_streq(rel, "..")) {
+		*leaf_out = cls;
+		*leaf_len = clen;
+		return SELINUX_DYN_CLASS_DIR;
+	}
+	size_t plen = tawc_strlen(rel);
+	for (size_t i = 0; i < plen; i++)
+		if (rel[i] == '/') return SELINUX_DYN_NONE;
+	if (!valid_seg(rel, plen)) return SELINUX_DYN_NONE;
+	*leaf_out = rel;
+	*leaf_len = plen;
+	return SELINUX_DYN_CLASS_PERM_FILE;
+}
+
+static unsigned int selinux_class_index(const char *cls, size_t n)
+{
+	static const struct { const char *name; unsigned int idx; } known[] = {
+		{ "filesystem",         5 },
+		{ "file",               6 },
+		{ "dir",                7 },
+		{ "lnk_file",           9 },
+		{ "chr_file",          10 },
+		{ "blk_file",          11 },
+		{ "sock_file",         12 },
+		{ "fifo_file",         13 },
+		{ "process",            2 },
+		{ "capability",        30 },
+		{ "capability2",       31 },
+		{ "property_service",  80 },
+		{ "service_manager",   81 },
+		{ "hwservice_manager", 82 },
+		{ "vndservice_manager",83 },
+		{ "binder",            84 },
+		{ "keystore_key",      85 },
+		{ "keystore2_key",     86 },
+		{ "zygote",            87 },
+	};
+	for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) {
+		if (selinux_eq_span(cls, n, known[i].name))
+			return known[i].idx;
+	}
+	return 100U + (selinux_djb2(cls, n) % 4000U);
+}
+
+static const char *const selinux_common_perms[] = {
+	"set", "find", "add", "list", "read", "write",
+	"open", "execute", "getattr", "setattr", "create", "unlink",
+	"rename", "transition", "sigchld", "call", "transfer", "get",
+	"use", "lock", "ioctl", "map", "mounton", "append",
+};
+
+static unsigned int selinux_perm_bit(const char *perm, size_t n)
+{
+	for (size_t i = 0; i < sizeof selinux_common_perms / sizeof selinux_common_perms[0]; i++) {
+		if (selinux_eq_span(perm, n, selinux_common_perms[i]))
+			return (unsigned int)(i + 1U);
+	}
+	return 25U + (selinux_djb2(perm, n) % 7U);
+}
+
+static long memfd_uint(const char *name, unsigned int v)
+{
+	char buf[24];
+	size_t pos = 0;
+	if (tawc_str_append_dec(buf, sizeof buf, &pos, (long)v))
+		return TAWC_EFAULT;
+	return memfd_from_bytes(name, buf, pos);
+}
+
+static uint64_t selinux_perms_dev;
+static uint64_t selinux_perms_ino;
+
+static void ensure_guest_dev_dir(struct tawcroot_path_scratch *scratch)
+{
+	tawcroot_path_result dr = tawcroot_path_translate(
+		"/dev", scratch->buf[1], TAWCROOT_PATH_SCRATCH_SIZE,
+		TAWCROOT_PATH_PARENT_CREATE, TAWCROOT_PATH_INTENT_CREATE);
+	if (!dr.err) {
+		const char *dleaf = *scratch->buf[1] ? scratch->buf[1] : ".";
+		(void)TAWC_RAW(TAWC_SYS_mkdirat, dr.base_fd, (long)dleaf, 0755,
+			       0, 0, 0);
+	}
+}
+
+static long open_selinux_stub_dir(int with_perms, int flags)
+{
+	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+	const char *guest_dir = with_perms
+		? "/dev/.tawc_selinux_perms" : "/dev/.tawc_selinux_empty";
+	tawcroot_path_result r = tawcroot_path_translate(
+		guest_dir, scratch->buf[0], TAWCROOT_PATH_SCRATCH_SIZE,
+		TAWCROOT_PATH_PARENT_CREATE, TAWCROOT_PATH_INTENT_CREATE);
+	if (r.err == TAWC_ENOENT) {
+		ensure_guest_dev_dir(scratch);
+		r = tawcroot_path_translate(
+			guest_dir, scratch->buf[0], TAWCROOT_PATH_SCRATCH_SIZE,
+			TAWCROOT_PATH_PARENT_CREATE,
+			TAWCROOT_PATH_INTENT_CREATE);
+	}
+	if (r.err) return r.err;
+	const char *leaf = *scratch->buf[0] ? scratch->buf[0] : ".";
+	long m = TAWC_RAW(TAWC_SYS_mkdirat, r.base_fd, (long)leaf, 0755,
+			  0, 0, 0);
+	if (m == TAWC_ENOENT) {
+		ensure_guest_dev_dir(scratch);
+		m = TAWC_RAW(TAWC_SYS_mkdirat, r.base_fd, (long)leaf, 0755,
+			     0, 0, 0);
+	}
+	if (m < 0 && m != TAWC_EEXIST) return m;
+	long fd = tawc_openat(r.base_fd, leaf,
+			      O_RDONLY | O_DIRECTORY | (flags & O_CLOEXEC), 0);
+	if (fd < 0) return fd;
+	if (with_perms) {
+		struct stat st;
+		if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) == 0 &&
+		    ((uint64_t)st.st_dev != __atomic_load_n(&selinux_perms_dev, __ATOMIC_ACQUIRE) ||
+		     (uint64_t)st.st_ino != __atomic_load_n(&selinux_perms_ino, __ATOMIC_ACQUIRE))) {
+			for (size_t i = 0;
+			     i < sizeof selinux_common_perms / sizeof selinux_common_perms[0];
+			     i++) {
+				long pfd = tawc_openat((int)fd, selinux_common_perms[i],
+						       O_WRONLY | O_CREAT | O_CLOEXEC,
+						       0444);
+				if (pfd >= 0) tawc_close((int)pfd);
+			}
+			__atomic_store_n(&selinux_perms_dev, (uint64_t)st.st_dev, __ATOMIC_RELEASE);
+			__atomic_store_n(&selinux_perms_ino, (uint64_t)st.st_ino, __ATOMIC_RELEASE);
+		}
+	}
+	return fd;
+}
+
+/* Per-process open transaction slots for /sys/fs/selinux/{create,access,context,user}. */
+#define SELINUX_TX_SLOTS 32
+struct selinux_tx_slot {
+	int fd;
+	int kind;
+	uint64_t dev;
+	uint64_t ino;
+	size_t len;
+	size_t off;
+	char resp[256];
+};
+static struct selinux_tx_slot selinux_tx_slots[SELINUX_TX_SLOTS];
+
+static long ensure_selinux_tx_traps(void)
+{
+	if (!(tawcroot_namespace.session & TAWC_NS_CG_WRITE_TRAP)) {
+		long e = tawcroot_install_fd_floor_filter(TAWC_SYS_write, 0);
+		if (e < 0) return e;
+		tawcroot_namespace.session |= TAWC_NS_CG_WRITE_TRAP;
+	}
+	if (!(tawcroot_namespace.session & TAWC_NS_READ_TRAP)) {
+		long e = tawcroot_install_fd_floor_filter(TAWC_SYS_read, 0);
+		if (e < 0) return e;
+		tawcroot_namespace.session |= TAWC_NS_READ_TRAP;
+	}
+	return 0;
+}
+
+static long open_selinux_tx(int kind, int flags)
+{
+	long e = ensure_selinux_tx_traps();
+	if (e < 0) return e;
+	long mfd = tawc_memfd_create("tawcroot-selinux-tx", 1U);
+	if (mfd < 0) return mfd;
+	long hi = tawc_fcntl((int)mfd,
+			     (flags & O_CLOEXEC) ? F_DUPFD_CLOEXEC : F_DUPFD,
+			     TAWCROOT_RESERVED_FD_BASE);
+	tawc_close((int)mfd);
+	if (hi < 0) return hi;
+
+	struct stat st;
+	if (TAWC_RAW(TAWC_SYS_fstat, hi, (long)&st, 0, 0, 0, 0) < 0) {
+		tawc_close((int)hi);
+		return TAWC_EIO;
+	}
+	for (size_t i = 0; i < SELINUX_TX_SLOTS; i++) {
+		int cur = __atomic_load_n(&selinux_tx_slots[i].fd, __ATOMIC_ACQUIRE);
+		if (cur == -1) continue;
+		if (cur > 0) {
+			struct stat old;
+			if (TAWC_RAW(TAWC_SYS_fstat, cur, (long)&old, 0, 0, 0, 0) == 0 &&
+			    (uint64_t)old.st_dev == selinux_tx_slots[i].dev &&
+			    (uint64_t)old.st_ino == selinux_tx_slots[i].ino)
+				continue;
+		}
+		if (!__atomic_compare_exchange_n(&selinux_tx_slots[i].fd, &cur, -1, 0,
+						 __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+			continue;
+		selinux_tx_slots[i].kind = kind;
+		selinux_tx_slots[i].dev = (uint64_t)st.st_dev;
+		selinux_tx_slots[i].ino = (uint64_t)st.st_ino;
+		selinux_tx_slots[i].len = 0;
+		selinux_tx_slots[i].off = 0;
+		selinux_tx_slots[i].resp[0] = 0;
+		__atomic_store_n(&selinux_tx_slots[i].fd, (int)hi, __ATOMIC_RELEASE);
+		return hi;
+	}
+	tawc_close((int)hi);
+	return TAWC_EMFILE;
+}
+
+static struct selinux_tx_slot *find_selinux_tx(int fd)
+{
+	if (fd < TAWCROOT_RESERVED_FD_BASE ||
+	    !(tawcroot_namespace.session & TAWC_NS_INIT_SESSION))
+		return NULL;
+	struct stat st;
+	if (TAWC_RAW(TAWC_SYS_fstat, fd, (long)&st, 0, 0, 0, 0) < 0)
+		return NULL;
+	for (size_t i = 0; i < SELINUX_TX_SLOTS; i++) {
+		int cur = __atomic_load_n(&selinux_tx_slots[i].fd, __ATOMIC_ACQUIRE);
+		if (cur == fd &&
+		    selinux_tx_slots[i].dev == (uint64_t)st.st_dev &&
+		    selinux_tx_slots[i].ino == (uint64_t)st.st_ino)
+			return &selinux_tx_slots[i];
+	}
+	return NULL;
+}
+
+/* Parse `<scon> <tcon> <class>` and synthesize a transitioned domain context
+ * (distinct from `scon`, because init rejects unchanged process domains in
+ * ComputeContextFromExecutable). */
+static void compute_create_reply(const char *req, char *out, size_t cap)
+{
+	const char *p = req;
+	while (*p == ' ' || *p == '\t') p++;
+	const char *scon = p;
+	while (*p && *p != ' ' && *p != '\t' && *p != '\n') p++;
+	size_t slen = (size_t)(p - scon);
+
+	while (*p == ' ' || *p == '\t') p++;
+	const char *tcon = p;
+	while (*p && *p != ' ' && *p != '\t' && *p != '\n') p++;
+	size_t tlen = (size_t)(p - tcon);
+
+	const char *user = NULL, *type = NULL, *mls = NULL;
+	size_t ulen = 0, tylen = 0, mlen = 0;
+	/* Locate `<user>:<role>:<type>[:<mls>]` in tcon. */
+	size_t colons[3] = { 0, 0, 0 };
+	int nc = 0;
+	for (size_t i = 0; i < tlen && nc < 3; i++) {
+		if (tcon[i] == ':') colons[nc++] = i;
+	}
+	if (nc >= 2) {
+		user = tcon;
+		ulen = colons[0];
+		type = tcon + colons[1] + 1;
+		size_t tend = (nc >= 3) ? colons[2] : tlen;
+		tylen = tend - (colons[1] + 1);
+		if (nc >= 3) {
+			mls = tcon + colons[2];
+			mlen = tlen - colons[2];
+		}
+		if (tylen > 5 && selinux_eq_span(type + tylen - 5, 5, "_exec"))
+			tylen -= 5;
+	}
+
+	out[0] = 0;
+	size_t pos = 0;
+	if (user && ulen > 0 && type && tylen > 0 &&
+	    pos + ulen + 3 + tylen + (mlen ? mlen : 3) < cap) {
+		memcpy(out + pos, user, ulen); pos += ulen;
+		memcpy(out + pos, ":r:", 3);   pos += 3;
+		memcpy(out + pos, type, tylen); pos += tylen;
+		if (mlen > 0) {
+			memcpy(out + pos, mls, mlen); pos += mlen;
+		} else {
+			memcpy(out + pos, ":s0", 3); pos += 3;
+		}
+		out[pos] = 0;
+	}
+	if (!pos || selinux_eq_span(scon, slen, out)) {
+		const char *fb = selinux_eq_span(scon, slen, "u:r:vos_domain:s0")
+			? "u:r:vos_service:s0" : "u:r:vos_domain:s0";
+		(void)tawc_str_copy(out, cap, fb);
+	}
+}
+
+static int has_colon(const char *s, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		if (s[i] == ':') return 1;
+	return 0;
+}
+
+__attribute__((noinline))
+static long apply_selinux_tx_write(struct selinux_tx_slot *slot,
+				   const void *buf, size_t len)
+{
+	char req[384];
+	size_t n = len < sizeof req - 1 ? len : sizeof req - 1;
+	if (n && tawc_copy_from_guest(req, n, buf) < 0)
+		return TAWC_EFAULT;
+	req[n] = 0;
+	size_t slen = n;
+	while (slen > 0 && (req[slen - 1] == 0 || req[slen - 1] == '\n' ||
+			    req[slen - 1] == ' '))
+		slen--;
+	req[slen] = 0;
+
+	if (slot->kind == SELINUX_DYN_TX_ACCESS) {
+		(void)tawc_str_copy(slot->resp, sizeof slot->resp,
+				     "ffffffff ffffffff 0 ffffffff 0 0");
+	} else if (slot->kind == SELINUX_DYN_TX_CREATE) {
+		compute_create_reply(req, slot->resp, sizeof slot->resp);
+	} else if (slot->kind == SELINUX_DYN_TX_CONTEXT) {
+		if (!has_colon(req, slen)) return TAWC_EINVAL;
+		(void)tawc_str_copy(slot->resp, sizeof slot->resp, req);
+	} else if (slot->kind == SELINUX_DYN_TX_USER) {
+		(void)tawc_str_copy(slot->resp, sizeof slot->resp, "u:r:vos_domain:s0");
+	} else {
+		return TAWC_EINVAL;
+	}
+	slot->len = tawc_strlen(slot->resp);
+	slot->off = 0;
+	return (long)len;
+}
+
+long tawcroot_selinux_open(const char *path, int flags)
+{
+	if (!(tawcroot_namespace.session & TAWC_NS_INIT_SESSION) ||
+	    (flags & O_PATH))
+		return TAWC_ENOSYS;
+	const char *leaf;
+	size_t llen;
+	int kind = classify_selinux_dyn(path, &leaf, &llen);
+	if (kind == SELINUX_DYN_NONE) return TAWC_ENOSYS;
+
+	if (kind == SELINUX_DYN_CLASS_ROOT || kind == SELINUX_DYN_CLASS_DIR ||
+	    kind == SELINUX_DYN_CLASS_PERMS) {
+		if ((flags & O_ACCMODE) != O_RDONLY) return TAWC_EACCES;
+		return open_selinux_stub_dir(kind == SELINUX_DYN_CLASS_PERMS, flags);
+	}
+	if (flags & O_DIRECTORY) return TAWC_ENOTDIR;
+	if (kind == SELINUX_DYN_CLASS_INDEX) {
+		if ((flags & O_ACCMODE) != O_RDONLY) return TAWC_EACCES;
+		return memfd_uint("tawcroot-selinux-class-index",
+				  selinux_class_index(leaf, llen));
+	}
+	if (kind == SELINUX_DYN_CLASS_PERM_FILE) {
+		if ((flags & O_ACCMODE) != O_RDONLY) return TAWC_EACCES;
+		return memfd_uint("tawcroot-selinux-class-perm",
+				  selinux_perm_bit(leaf, llen));
+	}
+	return open_selinux_tx(kind, flags);
+}
+
+static int selinux_dyn_is_dir(int kind)
+{
+	return kind == SELINUX_DYN_CLASS_ROOT ||
+	       kind == SELINUX_DYN_CLASS_DIR ||
+	       kind == SELINUX_DYN_CLASS_PERMS;
+}
+
+static int selinux_dyn_mode(int kind)
+{
+	if (selinux_dyn_is_dir(kind)) return S_IFDIR | 0555;
+	if (kind >= SELINUX_DYN_TX_CREATE && kind <= SELINUX_DYN_TX_USER)
+		return S_IFREG | 0666;
+	return S_IFREG | 0444;
+}
+
+long tawcroot_selinux_stat(const char *path, struct stat *out)
+{
+	if (!(tawcroot_namespace.session & TAWC_NS_INIT_SESSION))
+		return TAWC_ENOSYS;
+	const char *leaf;
+	size_t llen;
+	int kind = classify_selinux_dyn(path, &leaf, &llen);
+	if (kind == SELINUX_DYN_NONE) return TAWC_ENOSYS;
+
+	long r = tawcroot_proc_shadow_stat(TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE, out);
+	if (r < 0) return r;
+	out->st_ino = (__typeof__(out->st_ino))(
+		0x7a77c0010000UL + (unsigned long)kind +
+		(leaf ? (unsigned long)(selinux_djb2(leaf, llen) & 0xffffU) * 16UL : 0UL));
+	out->st_mode = (__typeof__(out->st_mode))selinux_dyn_mode(kind);
+	out->st_nlink = selinux_dyn_is_dir(kind) ? 2 : 1;
+	return 0;
+}
+
+long tawcroot_selinux_statx(const char *path, unsigned int mask,
+			    struct statx *out)
+{
+	if (!(tawcroot_namespace.session & TAWC_NS_INIT_SESSION))
+		return TAWC_ENOSYS;
+	const char *leaf;
+	size_t llen;
+	int kind = classify_selinux_dyn(path, &leaf, &llen);
+	if (kind == SELINUX_DYN_NONE) return TAWC_ENOSYS;
+
+	long r = tawcroot_proc_shadow_statx(TAWCROOT_PROC_SHADOW_SELINUX_ENFORCE,
+					    mask, out);
+	if (r < 0) return r;
+	out->stx_ino = 0x7a77c0010000ULL + (unsigned long long)kind +
+		(leaf ? (unsigned long long)(selinux_djb2(leaf, llen) & 0xffffU) * 16ULL : 0ULL);
+	out->stx_mode = (uint16_t)selinux_dyn_mode(kind);
+	out->stx_nlink = selinux_dyn_is_dir(kind) ? 2 : 1;
+	return 0;
+}
+
+long tawcroot_selinux_access(const char *path, int mode)
+{
+	if (!(tawcroot_namespace.session & TAWC_NS_INIT_SESSION))
+		return TAWC_ENOSYS;
+	const char *leaf;
+	size_t llen;
+	int kind = classify_selinux_dyn(path, &leaf, &llen);
+	if (kind == SELINUX_DYN_NONE) return TAWC_ENOSYS;
+	if (selinux_dyn_is_dir(kind))
+		return (mode & 2 /*W_OK*/) ? TAWC_EACCES : 0;
+	if (kind >= SELINUX_DYN_TX_CREATE && kind <= SELINUX_DYN_TX_USER)
+		return (mode & 1 /*X_OK*/) ? TAWC_EACCES : 0;
+	return (mode & (2 /*W_OK*/ | 1 /*X_OK*/)) ? TAWC_EACCES : 0;
+}
+
+long tawcroot_selinux_write(int fd, const void *buf, size_t len)
+{
+	struct selinux_tx_slot *slot = find_selinux_tx(fd);
+	if (!slot) return TAWC_ENOSYS;
+	return apply_selinux_tx_write(slot, buf, len);
+}
+
+long tawcroot_selinux_read(int fd, void *buf, size_t len)
+{
+	struct selinux_tx_slot *slot = find_selinux_tx(fd);
+	if (!slot) return TAWC_ENOSYS;
+	size_t avail = slot->off < slot->len ? slot->len - slot->off : 0;
+	size_t n = len < avail ? len : avail;
+	if (n > 0 && tawc_copy_to_guest(buf, slot->resp + slot->off, n) < 0)
+		return TAWC_EFAULT;
+	slot->off += n;
+	return (long)n;
 }

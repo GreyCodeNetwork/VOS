@@ -97,19 +97,25 @@ static int classify_shm(const char *local_path, const char **name_out)
  * One helper, four call sites (openat + the three metadata handlers),
  * so the open and metadata surfaces cannot drift on the fd-relative
  * form the way they once drifted on the absolute one. */
-static int proc_shadow_classify_at(struct tawcroot_path_scratch *scratch,
-				   int dirfd, const char *path)
+static const char *proc_shadow_abs_path(struct tawcroot_path_scratch *scratch,
+					int dirfd, const char *path)
 {
-	int kind = tawcroot_proc_shadow_classify(path);
-	if (kind != TAWCROOT_PROC_SHADOW_NONE) return kind;
-	if (dirfd == AT_FDCWD || path[0] == '/' ||
-	    !tawcroot_could_be_proc_relative(path))
-		return TAWCROOT_PROC_SHADOW_NONE;
+	if (path[0] == '/') return path;
+	if (dirfd == AT_FDCWD || !tawcroot_could_be_proc_relative(path))
+		return NULL;
 	char *composed = scratch->buf[2];
 	if (tawcroot_compose_fd_relative(dirfd, path, composed,
 					 TAWCROOT_PATH_SCRATCH_SIZE) <= 0)
-		return TAWCROOT_PROC_SHADOW_NONE;
-	return tawcroot_proc_shadow_classify(composed);
+		return NULL;
+	return composed;
+}
+
+static int proc_shadow_classify_at(struct tawcroot_path_scratch *scratch,
+				   int dirfd, const char *path)
+{
+	const char *abs = proc_shadow_abs_path(scratch, dirfd, path);
+	return abs ? tawcroot_proc_shadow_classify(abs)
+		   : TAWCROOT_PROC_SHADOW_NONE;
 }
 
 /* Fetch the guest path once into scratch->buf[slot] for a handler that
@@ -365,7 +371,11 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	    (tawcroot_namespace.session & TAWC_NS_INIT_SESSION) &&
 	    tawc_starts_with(path, "/proc/")) {
 		static const char *const attr_tails[] = {
-			"/attr/exec", "/attr/fscreate", "/attr/keycreate", "/attr/sockcreate",
+			"/attr/current", "/attr/exec", "/attr/fscreate",
+			"/attr/keycreate", "/attr/sockcreate", "/attr/prev",
+			"/attr/selinux/current", "/attr/selinux/exec",
+			"/attr/selinux/fscreate", "/attr/selinux/keycreate",
+			"/attr/selinux/sockcreate", "/attr/selinux/prev",
 		};
 		const size_t plen = tawc_strlen(path);
 		for (size_t ai = 0; ai < sizeof attr_tails / sizeof attr_tails[0]; ++ai) {
@@ -373,6 +383,13 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 			if (plen > tl && tawc_streq(path + plen - tl, attr_tails[ai]))
 				return tawc_memfd_create("tawcroot-selinux-attr",
 							 (flags & O_CLOEXEC) ? 1U : 0U);
+		}
+	}
+	{
+		const char *abs = proc_shadow_abs_path(scratch, dirfd, path);
+		if (abs) {
+			long sel = tawcroot_selinux_open(abs, flags);
+			if (sel != TAWC_ENOSYS) return sel;
 		}
 	}
 
@@ -740,6 +757,13 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 			long r = tawcroot_proc_shadow_stat(kind, &local);
 			if (r < 0) return r;
 			return finish_stat(0, &local, out);
+		}
+		const char *abs = proc_shadow_abs_path(scratch, dirfd,
+						       scratch->buf[0]);
+		if (abs) {
+			long r = tawcroot_selinux_stat(abs, &local);
+			if (r != TAWC_ENOSYS)
+				return r < 0 ? r : finish_stat(0, &local, out);
 		}
 	}
 
@@ -1260,6 +1284,12 @@ static long handle_faccessat(const tawcroot_syscall_args *args, ucontext_t *uc)
 						   scratch->buf[0]);
 		if (kind != TAWCROOT_PROC_SHADOW_NONE)
 			return tawcroot_proc_shadow_access(kind, mode);
+		const char *abs = proc_shadow_abs_path(scratch, dirfd,
+						       scratch->buf[0]);
+		if (abs) {
+			long r = tawcroot_selinux_access(abs, mode);
+			if (r != TAWC_ENOSYS) return r;
+		}
 	}
 
 	/* W_OK probes declare write intent: the kernel answers EROFS for
@@ -2060,6 +2090,13 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 							    &local);
 			if (r < 0) return r;
 			return finish_statx(0, &local, out);
+		}
+		const char *abs = proc_shadow_abs_path(scratch, dirfd,
+						       scratch->buf[0]);
+		if (abs) {
+			long r = tawcroot_selinux_statx(abs, mask, &local);
+			if (r != TAWC_ENOSYS)
+				return r < 0 ? r : finish_statx(0, &local, out);
 		}
 	}
 

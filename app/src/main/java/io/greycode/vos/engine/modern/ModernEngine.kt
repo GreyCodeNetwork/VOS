@@ -131,7 +131,11 @@ class ModernEngine(
     private fun effectiveRom(v: VmConfig): Catalog.Rom {
         val base = Catalog.rom(v.romId)
         if (base.source != Catalog.Source.Import) return base
-        val sdk = v.customSdk ?: CustomRomInstaller.readManifestApiLevel(guestDir(v.id)) ?: base.sdk
+        val dir = guestDir(v.id)
+        val sdk = v.customSdk
+            ?: GuestProps.readRootfsSdk(dir)
+            ?: CustomRomInstaller.readManifestApiLevel(dir)
+            ?: base.sdk
         return base.copy(sdk = sdk)
     }
 

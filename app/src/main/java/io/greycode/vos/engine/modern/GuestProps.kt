@@ -172,6 +172,25 @@ object GuestProps {
 
     fun release(sdk: Int) = when (sdk) { 29 -> "10"; 30 -> "11"; 31, 32 -> "12"; 34 -> "14"; 35 -> "15"; 36 -> "16"; 37 -> "17"; else -> "13" }
 
+    /** Reads the guest's SDK version from an unpacked rootfs build.prop when present. */
+    fun readRootfsSdk(guest: File): Int? {
+        val prop = File(guest, "rootless/rootfs/system/build.prop")
+        if (!prop.isFile) return null
+        return runCatching {
+            prop.useLines { lines ->
+                lines.firstNotNullOfOrNull { line ->
+                    when {
+                        line.startsWith("ro.build.version.sdk=") ->
+                            line.substringAfter('=').trim().toIntOrNull()
+                        line.startsWith("ro.system.build.version.sdk=") ->
+                            line.substringAfter('=').trim().toIntOrNull()
+                        else -> null
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
     /**
      * The machine's overlay, applied before every boot (the first one included) by VOS's build
      * of the rootless helper (scripts/patch_helper.py):
