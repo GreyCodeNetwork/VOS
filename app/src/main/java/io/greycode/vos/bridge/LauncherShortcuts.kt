@@ -143,11 +143,15 @@ object LauncherShortcuts {
     private fun renderVmLogoBadge(context: Context, sizePx: Int): Bitmap {
         val raw = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val c = Canvas(raw)
-        val fg: Drawable? = ContextCompat.getDrawable(context, R.drawable.ic_launcher_fg)
+        ContextCompat.getDrawable(context, R.drawable.ic_launcher_background)?.let { bg ->
+            bg.setBounds(0, 0, sizePx, sizePx)
+            bg.draw(c)
+        }
+        val fg: Drawable? = ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)
             ?: ContextCompat.getDrawable(context, R.drawable.ic_stat_vos)
         if (fg != null) {
-            // Adaptive launcher foreground has generous outer padding around the cube; zoom in so the V logo fills the badge
-            val pad = (-sizePx * 0.26f).toInt()
+            // Adaptive launcher foreground uses a 108dp canvas; zoom in so the mark fills the circular badge
+            val pad = (-sizePx * 0.28f).toInt()
             fg.setBounds(pad, pad, sizePx - pad, sizePx - pad)
             fg.draw(c)
         }

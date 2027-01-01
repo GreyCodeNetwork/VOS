@@ -74,9 +74,19 @@ import java.util.Locale
 data class WizardDraft(
     val engine: String = Catalog.MODERN,
     val rom: String = "a13gapps",
-    /** content:// URI and display name of an imported ROM file. */
+    /** "file" (manual file selection) or "url" (download link) for Custom / Import ROM. */
+    val importMode: String = "file",
+    /** content:// URI and display name of the imported system (.vrom, .zip, or system.img). */
     val importUri: String? = null,
     val importName: String? = null,
+    /** Optional content:// URI and display name of the imported vendor (.zip or vendor.img). */
+    val vendorUri: String? = null,
+    val vendorName: String? = null,
+    /** Download links for system (img/zip/vrom) and optional vendor (img/zip). */
+    val systemUrl: String = "",
+    val vendorUrl: String = "",
+    /** Optional Android API level override for custom/imported ROMs (null = auto/13). */
+    val customSdk: Int? = null,
     val name: String,
     val preset: String,
     val res: String = "1080×2400",
@@ -1012,12 +1022,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Wizard
     private fun newDraft() = WizardDraft(name = "Machine " + (repo.vms.value.size + 1), preset = app.settings.settings.value.defaultPreset, res = host.defaultResolution)
 
-    fun setDraftImport(uri: Uri) {
+    private fun displayNameOf(uri: Uri): String {
         runCatching { app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
-        _draft.update { it.copy(importUri = uri.toString(), importName = name ?: "chosen file") }
+        return name ?: "chosen file"
+    }
+
+    fun setDraftImport(uri: Uri) {
+        val name = displayNameOf(uri)
+        _draft.update { it.copy(importMode = "file", importUri = uri.toString(), importName = name) }
+    }
+
+    fun setDraftVendor(uri: Uri) {
+        val name = displayNameOf(uri)
+        _draft.update { it.copy(importMode = "file", vendorUri = uri.toString(), vendorName = name) }
+    }
+
+    fun clearDraftVendor() {
+        _draft.update { it.copy(vendorUri = null, vendorName = null) }
     }
 
     fun resetWizard() {
@@ -1031,6 +1055,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun createFromDraft(): String {
         val d = _draft.value
         val s = app.settings.settings.value
+        val isImport = Catalog.rom(d.rom).source == Catalog.Source.Import
+        val sysSrc = if (!isImport) null else if (d.importMode == "url") d.systemUrl.trim().ifBlank { null } else d.importUri
+        val venSrc = if (!isImport) null else if (d.importMode == "url") d.vendorUrl.trim().ifBlank { null } else d.vendorUri
         val camMode = if (s.simulateBothCameras) "simulated" else "host_both"
         val (eth, wifiMode) = when (s.defaultNetworkMode) {
             "ethernet" -> true to "off"
@@ -1040,7 +1067,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val vm = VmConfig(
             id = repo.newId(), name = d.name.ifBlank { "Machine" }, engine = d.engine, romId = d.rom,
-            importUri = d.importUri, preset = d.preset, res = d.res, refreshHz = d.refreshHz,
+            importUri = if (isImport && d.importMode == "file") d.importUri else null,
+            customSystemSource = sysSrc,
+            customVendorSource = venSrc,
+            customSdk = if (isImport) d.customSdk else null,
+            preset = d.preset, res = d.res, refreshHz = d.refreshHz,
             root = d.root, xposed = d.xposed, gms = d.gms || Catalog.rom(d.rom).gms, keepAlive = d.keepAlive, shared = d.shared,
             spoof = SpoofProfile(simulateSim = s.defaultSimMode != "off"),
             hardware = HardwareProfile(

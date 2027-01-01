@@ -5,8 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.os.Handler
 import android.os.Looper
+import android.system.Os
+import android.system.OsConstants
 import android.util.Base64
 import io.greycode.vos.host.HostInfo
 import io.greycode.vos.service.Notifications
@@ -34,6 +37,8 @@ import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -63,6 +68,9 @@ class HwBridgeServer(
     private var acceptJob: Job? = null
     private var gnssPushJob: Job? = null
     private var wifiSyncJob: Job? = null
+    @Volatile
+    private var running = false
+    private var acceptDone: CountDownLatch? = null
     @Volatile
     private var lastWifiKey: Triple<String, Boolean, String?>? = null
     @Volatile
@@ -106,17 +114,46 @@ class HwBridgeServer(
         if (wantHost) gnss.startHostUpdates() else gnss.stop()
     }
 
+    private fun bindServerSocket(): LocalServerSocket {
+        val name = socketName()
+        var lastError: IOException? = null
+        repeat(15) { attempt ->
+            try {
+                return LocalServerSocket(name)
+            } catch (e: IOException) {
+                lastError = e
+                val inUse = e.message?.contains("Address already in use", ignoreCase = true) == true ||
+                    e.message?.contains("EADDRINUSE", ignoreCase = true) == true
+                if (!inUse || attempt == 14) throw e
+                runCatching { Thread.sleep(150) }
+            }
+        }
+        throw lastError ?: IOException("Could not bind $name")
+    }
+
     fun start() {
         if (serverSocket != null) return
         wifi.startMonitor()
         syncWifiNow()
-        val srv = LocalServerSocket(socketName())
+        val srv = bindServerSocket()
         serverSocket = srv
+        running = true
+        val done = CountDownLatch(1)
+        acceptDone = done
         runCatching { camera.start() }.onFailure { android.util.Log.w("HwBridgeServer", "no camera: $it") }
         acceptJob = scope.launch(Dispatchers.IO) {
-            while (isActive) {
-                val sock = runCatching { srv.accept() }.getOrNull() ?: break
-                launch { handleClient(sock) }
+            try {
+                while (isActive && running) {
+                    val sock = runCatching { srv.accept() }.getOrNull() ?: break
+                    if (!running) {
+                        runCatching { sock.close() }
+                        break
+                    }
+                    launch { handleClient(sock) }
+                }
+            } finally {
+                runCatching { srv.close() }
+                done.countDown()
             }
         }
         wifiSyncJob = scope.launch(Dispatchers.IO) {
@@ -171,14 +208,30 @@ class HwBridgeServer(
     }
 
     fun stop() {
+        running = false
         acceptJob?.cancel()
         gnssPushJob?.cancel()
         wifiSyncJob?.cancel()
         acceptJob = null
         gnssPushJob = null
         wifiSyncJob = null
-        runCatching { serverSocket?.close() }
+        val srv = serverSocket
         serverSocket = null
+        val done = acceptDone
+        acceptDone = null
+        if (srv != null) {
+            // Closing alone may not interrupt a blocked accept() on Android's LocalServerSocket.
+            runCatching { Os.shutdown(srv.fileDescriptor, OsConstants.SHUT_RDWR) }
+            runCatching { srv.close() }
+            if ((done?.count ?: 0L) > 0L) {
+                runCatching {
+                    LocalSocket().use { wake ->
+                        wake.connect(LocalSocketAddress(socketName(), LocalSocketAddress.Namespace.ABSTRACT))
+                    }
+                }
+            }
+            runCatching { done?.await(500, TimeUnit.MILLISECONDS) }
+        }
         for (c in clients) runCatching { c.socket.close() }
         clients.clear()
         for ((k, d) in pendingRpc) {

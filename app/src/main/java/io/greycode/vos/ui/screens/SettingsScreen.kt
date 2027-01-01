@@ -207,6 +207,10 @@ fun SettingsScreen(vm: AppViewModel, nav: NavHostController) {
                 NbIcons.Memory, "Engines",
                 if (HostInfo.realEngines) "VOS Rootless Engine (GPL-3.0) · tawcroot (MIT)" else "Demo engine (this device is not arm64)",
             ),
+            Item.Info(
+                NbIcons.Info, "Logo attribution",
+                "The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License.",
+            ),
         ),
     )
 

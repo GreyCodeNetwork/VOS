@@ -214,7 +214,7 @@ object Catalog {
             ),
             gms = true, sdk = 29, remove = A10_SLIM,
         ),
-        Rom("a13imp", MODERN, "Import ROM", "FILE", "13 Custom", ".vrom file for VOS", "local file", Source.Import),
+        Rom("a13imp", MODERN, "Custom / Import ROM", "FILE", "Custom", "Local .img / .zip / .vrom or download link", "custom", Source.Import),
     )
 
     val presets = listOf(

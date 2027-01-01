@@ -16,6 +16,7 @@ import io.greycode.vos.engine.BootLogs
 import io.greycode.vos.engine.ProcUtil
 import io.greycode.vos.engine.VmEngine
 import io.greycode.vos.engine.VmState
+import io.greycode.vos.engine.rom.CustomRomInstaller
 import io.greycode.vos.engine.rom.RomStore
 import io.greycode.vos.host.DeviceCompat
 import io.greycode.vos.host.GpuFallback
@@ -127,6 +128,13 @@ class ModernEngine(
         }
     }
 
+    private fun effectiveRom(v: VmConfig): Catalog.Rom {
+        val base = Catalog.rom(v.romId)
+        if (base.source != Catalog.Source.Import) return base
+        val sdk = v.customSdk ?: CustomRomInstaller.readManifestApiLevel(guestDir(v.id)) ?: base.sdk
+        return base.copy(sdk = sdk)
+    }
+
     private suspend fun prepareSource(
         rom: Catalog.Rom,
         src: Catalog.Source,
@@ -135,6 +143,33 @@ class ModernEngine(
         isBackup: Boolean,
         onProgress: (Float, String) -> Unit,
     ) {
+        if (src is Catalog.Source.Import) {
+            val sysSrc = vm.customSystemSource ?: vm.importUri
+                ?: throw IOException("No system image, zip, or .vrom was chosen")
+            val venSrc = vm.customVendorSource?.takeIf { it.isNotBlank() }
+            val sysWeight = if (venSrc != null) 0.45f else 0.7f
+            val sysStage = roms.acquireCustomSource(vm.id, "system", sysSrc, "Preparing system") { p, t ->
+                onProgress(p * sysWeight, t)
+            }
+            val venStage = if (venSrc != null) {
+                roms.acquireCustomSource(vm.id, "vendor", venSrc, "Preparing vendor") { p, t ->
+                    onProgress(0.45f + p * 0.25f, t)
+                }
+            } else {
+                null
+            }
+            try {
+                CustomRomInstaller.install(sysStage, venStage, dir, vm.name, vm.customSdk) { p, t ->
+                    onProgress(0.7f + p * 0.3f, t)
+                }
+                roms.deleteCustomStage(vm.id)
+            } catch (e: IOException) {
+                val outOfSpace = e.message?.contains("Not enough free storage", ignoreCase = true) == true
+                if (!outOfSpace) roms.deleteCustomStage(vm.id)
+                throw e
+            }
+            return
+        }
         if (src is Catalog.Source.Waydroid) {
             val (system, vendor) = roms.ensureWaydroid(src) { p, t -> onProgress(p * 0.7f, t) }
             unpackWaydroid(rom, system, vendor, dir) { p, t -> onProgress(0.7f + p * 0.3f, t) }
@@ -246,7 +281,7 @@ class ModernEngine(
             // Before the download, not after it.
             host.blocker?.let { return fail(it) }
             prepare(vm) { p, t -> line(t, p * 0.4f) }
-            val guestGpu = Catalog.rom(vm.romId).sdk >= 33
+            val guestGpu = effectiveRom(vm).sdk >= 33
             val renderer = DeviceCompat.chooseRenderer(
                 settings.gpuAcceleration && guestGpu, host.hasVulkan11, gpuFallback.active, host.softwareRenderingSafe,
             )
@@ -290,7 +325,7 @@ class ModernEngine(
         line("[vos] boot ${w}x$h @ $fps · ${cores}c ${ramGb}GB · ${if (gpu) "GPU (gfxstream)" else "software rendering"}", 0.45f)
         // The rootfs only exists after the first boot extracts it, so this applies from the second boot.
         // VOS's engine build applies these on every start, from the first boot.
-        val rom = Catalog.rom(vm.romId)
+        val rom = effectiveRom(vm)
         val vkHwui = gpu && settings.skiaVulkan
         hwBridge?.stop()
         wifiSyncJob?.cancel()
@@ -318,7 +353,7 @@ class ModernEngine(
             VectorStore.ensureReady(context) { msg -> line("[vos] $msg", 0.45f) }
         } else null
         if (useVector && vectorDir == null) {
-            line("[vos] Vector v2.2 unavailable (offline or checksum mismatch)" + if (rom.sdk == 33) "; using fallback" else "; starting without Xposed", 0.45f)
+            line("[vos] Vector v2.2 unavailable (offline or checksum mismatch); starting without Xposed", 0.45f)
         }
         val effectiveVm = if (settings.enableVector) vm else vm.copy(xposed = false)
         GuestProps.writeOverlay(
@@ -479,7 +514,7 @@ class ModernEngine(
     private suspend fun tuneRunningGuest() {
         val h = helper ?: return
         val id = vm?.id ?: return
-        val rom = vm?.let { Catalog.rom(it.romId) }
+        val rom = vm?.let { effectiveRom(it) }
         val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) + rom?.afterBoot.orEmpty()
         val lockKey = if (settings.disableGuestLockscreen) "lock=off-v2" else "lock=on-v2"
         // Google services off: Play Services, GSF, Play Store and companion GApps are disabled (never removed).
@@ -704,7 +739,7 @@ class ModernEngine(
             val v = vm ?: throw IOException("The machine is not running")
             vm = v.copy(spoof = spoof)
             // Device identity and the rest apply from the next start.
-            val rom = Catalog.rom(v.romId)
+            val rom = effectiveRom(v)
             val vkHwui = gpuInUse && settings.skiaVulkan
             val sim = host.hostSim()
             GuestProps.writeOverlay(
@@ -777,7 +812,7 @@ class ModernEngine(
             if (state.value !is VmState.Running) return@runCatching
             toggleGmsPackages(enabled)
             // Keep vos.applied cache aligned so the next boot does not re-enable/disable unnecessarily.
-            val rom = Catalog.rom(v.romId)
+            val rom = effectiveRom(v)
             val cmds = (if (settings.lowMemory) GuestProps.RUNTIME_COMMANDS else GuestProps.FULL_RUNTIME_COMMANDS) + rom.afterBoot
             val lockKey = if (settings.disableGuestLockscreen) "lock=off-v2" else "lock=on-v2"
             val verb = if (enabled) "enable" else "disable-user --user 0"
@@ -817,7 +852,7 @@ class ModernEngine(
             val v = vm ?: throw IOException("The machine is not running")
             val updated = v.copy(hardware = hardware)
             vm = updated
-            val rom = Catalog.rom(updated.romId)
+            val rom = effectiveRom(updated)
             val vkHwui = gpuInUse && settings.skiaVulkan
             val sim = host.hostSim()
             GuestProps.writeOverlay(
@@ -845,7 +880,7 @@ class ModernEngine(
             runCatching { sh("service call ethernet 13 i32 0; cmd wifi set-wifi-enabled disabled; cmd phone data disable", 10_000) }
             return
         }
-        val sdk = Catalog.rom(v.romId).sdk
+        val sdk = effectiveRom(v).sdk
         // On Android 10 (API 29) there is no AIDL wifi supplicant HAL yet; only Ethernet/RIL run.
         if (sdk < 33) return
         val hw = v.hardware
@@ -938,7 +973,7 @@ class ModernEngine(
     private fun startLocation(p: SpoofProfile) {
         locationJob?.cancel()
         val v = vm ?: return
-        val sdk = Catalog.rom(v.romId).sdk
+        val sdk = effectiveRom(v).sdk
         val hw = v.hardware
         if (sdk < 31) {
             // Android 10 (API 29) has no AIDL IGnss HAL or `cmd location providers add-test-provider`.

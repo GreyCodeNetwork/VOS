@@ -119,6 +119,12 @@ data class VmConfig(
     val romId: String,
     /** content:// URI of an imported ROM file (import ROM entries only). */
     val importUri: String? = null,
+    /** Custom system image/zip/vrom URI or download URL (import ROM entries). */
+    val customSystemSource: String? = null,
+    /** Optional custom vendor image/zip URI or download URL (import ROM entries). */
+    val customVendorSource: String? = null,
+    /** Optional Android API level override for custom/imported ROMs (null = auto from manifest or 33). */
+    val customSdk: Int? = null,
     val preset: String,
     val res: String,
     /** Optional overrides for [Catalog.preset] CPU, RAM, and refresh rate (`null` = preset, `0` = host max). */

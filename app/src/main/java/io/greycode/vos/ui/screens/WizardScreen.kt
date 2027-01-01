@@ -33,8 +33,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import io.greycode.vos.engine.rom.RomStore
 import io.greycode.vos.ui.AppViewModel
 import io.greycode.vos.ui.Routes
 import io.greycode.vos.ui.WizardDraft
@@ -60,7 +62,7 @@ private data class WizToggle(val label: String, val sub: String, val on: (Wizard
 
 private val wizToggles = listOf(
     WizToggle("Root (Container su)", "User-space su inside the machine · phone stays unrooted", { it.root }, { it.copy(root = !it.root) }),
-    WizToggle("LSPosed", "Xposed modules for the guest apps", { it.xposed }, { it.copy(xposed = !it.xposed) }),
+    WizToggle("Vector (Xposed)", "Load Xposed modules via Vector v2.2 (all Android versions)", { it.xposed }, { it.copy(xposed = !it.xposed) }),
     WizToggle("Google services", "Adds about 400 MB", { it.gms }, { it.copy(gms = !it.gms) }),
     WizToggle("Shared folder", "/sdcard/VOS ↔ /sdcard/Host", { it.shared }, { it.copy(shared = !it.shared) }),
     WizToggle("Run with screen off", "Keeps AFK apps alive", { it.keepAlive }, { it.copy(keepAlive = !it.keepAlive) }),
@@ -78,10 +80,18 @@ fun WizardScreen(vm: AppViewModel, nav: NavHostController) {
     val step by vm.wizardStep.collectAsStateWithLifecycle()
     val d by vm.draft.collectAsStateWithLifecycle()
     val back = { if (step == 0) nav.popBackStack() else vm.wizardStep.value = step - 1 }
-    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val systemPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.setDraftImport(uri)
     }
-    val needsFile = Catalog.rom(d.rom).source == Catalog.Source.Import && d.importUri == null
+    val vendorPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.setDraftVendor(uri)
+    }
+    val isImportRom = Catalog.rom(d.rom).source == Catalog.Source.Import
+    val isUrlMode = d.importMode == "url"
+    val systemUrlValid = RomStore.isHttpUrl(d.systemUrl)
+    val vendorUrlValid = d.vendorUrl.isBlank() || RomStore.isHttpUrl(d.vendorUrl)
+    val needsFile = isImportRom && !isUrlMode && d.importUri == null
+    val needsValidUrl = isImportRom && isUrlMode && (!systemUrlValid || !vendorUrlValid)
     BackHandler(enabled = step > 0) { vm.wizardStep.value = step - 1 }
 
     Column(
@@ -104,7 +114,6 @@ fun WizardScreen(vm: AppViewModel, nav: NavHostController) {
                         val isImport = r.source == Catalog.Source.Import
                         SelectCard(sel, {
                             vm.editDraft { it.copy(rom = r.id) }
-                            if (isImport) importPicker.launch(arrayOf("*/*"))
                         }) {
                             NbIcon(NbIcons.rom(r.id), 22.dp, if (sel) Nb.Accent else Nb.Text3)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -112,8 +121,31 @@ fun WizardScreen(vm: AppViewModel, nav: NavHostController) {
                                     Text(r.name, style = ui(Nb.T15, 500))
                                     Tag(r.tag, tagColor(r.tag), small = true)
                                 }
-                                Text(if (isImport && sel && d.importName != null) d.importName!! else r.sub, style = mono(Nb.T11))
+                                val importSummary = when {
+                                    !isImport || !sel -> r.sub
+                                    isUrlMode && systemUrlValid -> "Link: ${d.systemUrl.trim()}"
+                                    !isUrlMode && d.importName != null -> buildString {
+                                        append(d.importName)
+                                        if (d.vendorName != null) append(" + ${d.vendorName}")
+                                    }
+                                    else -> r.sub
+                                }
+                                Text(importSummary, style = mono(Nb.T11), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                        if (isImport && sel) {
+                            CustomRomPanel(
+                                d = d,
+                                systemUrlValid = systemUrlValid,
+                                vendorUrlValid = vendorUrlValid,
+                                onMode = { mode -> vm.editDraft { it.copy(importMode = mode) } },
+                                onPickSystem = { systemPicker.launch(arrayOf("*/*")) },
+                                onPickVendor = { vendorPicker.launch(arrayOf("*/*")) },
+                                onClearVendor = { vm.clearDraftVendor() },
+                                onSystemUrl = { u -> vm.editDraft { it.copy(systemUrl = u) } },
+                                onVendorUrl = { u -> vm.editDraft { it.copy(vendorUrl = u) } },
+                                onSdk = { sdk -> vm.editDraft { it.copy(customSdk = sdk) } },
+                            )
                         }
                     }
                 }
@@ -238,7 +270,7 @@ fun WizardScreen(vm: AppViewModel, nav: NavHostController) {
                     )
                 }
 
-                2 -> CardRows(wizToggles.filter { it.label != "LSPosed" || Catalog.rom(d.rom).sdk == 33 }) { t ->
+                2 -> CardRows(wizToggles) { t ->
                     InfoRow(null, t.label, t.sub, titleSize = Nb.T15, padV = 14.dp, onClick = { vm.editDraft(t.flip) }) {
                         NbToggle(t.on(d))
                     }
@@ -253,30 +285,208 @@ fun WizardScreen(vm: AppViewModel, nav: NavHostController) {
                         rHz <= 0 -> "${vm.host.maxRefreshHz} fps (Max)"
                         else -> "$rHz fps"
                     }
-                    val extras = listOfNotNull("Root".takeIf { d.root }, "LSPosed".takeIf { d.xposed && Catalog.rom(d.rom).sdk == 33 }, "GMS".takeIf { d.gms }, "Share".takeIf { d.shared })
+                    val systemLabel = when {
+                        !isImportRom -> rom.name
+                        isUrlMode -> "Custom (Download link)"
+                        else -> "Custom (${d.importName ?: "local file"})"
+                    }
+                    val vendorLabel = when {
+                        !isImportRom -> null
+                        isUrlMode -> d.vendorUrl.trim().takeIf { it.isNotEmpty() }
+                        else -> d.vendorName
+                    }
+                    val extras = listOfNotNull("Root".takeIf { d.root }, "Vector".takeIf { d.xposed }, "GMS".takeIf { d.gms }, "Share".takeIf { d.shared })
                     CardRows(
-                        listOf(
-                            "Name" to d.name, "System" to rom.name, "Preset" to p.name,
-                            "Limits" to "${p.cores} cores · ${p.ramGb} GB", "Display" to "${d.res} · $fpsLabel",
-                            "Extras" to (extras.joinToString(" · ").ifEmpty { "None" }),
-                        )
+                        buildList {
+                            add("Name" to d.name)
+                            add("System" to systemLabel)
+                            if (vendorLabel != null) add("Vendor" to vendorLabel)
+                            add("Preset" to p.name)
+                            add("Limits" to "${p.cores} cores · ${p.ramGb} GB")
+                            add("Display" to "${d.res} · $fpsLabel")
+                            add("Extras" to (extras.joinToString(" · ").ifEmpty { "None" }))
+                        },
                     ) { (k, v) -> KeyValueRow(k, v) }
                     Text(
-                        "The system extracts once (${rom.size}). First boot takes about a minute, later boots a few seconds.",
+                        if (isImportRom) "The custom image unpacks once. First boot takes about a minute, later boots a few seconds."
+                        else "The system extracts once (${rom.size}). First boot takes about a minute, later boots a few seconds.",
                         style = ui(Nb.T12, 400, Nb.Text3).copy(lineHeight = Nb.T12 * 1.5),
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                     )
                 }
             }
         }
-        PrimaryButton(if (step == 3) "Create and start" else "Next") {
-            if (step == 0 && needsFile) importPicker.launch(arrayOf("*/*"))
-            else if (step < 3) vm.wizardStep.value = step + 1
+        PrimaryButton(
+            when {
+                step == 3 -> "Create and start"
+                step == 0 && needsFile -> "Choose system file"
+                else -> "Next"
+            },
+        ) {
+            if (step == 0 && needsFile) systemPicker.launch(arrayOf("*/*"))
+            else if (step == 0 && needsValidUrl) {
+                vm.showToast(
+                    if (!systemUrlValid) "Enter a valid http(s) link for system.img, .zip, or .vrom"
+                    else "Enter a valid http(s) link for vendor.img or .zip",
+                )
+            } else if (step < 3) vm.wizardStep.value = step + 1
             else {
                 val id = vm.createFromDraft()
                 nav.navigate(Routes.run(id)) { popUpTo(Routes.Home) }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomRomPanel(
+    d: WizardDraft,
+    systemUrlValid: Boolean,
+    vendorUrlValid: Boolean,
+    onMode: (String) -> Unit,
+    onPickSystem: () -> Unit,
+    onPickVendor: () -> Unit,
+    onClearVendor: () -> Unit,
+    onSystemUrl: (String) -> Unit,
+    onVendorUrl: (String) -> Unit,
+    onSdk: (Int?) -> Unit,
+) {
+    val sdkOptions = remember {
+        listOf<Pair<Int?, String>>(
+            null to "Auto",
+            29 to "10",
+            33 to "13",
+            34 to "14",
+            35 to "15",
+            36 to "16",
+            37 to "17",
+        )
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Nb.R16))
+            .background(Nb.Surface)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceChip("Local files", d.importMode != "url") { onMode("file") }
+            ChoiceChip("Download link", d.importMode == "url") { onMode("url") }
+        }
+        if (d.importMode != "url") {
+            FilePickRow(
+                title = "System image / zip (required)",
+                subtitle = d.importName ?: "Select system.img, a .zip with system.img (+ vendor.img), or .vrom",
+                selected = d.importUri != null,
+                onClick = onPickSystem,
+            )
+            FilePickRow(
+                title = "Vendor image / zip (optional)",
+                subtitle = d.vendorName ?: "Select vendor.img or vendor .zip if not inside system archive",
+                selected = d.vendorUri != null,
+                onClear = if (d.vendorUri != null) onClearVendor else null,
+                onClick = onPickVendor,
+            )
+        } else {
+            WizUrlField(
+                label = "System link (system.img, .zip, or .vrom)",
+                hint = "https://.../system.zip or system.img",
+                value = d.systemUrl,
+                onValue = onSystemUrl,
+            )
+            WizUrlField(
+                label = "Vendor link (optional vendor.img or .zip)",
+                hint = "https://.../vendor.zip or vendor.img",
+                value = d.vendorUrl,
+                onValue = onVendorUrl,
+            )
+            if (d.systemUrl.isNotBlank() && !systemUrlValid) {
+                Text("Enter a valid http:// or https:// system link", style = ui(Nb.T11_5, 400, Nb.Red))
+            } else if (d.vendorUrl.isNotBlank() && !vendorUrlValid) {
+                Text("Enter a valid http:// or https:// vendor link", style = ui(Nb.T11_5, 400, Nb.Red))
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Android version", style = ui(Nb.T12, 400, Nb.Text3))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                sdkOptions.forEach { (sdk, label) ->
+                    ChoiceChip(label, d.customSdk == sdk, isMono = sdk != null) { onSdk(sdk) }
+                }
+            }
+            Text(
+                "Auto reads manifest.json from .vrom or defaults to Android 13 (API 33).",
+                style = ui(Nb.T11_5, 400, Nb.Text4),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilePickRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClear: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Nb.R12))
+            .background(Nb.Surface2)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = ui(Nb.T13, 500, if (selected) Nb.Text else Nb.Text2))
+            Text(subtitle, style = mono(Nb.T11, 400, if (selected) Nb.Accent else Nb.Text3), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (onClear != null) {
+            Text(
+                "Clear",
+                style = ui(Nb.T12, 500, Nb.Text3),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onClear)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        } else {
+            Text(if (selected) "Change" else "Choose", style = ui(Nb.T12, 500, Nb.Accent))
+        }
+    }
+}
+
+@Composable
+private fun WizUrlField(label: String, hint: String, value: String, onValue: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = ui(Nb.T12, 400, Nb.Text3))
+        BasicTextField(
+            value = value,
+            onValueChange = onValue,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            textStyle = mono(Nb.T12, 400, Nb.Text),
+            cursorBrush = SolidColor(Nb.Accent),
+            modifier = Modifier.fillMaxWidth(),
+            decorationBox = { inner ->
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(Nb.R12))
+                        .background(Nb.Surface2)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (value.isEmpty()) Text(hint, style = mono(Nb.T12, 400, Nb.Text4), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    else inner()
+                }
+            },
+        )
     }
 }
 

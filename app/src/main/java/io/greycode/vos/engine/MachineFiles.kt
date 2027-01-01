@@ -18,7 +18,9 @@ object MachineFiles {
             deleteTree(fixed)
         }
         context.getSharedPreferences("slots", Context.MODE_PRIVATE).edit().remove(id).apply()
-        File(context.filesDir, "roms").listFiles { f -> f.name.startsWith("import-$id") }?.forEach { it.delete() }
+        File(context.filesDir, "roms").listFiles { f ->
+            f.name.startsWith("import-$id") || f.name.startsWith("custom-$id-")
+        }?.forEach { it.delete() }
         deleteTree(d)
     }
 

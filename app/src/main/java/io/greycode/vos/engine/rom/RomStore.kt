@@ -26,6 +26,45 @@ class RomStore(private val context: Context) {
         else -> File(dir, rom.id + ".vrom")
     }
 
+    fun customStageFile(vmId: String, role: String): File = File(dir, "custom-$vmId-$role.dl")
+
+    fun deleteCustomStage(vmId: String) {
+        customStageFile(vmId, "system").delete()
+        File(customStageFile(vmId, "system").path + ".part").delete()
+        customStageFile(vmId, "vendor").delete()
+        File(customStageFile(vmId, "vendor").path + ".part").delete()
+    }
+
+    /**
+     * Acquires a custom ROM source (http/https URL or local content:// URI / file path) into
+     * [customStageFile] for [vmId] and [role] (`system` or `vendor`).
+     */
+    suspend fun acquireCustomSource(
+        vmId: String,
+        role: String,
+        source: String,
+        label: String,
+        progress: (Float, String) -> Unit,
+    ): File = withContext(Dispatchers.IO) {
+        val out = customStageFile(vmId, role)
+        if (out.isFile && out.length() > 0) return@withContext out
+        val trimmed = source.trim()
+        if (isHttpUrl(trimmed)) {
+            downloadCustom(trimmed, out, label, progress)
+        } else if (trimmed.startsWith("/")) {
+            val local = File(trimmed)
+            if (!local.isFile) throw IOException("File not found: $trimmed")
+            val part = File(out.path + ".part")
+            local.inputStream().use { input ->
+                part.outputStream().use { os -> copy(input, os, 0, local.length(), label, progress) }
+            }
+            if (!part.renameTo(out)) throw IOException("Could not stage ${local.name}")
+        } else {
+            copyImport(trimmed, out, label, progress)
+        }
+        out
+    }
+
     /** Makes sure the ROM file is on disk and returns it. [progress] gets 0..1 and a status line. */
     suspend fun ensure(rom: Catalog.Rom, vmId: String, importUri: String?, progress: (Float, String) -> Unit): File =
         withContext(Dispatchers.IO) {
@@ -38,7 +77,7 @@ class RomStore(private val context: Context) {
                     download(src, out, "Downloading system", progress)
                 }
                 is Catalog.Source.Waydroid -> throw IOException("This system is two files (ensureWaydroid)")
-                Catalog.Source.Import -> copyImport(importUri ?: throw IOException("No ROM file was chosen"), out, progress)
+                Catalog.Source.Import -> copyImport(importUri ?: throw IOException("No ROM file was chosen"), out, "Copying ROM file", progress)
             }
             out
         }
@@ -126,12 +165,42 @@ class RomStore(private val context: Context) {
         }
     }
 
-    private suspend fun copyImport(uri: String, out: File, progress: (Float, String) -> Unit) {
+    private suspend fun downloadCustom(url: String, out: File, label: String, progress: (Float, String) -> Unit) {
+        val part = File(out.path + ".part")
+        val existing = part.length()
+        val conn = connect(url, existing, -1)
+        try {
+            val resumed = existing > 0L && conn.responseCode == HttpURLConnection.HTTP_PARTIAL
+            if (!resumed && existing > 0L) part.delete()
+            val bodyLen = conn.contentLengthLong
+            val total = if (bodyLen > 0L) (if (resumed) existing + bodyLen else bodyLen) else -1L
+            if (bodyLen > 0L && dir.usableSpace < bodyLen + 200_000_000L) {
+                throw IOException("Not enough free storage: the download needs ${mb(bodyLen + 200_000_000L)}, ${mb(dir.usableSpace)} free")
+            }
+            conn.inputStream.use { input ->
+                java.io.FileOutputStream(part, resumed).use { os ->
+                    copy(input, os, if (resumed) existing else 0L, total, label, progress)
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+        if (part.length() <= 0L) {
+            part.delete()
+            throw IOException("Downloaded file from link is empty")
+        }
+        if (!part.renameTo(out)) throw IOException("Could not save the downloaded ROM file")
+    }
+
+    private suspend fun copyImport(uri: String, out: File, label: String = "Copying ROM file", progress: (Float, String) -> Unit) {
         val part = File(out.path + ".part")
         val cr = context.contentResolver
         val size = runCatching { cr.openFileDescriptor(Uri.parse(uri), "r")?.use { it.statSize } }.getOrNull() ?: -1L
+        if (size > 0L && dir.usableSpace < size + 200_000_000L) {
+            throw IOException("Not enough free storage: needs ${mb(size + 200_000_000L)}, ${mb(dir.usableSpace)} free")
+        }
         (cr.openInputStream(Uri.parse(uri)) ?: throw IOException("The chosen file can no longer be read")).use { input ->
-            part.outputStream().use { os -> copy(input, os, 0, size, "Copying ROM file", progress) }
+            part.outputStream().use { os -> copy(input, os, 0, size, label, progress) }
         }
         if (!part.renameTo(out)) throw IOException("Could not save the ROM file")
     }
@@ -167,22 +236,45 @@ class RomStore(private val context: Context) {
     }
 
     private fun connect(url: String, from: Long, to: Long): HttpURLConnection {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.instanceFollowRedirects = true
-        // SourceForge serves an HTML page instead of the file to browser-like clients.
-        c.setRequestProperty("User-Agent", "curl/8.5.0")
-        c.connectTimeout = 20_000
-        c.readTimeout = 60_000
-        if (to >= 0) c.setRequestProperty("Range", "bytes=$from-$to")
-        else if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
-        val code = c.responseCode
-        if (code !in 200..299) throw IOException("Download failed (HTTP $code)")
-        return c
+        var current = url
+        repeat(6) {
+            val c = URL(current).openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false
+            // SourceForge serves an HTML page instead of the file to browser-like clients.
+            c.setRequestProperty("User-Agent", "curl/8.5.0")
+            c.connectTimeout = 20_000
+            c.readTimeout = 60_000
+            if (to >= 0) c.setRequestProperty("Range", "bytes=$from-$to")
+            else if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
+            val code = c.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = c.getHeaderField("Location")
+                c.disconnect()
+                if (loc.isNullOrBlank()) throw IOException("Redirect without Location header (HTTP $code)")
+                current = URL(URL(current), loc).toString()
+                return@repeat
+            }
+            if (code !in 200..299) {
+                c.disconnect()
+                throw IOException("Download failed (HTTP $code)")
+            }
+            return c
+        }
+        throw IOException("Too many redirects while downloading")
     }
 
     companion object {
         /** Smaller files are not worth splitting. */
         private const val PARALLEL_MIN = 32_000_000L
+
+        fun isHttpUrl(raw: String): Boolean {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+                return false
+            }
+            val parsed = runCatching { URL(trimmed) }.getOrNull() ?: return false
+            return !parsed.host.isNullOrBlank()
+        }
 
         /** "…/x-vendor.zip/download" -> "x-vendor.zip": systems with the same vendor share its download. */
         fun zipName(url: String) = url.removeSuffix("/download").substringAfterLast('/')
